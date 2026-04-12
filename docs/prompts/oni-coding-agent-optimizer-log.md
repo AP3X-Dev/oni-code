@@ -45,7 +45,7 @@
 | 4c | AbortSignal threaded from runtime → llm-call → driver.stream() via shared `signalRef` | 2026-04-12 | 8 | 172877d | `{ signal }` ref passed through GraphDeps + AgentRuntime/promptStream. Runtime writes per-turn signal pre-stream, clears in finally. llm-call reads at stream setup and includes in DriverRequest. main.ts + sdk both create + thread the shared ref. 2 integration tests (slow-driver abort + fast-driver regression). |
 | 5 | CLI provider/auth flow end-to-end via `resolveDriver()` + `AuthStorage` | 2026-04-12 | 9 | 399ffba | New src/driver-resolver.ts with pure `resolveProviderAndKey()` (priority: flag > env > auth.json) + `resolveDriver()` wrapper that calls pickDriver. main.ts runPrintTurn + runRpcTurn resolve when deps.driver absent; friendly stderr + exit 2 on no-key. 7 integration tests cover priority, defaults, unknowns, end-to-end. **Block 0 complete.** |
 | 6 | `watchThemes()` wired into App.tsx useEffect; live-reload ready | 2026-04-12 | 10 | c49073f | App gains `configRoot`/`themeWatchEnabled`/`onThemesChanged`/`watchFn` props. useEffect mounts watcher per cwd+configRoot, returns close() as cleanup. Cancellation-safe against async mount. 3 unit tests (mount, disabled gate, unmount cleanup) via injected stub per Decision 28. |
-| 7 | `checkVersionAndWarn()` helper + cli.ts startup hook; non-blocking, fetcher-agnostic | 2026-04-12 | 11 | _pending_ | New helper wraps `maybeCheckVersion()` with a Promise.race timeout (default 500ms) and a mismatch→stderr notice. cli.ts kicks off in parallel with main(), awaits in finally so bounded. 6 unit tests (notice on mismatch, silent on match, ONI_OFFLINE, ONI_SKIP_VERSION_CHECK, swallow errors, timeout). Default npm-registry fetcher intentionally deferred — no real HTTPS call wired yet. |
+| 7 | `checkVersionAndWarn()` helper + cli.ts startup hook; non-blocking, fetcher-agnostic | 2026-04-12 | 11 | 6dbb549 | New helper wraps `maybeCheckVersion()` with a Promise.race timeout (default 500ms) and a mismatch→stderr notice. cli.ts kicks off in parallel with main(), awaits in finally so bounded. 6 unit tests (notice on mismatch, silent on match, ONI_OFFLINE, ONI_SKIP_VERSION_CHECK, swallow errors, timeout). Default npm-registry fetcher intentionally deferred — no real HTTPS call wired yet. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -57,7 +57,7 @@
 ## Session History
 
 ### Session 11 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(11): wire checkVersionAndWarn() helper + cli.ts startup hook
+- **Commit:** 6dbb549 opt(11): wire checkVersionAndWarn() helper + cli.ts startup hook
 - **Backlog item:** #7 — `maybeCheckVersion()` into cli.ts — **COMPLETED**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 0 inline.
