@@ -1,0 +1,371 @@
+/**
+ * Shared types for @oni.bot/coding-agent.
+ *
+ * Kept implementation-free. Nothing here imports runtime code from `@oni.bot/core`
+ * beyond type-only imports, so this module can be consumed from the public SDK.
+ */
+
+// ---------------------------------------------------------------------------
+// Messages & tool calls
+// ---------------------------------------------------------------------------
+
+/**
+ * Local mirror of the shape we rely on from `@oni.bot/core/messages`.
+ * We avoid re-exporting the core `Message` type here to keep this file
+ * dependency-free (the SDK uses this same type; core may be unavailable at
+ * type-resolve time for some downstream consumers).
+ */
+export type MessageRole = "system" | "user" | "assistant" | "tool";
+
+export type MessageContent =
+  | string
+  | Array<
+      | { type: "text"; text: string }
+      | { type: "tool_use"; id: string; name: string; input: unknown }
+      | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean }
+      | { type: "thinking"; text: string }
+    >;
+
+export type Message = {
+  id?: string;
+  role: MessageRole;
+  content: MessageContent;
+  /** Free-form per-provider metadata (usage, stop-reason, etc.). */
+  meta?: Record<string, unknown>;
+};
+
+export type ToolCall = {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+};
+
+export type ToolResult =
+  | { tool_name: string; success: true; output: string; details?: Record<string, unknown> }
+  | { tool_name: string; success: false; error: string; error_code?: string };
+
+/** LLM-compatible tool schema. Shape mirrors JSON-Schema so TypeBox outputs pass straight through. */
+export type ToolSchema = {
+  name: string;
+  description: string;
+  parameters: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required?: string[];
+    additionalProperties?: boolean;
+  };
+};
+
+// ---------------------------------------------------------------------------
+// Skills
+// ---------------------------------------------------------------------------
+
+export type Skill = {
+  name: string;
+  description: string;
+  /** Absolute path to the markdown file. */
+  path: string;
+  /** Resolved origin — tells the loader where first-wins dedupe picked this skill from. */
+  source: "project" | "global" | "package";
+  disableModelInvocation: boolean;
+  body: string;
+};
+
+// ---------------------------------------------------------------------------
+// Settings (PRP §7 — keep in lockstep with defaults.ts)
+// ---------------------------------------------------------------------------
+
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+export type Settings = {
+  // model & thinking
+  default_provider?: string;
+  default_model?: string;
+  default_thinking_level: ThinkingLevel;
+  thinking_budgets?: Record<string, number>;
+  hide_thinking_block: boolean;
+
+  // UI & display
+  theme: string;
+  quiet_startup: boolean;
+  collapse_changelog: boolean;
+  double_escape_action: "tree" | "fork" | "none";
+  tree_filter_mode: "default" | "no-tools" | "user-only" | "labeled-only" | "all";
+  editor_padding_x: number;
+  autocomplete_max_visible: number;
+  show_hardware_cursor: boolean;
+
+  // compaction
+  compaction: {
+    enabled: boolean;
+    reserve_tokens: number;
+    keep_recent_tokens: number;
+  };
+
+  // branch summary
+  branch_summary: {
+    reserve_tokens: number;
+    skip_prompt: boolean;
+  };
+
+  // retry
+  retry: {
+    enabled: boolean;
+    max_retries: number;
+    base_delay_ms: number;
+    max_delay_ms: number;
+  };
+
+  // message delivery
+  steering_mode: "all" | "one-at-a-time";
+  follow_up_mode: "all" | "one-at-a-time";
+  hitl_mode: boolean;
+
+  // terminal & images
+  terminal: {
+    show_images: boolean;
+    clear_on_shrink: boolean;
+  };
+  images: {
+    auto_resize: boolean;
+    block_images: boolean;
+  };
+
+  // shell
+  shell_path?: string;
+  shell_command_prefix?: string;
+  npm_command?: string[];
+
+  // sessions
+  session_dir?: string;
+
+  // model cycling
+  enabled_models?: string[];
+
+  // markdown
+  markdown: {
+    code_block_indent: string;
+  };
+
+  // resources
+  packages: Array<
+    | string
+    | {
+        source: string;
+        skills?: string[];
+        extensions?: string[];
+        prompts?: string[];
+        themes?: string[];
+      }
+  >;
+  extensions: string[];
+  skills: string[];
+  prompts: string[];
+  themes: string[];
+  enable_skill_commands: boolean;
+
+  // devtools
+  devtools_enabled: boolean;
+  devtools_port: number;
+};
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+
+export type SessionMeta = {
+  id: string;
+  name: string;
+  cwd: string;
+  model: string;
+  message_count: number;
+  created_at: number;
+  updated_at: number;
+};
+
+export type SessionEntryKind =
+  | "message"
+  | "compaction"
+  | "branch_summary"
+  | "model_change"
+  | "thinking_level_change"
+  | "label"
+  | "custom";
+
+export type SessionEntry = {
+  id: string;
+  thread_id: string;
+  parent_id: string | null;
+  kind: SessionEntryKind;
+  payload: Record<string, unknown>;
+  created_at: number;
+};
+
+// ---------------------------------------------------------------------------
+// Agent events (emitted in print-json + RPC + SDK modes)
+// ---------------------------------------------------------------------------
+
+export type AgentEvent =
+  | { type: "agent_start"; session_id: string }
+  | { type: "agent_end"; session_id: string }
+  | { type: "turn_start"; turn_index: number }
+  | { type: "turn_end"; turn_index: number; stop_reason: string }
+  | { type: "message_start"; role: MessageRole }
+  | { type: "message_update"; delta: string }
+  | { type: "message_end"; role: MessageRole }
+  | { type: "text_delta"; text: string }
+  | { type: "thinking_delta"; text: string }
+  | { type: "tool_start"; name: string; args: Record<string, unknown>; id: string }
+  | { type: "tool_update"; name: string; chunk: string; id: string }
+  | { type: "tool_end"; name: string; result: string; is_error: boolean; id: string }
+  | {
+      type: "queue_update";
+      steering: Array<{ id: string; text: string }>;
+      follow_up: Array<{ id: string; text: string }>;
+    }
+  | { type: "compaction_start"; reason: string }
+  | { type: "compaction_end"; kept_tokens: number }
+  | { type: "auto_retry_start"; attempt: number }
+  | { type: "auto_retry_end"; attempt: number; succeeded: boolean }
+  | { type: "extension_error"; extension: string; error: string }
+  | { type: "state_change"; field: string; value: unknown };
+
+// ---------------------------------------------------------------------------
+// Extension API (v1 slice — types only; runtime lives in extensions/runner.ts)
+// ---------------------------------------------------------------------------
+
+export type ExtensionEventType =
+  | "session_start"
+  | "session_before_compact"
+  | "session_compact"
+  | "session_before_tree"
+  | "session_tree"
+  | "session_before_switch"
+  | "session_before_fork"
+  | "session_shutdown"
+  | "before_agent_start"
+  | "agent_start"
+  | "agent_end"
+  | "turn_start"
+  | "turn_end"
+  | "message_start"
+  | "message_update"
+  | "message_end"
+  | "tool_call"
+  | "tool_result"
+  | "tool_execution_start"
+  | "tool_execution_update"
+  | "tool_execution_end";
+
+export type ExtensionContext = {
+  session_id: string;
+  cwd: string;
+};
+
+export type ExtensionToolCallHandlerResult =
+  | void
+  | { block: true; reason: string }
+  | { block?: false };
+
+export type ExtensionToolResultHandlerResult =
+  | void
+  | { content?: string; is_error?: boolean };
+
+export type ExtensionEventHandler = (
+  event: unknown,
+  ctx: ExtensionContext,
+) => Promise<unknown> | unknown;
+
+export interface ExtensionAPI {
+  register_tool(tool: {
+    name: string;
+    description: string;
+    parameters: ToolSchema["parameters"];
+    execute: (args: Record<string, unknown>) => Promise<ToolResult>;
+  }): void;
+
+  register_command(command: {
+    name: string;
+    description: string;
+    handler: (args: string[]) => Promise<void> | void;
+  }): void;
+
+  on(event: ExtensionEventType, handler: ExtensionEventHandler): void;
+}
+
+// ---------------------------------------------------------------------------
+// Theme schema (46-color, PRP §15)
+// ---------------------------------------------------------------------------
+
+/** A color is a hex string, 256-color index 0..255, a ref to the `vars` map, or "" to inherit. */
+export type ThemeColor = string;
+
+/** 46 distinct keys across 6 groups. Names stay stable — they're the public API for themes. */
+export type ThemeSchema = {
+  name: string;
+  description?: string;
+  vars?: Record<string, string>;
+  colors: {
+    // Core UI (10)
+    background: ThemeColor;
+    foreground: ThemeColor;
+    accent: ThemeColor;
+    muted: ThemeColor;
+    border: ThemeColor;
+    warning: ThemeColor;
+    error: ThemeColor;
+    success: ThemeColor;
+    info: ThemeColor;
+    selection: ThemeColor;
+
+    // Content backgrounds + labels (11)
+    user_bg: ThemeColor;
+    user_label: ThemeColor;
+    assistant_bg: ThemeColor;
+    assistant_label: ThemeColor;
+    tool_bg: ThemeColor;
+    tool_label: ThemeColor;
+    system_bg: ThemeColor;
+    system_label: ThemeColor;
+    compaction_bg: ThemeColor;
+    compaction_label: ThemeColor;
+    thinking_bg: ThemeColor;
+
+    // Markdown (10)
+    md_heading: ThemeColor;
+    md_strong: ThemeColor;
+    md_emph: ThemeColor;
+    md_link: ThemeColor;
+    md_code: ThemeColor;
+    md_code_bg: ThemeColor;
+    md_blockquote: ThemeColor;
+    md_list_marker: ThemeColor;
+    md_hr: ThemeColor;
+    md_table_border: ThemeColor;
+
+    // Tool diffs (3)
+    diff_added: ThemeColor;
+    diff_removed: ThemeColor;
+    diff_context: ThemeColor;
+
+    // Syntax highlight (9)
+    syntax_keyword: ThemeColor;
+    syntax_string: ThemeColor;
+    syntax_number: ThemeColor;
+    syntax_comment: ThemeColor;
+    syntax_function: ThemeColor;
+    syntax_variable: ThemeColor;
+    syntax_type: ThemeColor;
+    syntax_operator: ThemeColor;
+    syntax_punctuation: ThemeColor;
+
+    // Thinking levels (6) + bash mode (1) = 7
+    thinking_off: ThemeColor;
+    thinking_minimal: ThemeColor;
+    thinking_low: ThemeColor;
+    thinking_medium: ThemeColor;
+    thinking_high: ThemeColor;
+    thinking_xhigh: ThemeColor;
+    bash_mode: ThemeColor;
+  };
+};

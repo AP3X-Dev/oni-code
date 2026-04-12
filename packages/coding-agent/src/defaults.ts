@@ -1,0 +1,87 @@
+import type { Settings } from "./types.js";
+
+/**
+ * Baseline system prompt, used when no SYSTEM.md / --system-prompt / .oni/SYSTEM.md overrides.
+ * Kept terse — detailed behavior guidance is layered in via §8 precedence chain.
+ */
+export const DEFAULT_SYSTEM_PROMPT = `You are oni, a coding assistant that runs in the user's terminal. You have access to a set of tools for reading, writing, searching, and running shell commands in the user's workspace.
+
+Guidelines:
+- Prefer precise, minimal edits. Read relevant code before changing it.
+- When an edit fails or a command errors, surface the error and try a different approach.
+- Keep tool output small — avoid dumping large files without reason.
+- Respect the user's working directory; never operate outside it unless asked.
+`;
+
+/** Produce a fully-populated Settings object. Returned by value (safe to mutate). */
+export function defaultSettings(): Settings {
+  return {
+    default_provider: undefined,
+    default_model: undefined,
+    default_thinking_level: "off",
+    thinking_budgets: undefined,
+    hide_thinking_block: false,
+
+    theme: "dark",
+    quiet_startup: false,
+    collapse_changelog: true,
+    double_escape_action: "tree",
+    tree_filter_mode: "default",
+    editor_padding_x: 1,
+    autocomplete_max_visible: 10,
+    show_hardware_cursor: false,
+
+    compaction: {
+      enabled: true,
+      reserve_tokens: 4096,
+      keep_recent_tokens: 16384,
+    },
+
+    branch_summary: {
+      reserve_tokens: 2048,
+      skip_prompt: false,
+    },
+
+    retry: {
+      enabled: true,
+      max_retries: 3,
+      base_delay_ms: 500,
+      max_delay_ms: 8000,
+    },
+
+    steering_mode: "all",
+    follow_up_mode: "all",
+    hitl_mode: false,
+
+    terminal: {
+      show_images: true,
+      clear_on_shrink: false,
+    },
+    images: {
+      auto_resize: true,
+      block_images: false,
+    },
+
+    shell_path: undefined,
+    shell_command_prefix: undefined,
+    npm_command: undefined,
+
+    session_dir: undefined,
+
+    enabled_models: undefined,
+
+    markdown: {
+      code_block_indent: "  ",
+    },
+
+    packages: [],
+    extensions: [],
+    skills: [],
+    prompts: [],
+    themes: [],
+    enable_skill_commands: true,
+
+    devtools_enabled: false,
+    devtools_port: 7823,
+  };
+}

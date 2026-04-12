@@ -1,0 +1,27 @@
+# clean-room planning artifacts — do not commit
+clean-room/
+
+# local Claude Code state
+.claude/
+
+# node
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# env/secrets
+.env
+.env.*
+!.env.example
+
+# editor
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# logs
+*.log
+npm-debug.log*
