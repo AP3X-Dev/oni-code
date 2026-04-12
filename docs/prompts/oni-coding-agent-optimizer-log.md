@@ -7,8 +7,9 @@
 - **Total backlog items:** 16
 - **Completed:** 16 — **ALL items complete.** (Block 0 full + #6 · #7 · #8 · #9 · #10 · #11 · #12)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **Stop-condition check.** Per the optimizer prompt: backlog is empty — if Mode B surfaces nothing new across 2 consecutive sessions, run full suite, diff vs master, invoke `/superpowers:finishing-a-development-branch`, print "OPTIMIZATION PASS COMPLETE". Session 16 had no Mode B discoveries; **session 17 is the 2nd consecutive** needed.
+- **Next item:** **NONE. Stop condition reached.** Session 16 + session 17 were both dry (0 new Mode B discoveries). Per the optimizer prompt, the loop is complete — `/superpowers:finishing-a-development-branch` invoked, "OPTIMIZATION PASS COMPLETE" printed.
 - **Baseline:** 531/531 tests passing · `tsc --noEmit` clean · 0 ESLint warnings · 0 errors
+- **Final diff vs master:** 51 files changed, +3591/-79 insertions.
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -60,6 +61,30 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 17 — 2026-04-12 — **FINAL**
+- **Commit:** _pending (this session)_ opt(17): stop condition — optimization pass complete
+- **Backlog item:** NONE. Mode-B-only sweep.
+- **Mode B discoveries:** 0. Second consecutive dry session — stop condition triggered.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 531/531 pass · typecheck clean · build clean · lint clean (0 warnings).
+- **Final state:**
+  - **Branch:** `opt/oni-coding-agent-hardening` off `4d82962 chore: implementation complete`.
+  - **Commits since master:** 33.
+  - **Files changed vs master:** 51 (+3591 / -79).
+  - **All 16 backlog items done.** 10 integration test files added under `test/integration/`. 5 ADRs under `docs/adr/`. 32 advisor-log decisions.
+  - **Correctness bugs fixed (Block 0):** session context wiring, settings→prompt, entry-tree persistence, multi-turn Pregel restart, RPC model/thinking propagation, abort_bash, withRetry wiring, AbortSignal threading, CLI provider/auth resolution.
+  - **Library wiring (Block 1):** watchThemes into App, checkVersionAndWarn at startup, ONI_TIMING instrumentation.
+  - **Perf (Block 2):** system-prompt mtime cache.
+  - **API triage (Block 3):** SDK PromptOptions runtime warnings + JSDoc.
+  - **Cleanup/docs (Block 4):** lint 13 → 0 warnings; 5 ADRs.
+- **Sweep findings:** `grep` for TODO/FIXME/XXX/HACK in src — zero. All tools still green across all gates. Nothing left.
+- **Invoked:** `/superpowers:finishing-a-development-branch` for merge/PR options.
+
+---
+**OPTIMIZATION PASS COMPLETE.**
+---
 
 ### Session 16 — 2026-04-12
 - **Commit:** 94e6722 opt(16): ADRs for 5 intentional divergences
