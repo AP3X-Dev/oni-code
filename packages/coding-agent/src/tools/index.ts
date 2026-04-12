@@ -7,6 +7,7 @@ import { grepFiles } from "./grep.js";
 import { findFiles } from "./find.js";
 import { BashController } from "./bash.js";
 import { ToolHost } from "../tool-host.js";
+import type { RollbackLedger } from "../rollback-ledger.js";
 
 const READ_PARAMETERS = {
   type: "object",
@@ -102,6 +103,13 @@ export type ToolRegistrationContext = {
   shellPath?: string;
   /** Optional string prepended to every bash command (e.g. `shopt -s expand_aliases`). */
   shellCommandPrefix?: string;
+  /**
+   * S02 — optional rollback ledger. When provided, `edit_file` and
+   * `write_file` snapshot pre-images into this ledger keyed by the state's
+   * `agent_id` and `turn_count`. The tool-executor + RPC `rollback_turn`
+   * call `replay()` to restore.
+   */
+  rollbackLedger?: RollbackLedger;
 };
 
 export type RegisteredTools = {
@@ -130,8 +138,17 @@ export function registerBuiltinTools(
 
   registry.register(
     "write_file",
-    async (args) =>
-      writeFile({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof writeFile>[0]),
+    async (args, state) => {
+      const stateObj = (state ?? {}) as { agent_id?: unknown; turn_count?: unknown };
+      const writeCtx: Parameters<typeof writeFile>[1] = {};
+      if (ctx.rollbackLedger) writeCtx.rollbackLedger = ctx.rollbackLedger;
+      if (typeof stateObj.agent_id === "string") writeCtx.agent_id = stateObj.agent_id;
+      if (typeof stateObj.turn_count === "number") writeCtx.turn_index = stateObj.turn_count;
+      return writeFile(
+        { ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof writeFile>[0],
+        writeCtx,
+      );
+    },
     { description: "Write content to a file (creates parent dirs; overwrites existing)", parameters: WRITE_PARAMETERS },
   );
 
@@ -144,8 +161,17 @@ export function registerBuiltinTools(
 
   registry.register(
     "edit_file",
-    async (args) =>
-      editFile({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof editFile>[0]),
+    async (args, state) => {
+      const stateObj = (state ?? {}) as { agent_id?: unknown; turn_count?: unknown };
+      const editCtx: Parameters<typeof editFile>[1] = {};
+      if (ctx.rollbackLedger) editCtx.rollbackLedger = ctx.rollbackLedger;
+      if (typeof stateObj.agent_id === "string") editCtx.agent_id = stateObj.agent_id;
+      if (typeof stateObj.turn_count === "number") editCtx.turn_index = stateObj.turn_count;
+      return editFile(
+        { ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof editFile>[0],
+        editCtx,
+      );
+    },
     {
       description: "Apply one or more text replacements to a file (exact match; fuzzy fallback for whitespace/quotes/dashes)",
       parameters: EDIT_PARAMETERS,

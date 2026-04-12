@@ -2,12 +2,24 @@ import { promises as fs } from "node:fs";
 import { resolveCwd } from "./path-utils.js";
 import { withFileMutex } from "./mutation-queue.js";
 import type { CoreToolResult } from "./read.js";
+import type { RollbackLedger } from "../rollback-ledger.js";
 
 export type Edit = { old_text: string; new_text: string };
 export type EditFileArgs = {
   path: string;
   edits: Edit[];
   cwd?: string;
+};
+
+/**
+ * S02 — per-invocation context passed from the tool-executor through to the
+ * mutating tools. Absent in v0.1.x callers (tests / direct calls); present
+ * whenever the tool runs through the registered wrapper in `tools/index.ts`.
+ */
+export type EditFileContext = {
+  rollbackLedger?: RollbackLedger;
+  agent_id?: string;
+  turn_index?: number;
 };
 
 function err(error: string, error_code?: string): CoreToolResult {
@@ -216,7 +228,10 @@ function offsetToLine(text: string, offset: number): number {
   return line;
 }
 
-export async function editFile(rawArgs: EditFileArgs): Promise<CoreToolResult> {
+export async function editFile(
+  rawArgs: EditFileArgs,
+  ctx: EditFileContext = {},
+): Promise<CoreToolResult> {
   const { path: relPath, edits, cwd = process.cwd() } = rawArgs;
   if (typeof relPath !== "string" || relPath.length === 0) return err('"path" is required', "EBADARG");
   if (!Array.isArray(edits) || edits.length === 0) return err('"edits" must be a non-empty array', "EBADARG");
@@ -284,6 +299,31 @@ export async function editFile(rawArgs: EditFileArgs): Promise<CoreToolResult> {
     }
 
     const finalText = bom + result;
+    // S02 — snapshot the pre-image into the rollback ledger BEFORE mutating.
+    // Append is unconditional (the ledger itself enforces the per-file cap).
+    // A ledger append must never throw: wrap best-effort.
+    if (ctx.rollbackLedger && ctx.agent_id !== undefined && ctx.turn_index !== undefined) {
+      try {
+        let preMtime: number | null = null;
+        try {
+          const st = await fs.stat(path);
+          preMtime = st.mtimeMs;
+        } catch {
+          /* best-effort — mtime is optional */
+        }
+        ctx.rollbackLedger.append({
+          agent_id: ctx.agent_id,
+          turn_index: ctx.turn_index,
+          tool: "edit_file",
+          path,
+          encoding: "utf8",
+          pre_image: Buffer.from(raw, "utf8"),
+          pre_mtime: preMtime,
+        });
+      } catch {
+        /* best-effort — a ledger failure must not fail the edit */
+      }
+    }
     try {
       await fs.writeFile(path, finalText, "utf8");
     } catch (e) {
