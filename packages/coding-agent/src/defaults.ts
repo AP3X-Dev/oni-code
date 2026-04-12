@@ -139,6 +139,13 @@ export function defaultSettings(): Settings {
       sensitive_paths_extend: [],
     },
 
+    // S06 — hooks system defaults. Empty `events` map = no hooks configured.
+    hooks: {
+      default_timeout_ms: 600_000,
+      fail_mode: "log",
+      events: {},
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",

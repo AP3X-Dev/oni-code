@@ -11,6 +11,7 @@ import type { RollbackLedger } from "../rollback-ledger.js";
 import type { BashController } from "../tools/bash.js";
 import type { ToolResultClass, EvaluationContext, PermissionDecision } from "../types.js";
 import type { PermissionManager } from "../permissions/manager.js";
+import type { HooksEngine, HookPayload } from "../hooks/index.js";
 import { classifyException, normalizeClass } from "../tool-classification.js";
 import { randomUUID } from "node:crypto";
 
@@ -84,6 +85,15 @@ export type ToolExecutorDeps = {
    * publishes events to the runtime's event stream synchronously.
    */
   emitDirect?: (event: string, payload: Record<string, unknown>) => void;
+  /**
+   * S06 — hooks dispatcher. When present, the tool-executor calls:
+   *   - PreToolUse AFTER permission allow, BEFORE handler dispatch. Veto
+   *     short-circuits to `class:"policy_blocked"` + `error_code:"EHOOK_BLOCK"`.
+   *   - PostToolUse after a successful handler result (observation only).
+   *   - PostToolUseFailure after a failed handler result or thrown
+   *     exception (observation only).
+   */
+  hooksEngine?: HooksEngine;
 };
 
 // S05 — write a permission_decision session entry (best-effort).
@@ -303,6 +313,48 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
       }
     }
 
+    // ---------------------------------------------------------- S06 PreToolUse
+    // Runs AFTER permission allow, BEFORE tool_start emit. A veto produces
+    // zero tool_start/tool_end — consistent with the permission-denied path.
+    // Observation: hook events (hook_started/finished/blocked/error) are
+    // emitted by the engine via emitDirect, so the runtime sees them
+    // synchronously (S05 lesson carried forward).
+    const buildHookPayload = (
+      event: HookPayload["event"],
+      extra: Record<string, unknown> = {},
+    ): HookPayload => ({
+      event,
+      agent_id: state.agent_id,
+      agent_role: state.agent_role,
+      parent_agent_id: state.parent_agent_id,
+      session_id: deps.getThreadId?.() ?? deps.threadId ?? "",
+      turn_index: state.turn_count,
+      cwd: deps.defaultCwd ?? process.cwd(),
+      timestamp: Date.now(),
+      ...extra,
+    });
+
+    if (deps.hooksEngine) {
+      const prePayload = buildHookPayload("PreToolUse", {
+        tool: head.name,
+        args: head.args,
+      });
+      const pre = await deps.hooksEngine.run("PreToolUse", prePayload);
+      if (!pre.allowed) {
+        const reason = pre.blockers[0]?.reason ?? "blocked_by_hook";
+        stopTimer?.();
+        return {
+          messages: [
+            toolMessage(
+              JSON.stringify({ error: reason, error_code: "EHOOK_BLOCK" }),
+              head.id,
+            ),
+          ],
+          pending_tools: rest,
+        };
+      }
+    }
+
     writer?.emit?.("tool_start", { id: head.id, name: head.name, args: head.args });
 
     // ---------------------------------------------------------- invoke + retry --
@@ -505,6 +557,26 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
     }
 
     stopTimer?.();
+
+    // ------------------------------------------------------ S06 PostToolUse
+    // Fires AFTER the tool ran (successfully or not). Observational — any
+    // `block: true` response is logged but IGNORED (the tool has already
+    // produced its result; reversing it here would confuse the model).
+    if (deps.hooksEngine) {
+      const event: HookPayload["event"] = isError ? "PostToolUseFailure" : "PostToolUse";
+      const postPayload = buildHookPayload(event, {
+        tool: head.name,
+        args: head.args,
+        result: resultContent,
+        class: finalClass,
+        is_error: isError,
+      });
+      try {
+        await deps.hooksEngine.run(event, postPayload);
+      } catch {
+        /* best-effort — engine surfaces errors via hook_error events */
+      }
+    }
 
     // S02 — unrecoverable classification halts the turn. Routes through
     // loop_halt via `routeAfterToolExecutor` (set in graph.ts).
