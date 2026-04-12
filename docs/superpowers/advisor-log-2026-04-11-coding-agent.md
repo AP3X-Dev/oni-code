@@ -178,4 +178,20 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 23: Keybinding registry is 60 IDs, not PRP §13's "42" (G18)
+**Skill:** autonomous-advisor (implementer)
+**Question:** PRP §13 claims "42 keybinding IDs" matching pi. DESIGN_DOC's §3 table promised but unfilled.
+**Advisor decided:** Dispatched a research subagent (R1 in DESIGN_DOC §Research). Pi's actual registry is 60 IDs (31 `tui.*` + 29 `app.*`). Implementing all 60. The 16 RESERVED in PRP §13 are confirmed a correct subset. COVERAGE row "42 IDs total" marked `[!]` diverged — the "42" number was simply wrong.
+**Reasoning:** "Default map matches pi" is a PRP explicit non-change (§19 would apply if keybindings were there, though it's not). Matching pi's full registry serves user expectations better than an arbitrary 42-item subset.
+**Applied in:** `packages/coding-agent/src/keybindings/{default.ts,manager.ts}`, `clean-room/DESIGN_DOC.md §Research R1`.
+
+### Decision 24: Legacy flat-name migration table included (G18)
+**Skill:** autonomous-advisor (implementer)
+**Question:** Pi ships a 56-entry `KEYBINDING_NAME_MIGRATIONS` that rewrites old flat ids (`cursorUp`) to namespaced ones (`tui.editor.cursorUp`). Port it?
+**Advisor decided:** Yes — limited to the 34 most-commonly-migrated ids. This preserves back-compat for users who wrote keybindings.json under pi before the namespaced refactor.
+**Reasoning:** Low cost, high user-value if any pi users migrate their config to oni.
+**Applied in:** `src/keybindings/default.ts LEGACY_NAME_MIGRATIONS` + `mergeOverrides` rewrites before applying.
+
+---
+
 _Append new decisions below as they occur during loop iterations._
