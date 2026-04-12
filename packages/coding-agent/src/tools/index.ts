@@ -5,6 +5,7 @@ import { listDir } from "./ls.js";
 import { editFile } from "./edit.js";
 import { grepFiles } from "./grep.js";
 import { findFiles } from "./find.js";
+import { BashController } from "./bash.js";
 
 const READ_PARAMETERS = {
   type: "object",
@@ -84,8 +85,22 @@ const FIND_PARAMETERS = {
   additionalProperties: false,
 };
 
+const BASH_PARAMETERS = {
+  type: "object",
+  properties: {
+    command: { type: "string", description: "Shell command to execute" },
+    timeout_ms: { type: "integer", description: "Timeout in milliseconds (default 10000)", minimum: 1 },
+  },
+  required: ["command"],
+  additionalProperties: false,
+};
+
 export type ToolRegistrationContext = {
   cwd: string;
+  /** Optional shell path for the bash tool. */
+  shellPath?: string;
+  /** Optional string prepended to every bash command (e.g. `shopt -s expand_aliases`). */
+  shellCommandPrefix?: string;
 };
 
 /**
@@ -140,7 +155,21 @@ export function registerBuiltinTools(
     { description: "Find files matching a glob pattern", parameters: FIND_PARAMETERS },
   );
 
+  // One BashController per session — state (cwd/env) is held across calls
+  // even though the v1 shell spawns per-call (full persistent-shell with
+  // alias carry-over is scheduled for G10a).
+  const bashController = new BashController({
+    cwd: ctx.cwd,
+    ...(ctx.shellPath !== undefined ? { shellPath: ctx.shellPath } : {}),
+    ...(ctx.shellCommandPrefix !== undefined ? { shellCommandPrefix: ctx.shellCommandPrefix } : {}),
+  });
+  registry.register(
+    "bash",
+    async (args) => bashController.exec(args as Parameters<typeof bashController.exec>[0]),
+    { description: "Run a shell command with streaming, ANSI-stripped output", parameters: BASH_PARAMETERS },
+  );
+
   return registry;
 }
 
-export { readFile, writeFile, listDir, editFile, grepFiles, findFiles };
+export { readFile, writeFile, listDir, editFile, grepFiles, findFiles, BashController };

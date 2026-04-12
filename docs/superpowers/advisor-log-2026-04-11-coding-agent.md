@@ -100,4 +100,20 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 13: bash tool v1 uses per-call spawn, not persistent shell (G10)
+**Skill:** autonomous-advisor (implementer)
+**Question:** PRP §4.4 mandates "Persistent shell session per graph thread (same cwd, env, aliases carry)". A proper implementation needs marker-framed stdin/stdout protocol and careful kill semantics that preserve the shell across command aborts. Worth doing inside G10 or deferring?
+**Advisor decided:** Defer to a new G10a group. Ship v1 with per-call spawn: BashController holds cwd/env state that each spawn inherits, so env overrides are preserved, but `cd` inside a command and bash aliases do NOT carry between calls. All other bash features (timeout + tree kill, streaming, ANSI strip, 100KB overflow → temp file, abort) are fully implemented. `shell_command_prefix` remains the escape hatch for aliases (a `shopt -s expand_aliases; alias ll='ls -la'` prefix works each call).
+**Reasoning:** The persistent-shell protocol is ~150 lines of subtle cross-platform code. Shipping a partial implementation where `cd /tmp && pwd` gives `/tmp` but a subsequent `pwd` gives `$HOME` would confuse LLM consumers more than saying "spawn per call" up front. G10a is appended to IMPLEMENTATION_PLAN with explicit acceptance criteria.
+**Applied in:** `packages/coding-agent/src/tools/bash.ts`; COVERAGE row "Persistent shell session" flipped to `[!]` with reference to G10a.
+
+### Decision 14: cmd.exe uses ` & ` joiner for shellCommandPrefix (G10)
+**Skill:** autonomous-advisor (implementer)
+**Question:** cmd.exe doesn't treat `\n` as a command separator when the whole command comes in via `/c`. How to chain prefix + command?
+**Advisor decided:** Use ` & ` on Windows, `\n` on POSIX.
+**Note:** cmd.exe also expands `%VAR%` at parse time, so `set X=1 & echo %X%` in a single `/c` can't read X. The tool test avoids that quirk — users needing env-var side effects should use a prefix that sources a script on POSIX, or `setx` for persistent env vars on Windows.
+**Applied in:** `packages/coding-agent/src/tools/bash.ts`.
+
+---
+
 _Append new decisions below as they occur during loop iterations._

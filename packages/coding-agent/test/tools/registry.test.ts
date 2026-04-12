@@ -14,10 +14,11 @@ describe("registerBuiltinTools", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("registers the six tools available so far", () => {
+  it("registers all seven v1 tools", () => {
     const r = new DynamicToolRegistry();
     registerBuiltinTools(r, { cwd: root });
     expect(r.list().sort()).toEqual([
+      "bash",
       "edit_file",
       "find_files",
       "grep_files",
@@ -31,7 +32,7 @@ describe("registerBuiltinTools", () => {
     const r = new DynamicToolRegistry();
     registerBuiltinTools(r, { cwd: root });
     const schemas = r.asSchema();
-    expect(schemas.length).toBeGreaterThanOrEqual(6);
+    expect(schemas).toHaveLength(7);
     for (const s of schemas) {
       expect(s.type).toBe("function");
       expect(s.function.parameters).toHaveProperty("type", "object");

@@ -84,3 +84,13 @@ export function getConfig(): OniConfig {
 export function resetConfigForTests(env?: NodeJS.ProcessEnv): void {
   cached = env === undefined ? undefined : readConfig(env);
 }
+
+/** Shallow snapshot of process.env for tool subprocesses to inherit. */
+export function getProcessEnvSnapshot(): NodeJS.ProcessEnv {
+  return { ...process.env };
+}
+
+/** Default Windows shell resolved from COMSPEC (falls back to `cmd.exe`). */
+export function getWindowsComspec(): string {
+  return process.env["COMSPEC"] || "cmd.exe";
+}
