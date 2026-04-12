@@ -2,6 +2,7 @@ import { humanMessage } from "@oni.bot/core/messages";
 import type { CodingAgentState } from "./state.js";
 import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
+import type { Settings, Skill } from "./types.js";
 
 /**
  * Minimal shape of a compiled graph we need from outside the graph module.
@@ -35,6 +36,13 @@ export class AgentRuntime {
       compiled: CompiledGraphLike;
       threadId: string;
       emit: (event: RpcEvent) => void;
+      /**
+       * Per-session settings + skills injected into graph state on every turn.
+       * Without these, state channels fall back to defaults and the live turn
+       * cannot observe user-configured skills or settings.
+       */
+      settings?: Settings;
+      skills?: readonly Skill[];
     },
   ) {}
 
@@ -79,8 +87,11 @@ export class AgentRuntime {
 
     let stopReason = "end_turn";
     try {
+      const input: Partial<CodingAgentState> = { messages: [humanMessage(merged)] };
+      if (this.deps.settings !== undefined) input.settings = this.deps.settings;
+      if (this.deps.skills !== undefined) input.skills = [...this.deps.skills];
       for await (const raw of this.deps.compiled.stream(
-        { messages: [humanMessage(merged)] } as Partial<CodingAgentState>,
+        input,
         { threadId: this.deps.threadId, streamMode: "custom" },
       )) {
         if (this.abortController?.signal.aborted) break;

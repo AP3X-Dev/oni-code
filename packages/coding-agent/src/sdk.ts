@@ -8,11 +8,18 @@ import { MockDriver, type LLMStreamDriver } from "./llm-driver.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import { getConfig } from "./config.js";
 import { defaultSettings } from "./defaults.js";
-import type { AgentEvent, SessionMeta, Settings, ThinkingLevel } from "./types.js";
+import { defaultSkillDirs, loadSkills } from "./skills.js";
+import type { AgentEvent, SessionMeta, Settings, Skill, ThinkingLevel } from "./types.js";
 
 export type CreateAgentSessionOptions = {
   session_id?: string;
   settings?: Partial<Settings>;
+  /**
+   * Explicit skill list. When omitted, the SDK loads skills from
+   * `defaultSkillDirs(cwd)` (project `.oni/skills/` + global `<configRoot>/skills/`).
+   * Pass `[]` to opt out of disk loading entirely.
+   */
+  skills?: Skill[];
   extensions_dir?: string;
   config_root?: string;
   cwd?: string;
@@ -87,13 +94,18 @@ async function* promptStream(
   threadId: string,
   initial: Message[],
   abortSignal: AbortSignal,
+  sessionContext: { settings: Settings; skills: readonly Skill[] },
 ): AsyncGenerator<AgentEvent> {
   yield { type: "agent_start", session_id: threadId };
   yield { type: "turn_start", turn_index: 0 };
   let stopReason = "end_turn";
   try {
     for await (const raw of compiled.stream(
-      { messages: initial } as Partial<import("./state.js").CodingAgentState>,
+      {
+        messages: initial,
+        settings: sessionContext.settings,
+        skills: [...sessionContext.skills],
+      } as Partial<import("./state.js").CodingAgentState>,
       { threadId, streamMode: "custom" },
     )) {
       if (abortSignal.aborted) break;
@@ -128,7 +140,17 @@ export async function createAgentSession(
   const thinkingLevel: ThinkingLevel = options.thinking ?? "off";
 
   const settings = { ...defaultSettings(), ...(options.settings ?? {}) } as Settings;
-  void settings; // settings merge lands fully when node consumers read it.
+
+  // Skills: explicit option wins; otherwise auto-load from project + global dirs.
+  // Pass [] to opt out entirely. Disk-load warnings are swallowed here — the CLI
+  // logger surfaces them separately.
+  let skills: Skill[];
+  if (options.skills !== undefined) {
+    skills = options.skills;
+  } else {
+    const loaded = await loadSkills(defaultSkillDirs(cwd));
+    skills = loaded.skills;
+  }
 
   const { compiled, checkpointer } = await compileCodingAgentGraph({
     toolHost,
@@ -154,7 +176,13 @@ export async function createAgentSession(
       abortController = new AbortController();
       const queued = queue.drain();
       const merged = queued.length > 0 ? `${queued.join("\n")}\n${text}` : text;
-      return promptStream(compiled, sessionId, [humanMessage(merged)], abortController.signal);
+      return promptStream(
+        compiled,
+        sessionId,
+        [humanMessage(merged)],
+        abortController.signal,
+        { settings, skills },
+      );
     },
 
     steer(text: string): void {

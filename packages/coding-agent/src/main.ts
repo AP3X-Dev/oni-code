@@ -13,7 +13,25 @@ import { compileCodingAgentGraph } from "./graph.js";
 import { AgentRuntime, wireRpcContext } from "./runtime.js";
 import { createRpcHandlers, runRpcServer, type RpcContext, type RpcEvent } from "./modes/rpc.js";
 import { OutputGuard } from "./output-guard.js";
+import { defaultSkillDirs, loadSkills } from "./skills.js";
+import { defaultSettings } from "./defaults.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
+import type { Settings, Skill } from "./types.js";
+
+/**
+ * Load the session context (settings + skills) for a live turn. Settings are
+ * the defaults for now — G22a-era SettingsManager load is wired in a later
+ * optimizer session. Skills auto-discover from project + global dirs.
+ */
+async function loadSessionContext(
+  cwd: string,
+  io: MainIO,
+): Promise<{ settings: Settings; skills: Skill[] }> {
+  const settings = defaultSettings();
+  const loaded = await loadSkills(defaultSkillDirs(cwd));
+  for (const w of loaded.warnings) io.stderr.write(`oni: warning: ${w}\n`);
+  return { settings, skills: loaded.skills };
+}
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_JSON_PATH = join(HERE, "..", "package.json");
@@ -111,6 +129,7 @@ async function runPrintTurn(
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
       if (format === "json") guard.emit({ type: "message_start" });
+      const ctx = await loadSessionContext(cwd, io);
       const runtime = new AgentRuntime({
         compiled: compiled as unknown as import("./runtime.js").CompiledGraphLike,
         threadId,
@@ -123,6 +142,8 @@ async function runPrintTurn(
           }
           guard.emit(event);
         },
+        settings: ctx.settings,
+        skills: ctx.skills,
       });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
@@ -175,10 +196,13 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         currentModel: null,
         currentThinking: "off",
       };
+      const sessionCtx = await loadSessionContext(cwd, io);
       const runtime = new AgentRuntime({
         compiled: compiled as unknown as import("./runtime.js").CompiledGraphLike,
         threadId,
         emit: (event: RpcEvent) => ctx.emitEvent?.(event),
+        settings: sessionCtx.settings,
+        skills: sessionCtx.skills,
       });
       wireRpcContext(ctx, runtime);
 
