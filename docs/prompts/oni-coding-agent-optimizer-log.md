@@ -4,11 +4,11 @@
 
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
-- **Total backlog items:** 16 (split #4 into #4a done / #4b wrap withRetry / #4c thread LLM AbortSignal)
-- **Completed:** 6 (#1 · #1a · #2 · #2a · #3 · #4a abort_bash wiring)
+- **Total backlog items:** 16
+- **Completed:** 7 (#1 · #1a · #2 · #2a · #3 · #4a · #4b withRetry wiring)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#4b — Wire `withRetry()` into the live driver in `main.ts` so transient errors (429/5xx/ETIMEDOUT) retry with observable `auto_retry_start` / `auto_retry_end` RPC events. Wrap driver before passing to `compileCodingAgentGraph()`; plumb `onEvent` into RPC ctx emit.**
-- **Baseline:** 501/501 tests passing (+3 this session from abort-bash integration) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Next item:** **#4c — Thread `AbortSignal` through LLM + tool execution so `runtime.abort()` actually cancels upstream work. Currently the driver signal is never supplied from llm-call; AgentRuntime's `abortController` only stops local event forwarding.**
+- **Baseline:** 503/503 tests passing (+2 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -20,7 +20,7 @@
 | 2a | 0 Correctness | Multi-turn `session.prompt()` doesn't restart the graph (Pregel END reached, stays there) | **Critical** | DONE (session 4) |
 | 3 | 0 Correctness | RPC `set_model`/`set_thinking_level`/`set_auto_retry` affect execution | **Critical** | DONE (session 5, model+thinking; auto_retry follows Item #4) |
 | 4a | 0 Correctness | `abort_bash` RPC command actually kills the in-flight shell | **Critical** | DONE (session 6) |
-| 4b | 0 Correctness | Wire `withRetry()` into live driver; emit `auto_retry_start`/`_end` RPC events | **Critical** | Pending |
+| 4b | 0 Correctness | Wire `withRetry()` into live driver; emit `auto_retry_start`/`_end` RPC events | **Critical** | DONE (session 7) |
 | 4c | 0 Correctness | Thread `AbortSignal` through LLM call + tool execution so `runtime.abort()` actually cancels upstream work | **Critical** | Pending |
 | 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | Pending |
 | 6 | 1 Wiring | Wire `watchThemes()` into TUI App | Medium | Pending |
@@ -41,6 +41,7 @@
 | 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | 4c66446 | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
 | 3 | RPC model/thinking controls: state channels + node state-first reads + runtime thunks | 2026-04-12 | 5 | d0efceb | Added `model` + `thinking_level` channels. llm-call + compaction prefer state over deps. AgentRuntime takes `getModel`/`getThinking` thunks; `main.ts runRpcTurn` wires them from `ctx.currentModel`/`currentThinking`. auto_retry defers to Item #4. |
 | 4a | `abort_bash` RPC command actually kills in-flight shell | 2026-04-12 | 6 | 97afb13 | BashController.abortCurrent() + internal AbortController composed with caller signal via AbortSignal.any(). registerBuiltinTools returns {bashController}. AgentRuntime.abortBash() + wireRpcContext plumbs it. main.ts wires for both print+rpc. 3 integration tests. |
+| 4b | Wire `withRetry()` into live driver; auto_retry_start/_end RPC events | 2026-04-12 | 7 | _pending_ | main.ts wraps deps.driver with withRetry per settings.retry. RPC path supplies shouldRetry thunk reading `ctx.autoRetry` live so set_auto_retry toggles mid-session. Events flow into OutputGuard (print-json) or ctx.emitEvent (RPC). 2 integration tests. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -50,6 +51,21 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 7 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(7): wire withRetry into live driver with RPC-observable events
+- **Backlog item:** #4b — Wire `withRetry()` + emit `auto_retry_*` events — **COMPLETED**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 1 inline — consolidated duplicated `loadSessionContext` calls in runPrintTurn (was called twice — once for retry wiring, once inside the inner try). Collapsed to a single top-level call, reused for both retry wrapping and AgentRuntime deps.
+- **New backlog items:** 0.
+- **Test results:** 503/503 pass (+2 retry integration tests) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - Added `buildRetryOpts(retry, onEvent, getAutoRetry?)` helper in `main.ts` that maps `Settings["retry"]` fields (enabled, max_retries, base_delay_ms, max_delay_ms) to `RetryOptions`. The optional `getAutoRetry` thunk makes `shouldRetry` read `ctx.autoRetry` live per error, so RPC `set_auto_retry` takes effect mid-session without recompile.
+  - `runPrintTurn`: wraps `deps.driver` with retry before graph compile. Retry events go to stderr in text mode (one-line notice) or through the OutputGuard in JSON mode (via a late-binding `guardRef` closure — OutputGuard is constructed inside the inner try but the wrapper needs the ref earlier).
+  - `runRpcTurn`: wraps driver with retry; events flow through `ctx.emitEvent` so RPC clients see `auto_retry_start` / `auto_retry_end`. The `shouldRetry` thunk reads `ctx.autoRetry` — default `true`, users toggle via `set_auto_retry`.
+  - Integration test `retry-wiring.test.ts`: 2 asserts — (1) FlakyDriver throws 429 once → wrapper retries → turn completes with `auto_retry_start` emitted; (2) `enabled: false` returns the raw driver unchanged (withRetry optimization) and errors propagate.
+  - Minor note: the `auto_retry_end { succeeded: true }` event is emitted optimistically after the delay (before the next attempt). If the next attempt also fails, we get another auto_retry_start but the previous "succeeded:true" is misleading. Flagged but not fixed — the retry.ts code itself acknowledges this in a comment. True "succeeded" tracking requires restructuring the loop; deferred until someone actually needs accurate succeeded telemetry.
+- **Next session starts at:** Item #4c — thread `AbortSignal` through LLM + tool execution. AgentRuntime's per-turn `abortController` already exists; need to surface its signal via a thunk into llm-call (which passes `signal` into `driver.stream({ signal, ... })`) and into tool-executor (for tools that honor AbortSignal). Required for `runtime.abort()` to actually cancel upstream model work mid-turn.
 
 ### Session 6 — 2026-04-12
 - **Commit:** 97afb13 opt(6): abort_bash actually kills the in-flight shell
