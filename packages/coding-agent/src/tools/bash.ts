@@ -11,6 +11,14 @@ export type BashArgs = {
   timeout_ms?: number;
   onUpdate?: (chunk: string) => void;
   signal?: AbortSignal;
+  /**
+   * S04 — per-call cwd override. When present, wins over
+   * `BashController.cwd`. When absent, falls through to the controller's
+   * constructor-level default. Unwinds S02's swap-and-restore anti-pattern
+   * in the auto-rollback test_command path (see
+   * `clean-room/parity/s02-summary.md` §Risks).
+   */
+  cwd?: string;
 };
 
 export type BashControllerOptions = {
@@ -165,6 +173,9 @@ export class BashController {
   private async execFresh(args: BashArgs): Promise<CoreToolResult> {
     const { command, timeout_ms = DEFAULT_TIMEOUT_MS, onUpdate, signal } = args;
     if (typeof command !== "string" || command.length === 0) return err('"command" is required', "EBADARG");
+    // S04 — per-call cwd override wins over constructor-level default. Unwinds
+    // the S02 swap-and-restore anti-pattern.
+    const effectiveCwd = typeof args.cwd === "string" && args.cwd.length > 0 ? args.cwd : this.cwd;
 
     const { shell, flag } = chooseShell(this.shellPath);
     // Join prefix + command with a shell-appropriate separator: `\n` for
@@ -178,7 +189,7 @@ export class BashController {
       let child: ChildProcess;
       try {
         child = spawn(shell, [flag, fullCommand], {
-          cwd: this.cwd,
+          cwd: effectiveCwd,
           env: this.env,
           detached: !IS_WINDOWS,
           // windowsHide keeps a popup from appearing on Windows GUI contexts.
@@ -245,7 +256,7 @@ export class BashController {
             full_output_path = join(tmpdir(), `oni-bash-${hex}.log`);
             await fs.writeFile(
               full_output_path,
-              `# cwd: ${this.cwd}\n# command: ${command}\n--- stdout ---\n${stdoutBuf}\n--- stderr ---\n${stderrBuf}\n`,
+              `# cwd: ${effectiveCwd}\n# command: ${command}\n--- stdout ---\n${stdoutBuf}\n--- stderr ---\n${stderrBuf}\n`,
               "utf8",
             );
           } catch {

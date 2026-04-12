@@ -128,5 +128,15 @@ export function defaultSettings(): Settings {
       verify_fatal: false,
       max_freshness_file_bytes: 50 * 1024 * 1024,
     },
+
+    // S04 — bash hardening defaults
+    bash: {
+      safety_mode: "warn",
+      safety_custom_patterns: [],
+      max_output_bytes: 256 * 1024,
+      kill_grace_ms: 2000,
+      finished_task_retention_sec: 600,
+      preserve_temp_on_kill: false,
+    },
   };
 }
