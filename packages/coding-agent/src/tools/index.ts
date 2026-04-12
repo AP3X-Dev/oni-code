@@ -132,18 +132,38 @@ export function registerBuiltinTools(
 ): RegisteredTools {
   registry.register(
     "read_file",
-    async (args) => readFile({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof readFile>[0]),
+    async (args, state) => {
+      const stateObj = (state ?? {}) as {
+        agent_id?: unknown;
+        settings?: { edit?: { max_freshness_file_bytes?: unknown } };
+      };
+      const readCtx: Parameters<typeof readFile>[1] = {};
+      if (typeof stateObj.agent_id === "string") readCtx.agent_id = stateObj.agent_id;
+      const maxBytes = stateObj.settings?.edit?.max_freshness_file_bytes;
+      if (typeof maxBytes === "number") readCtx.max_freshness_file_bytes = maxBytes;
+      return readFile(
+        { ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof readFile>[0],
+        readCtx,
+      );
+    },
     { description: "Read a file and return its contents with 1-indexed line numbers", parameters: READ_PARAMETERS },
   );
 
   registry.register(
     "write_file",
     async (args, state) => {
-      const stateObj = (state ?? {}) as { agent_id?: unknown; turn_count?: unknown };
+      const stateObj = (state ?? {}) as {
+        agent_id?: unknown;
+        turn_count?: unknown;
+        settings?: { edit?: { max_freshness_file_bytes?: unknown; verify_fatal?: unknown } };
+      };
       const writeCtx: Parameters<typeof writeFile>[1] = {};
       if (ctx.rollbackLedger) writeCtx.rollbackLedger = ctx.rollbackLedger;
       if (typeof stateObj.agent_id === "string") writeCtx.agent_id = stateObj.agent_id;
       if (typeof stateObj.turn_count === "number") writeCtx.turn_index = stateObj.turn_count;
+      const maxBytes = stateObj.settings?.edit?.max_freshness_file_bytes;
+      if (typeof maxBytes === "number") writeCtx.max_freshness_file_bytes = maxBytes;
+      if (stateObj.settings?.edit?.verify_fatal === true) writeCtx.verify_fatal = true;
       return writeFile(
         { ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof writeFile>[0],
         writeCtx,

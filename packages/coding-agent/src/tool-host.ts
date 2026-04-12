@@ -11,6 +11,14 @@ export type CoreToolResult = {
    * Absent = executor defaults (`ok` on success, `recoverable` on failure).
    */
   class?: ToolResultClass;
+  /**
+   * S03 — optional partial state update. The tool-executor merges this into
+   * the node output state before returning so tools can contribute to
+   * graph-observable channels (e.g. `file_freshness`) without going through
+   * their own node. Kept generic via `Record<string, unknown>` because
+   * `CodingAgentState` isn't visible here (avoid the circular dep).
+   */
+  state_delta?: Record<string, unknown>;
 };
 
 /**

@@ -336,9 +336,15 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
       };
     }
 
+    // S03 — tools may contribute partial state via `state_delta` (e.g.
+    // `read_file` writes into `file_freshness`). Merge at the node boundary
+    // so the channel reducers see it. Only applied when the tool actually
+    // produced one and the class is not unrecoverable (which halts above).
+    const stateDelta = finalResult.state_delta;
     return {
       messages: [toolMessage(resultContent, head.id)],
       pending_tools: rest,
+      ...(stateDelta ?? {}),
     };
   };
 }
