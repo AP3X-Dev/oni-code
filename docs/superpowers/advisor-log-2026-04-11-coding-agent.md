@@ -162,4 +162,20 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 21: Compaction persists across the graph via RemoveMessage (G13)
+**Skill:** autonomous-advisor (implementer)
+**Question:** The messagesChannel reducer handles `RemoveMessage` sentinels, but `CodingAgentState.messages` is typed as `Message[]`. Emitting RemoveMessage from the compaction node fails the strict type. What's the right bridge?
+**Advisor decided:** Keep the state type as `Message[]` (correct for consumers) and cast the compaction node's return through `Partial<CodingAgentState>` only at the update boundary. The reducer at runtime accepts `MessageUpdate = Message | RemoveMessage | UpdateMessage`.
+**Reasoning:** Widening the state type would require every consumer to narrow; widening at the single update site is localized and truthful about the graph's dual read/update types.
+**Applied in:** `src/nodes/compaction.ts`.
+
+### Decision 22: Two compaction bullets deferred to G13a
+**Skill:** autonomous-advisor (implementer)
+**Question:** "CompactionEntry written to session entry tree" and "Overflow recovery: run once per turn; emits error on second failure" both need (a) a SessionStore handle inside the compaction node and (b) a per-turn counter that survives across node hops in the same turn. Neither is trivially wire-able without expanding GraphDeps and state.
+**Advisor decided:** Ship G13 with the math + prompts + branch-summary provider + node wiring; open a G13a group that plumbs SessionStore into GraphDeps and adds `compaction_attempts_this_turn` as a state channel. Keeps this iteration focused and green.
+**Reasoning:** Expanding GraphDeps mid-iteration cascades through G12 tests and risks breakage before the G13 core math is validated. Clean seam.
+**Applied in:** `clean-room/IMPLEMENTATION_PLAN.md` G13a appended; COVERAGE rows left `[ ]` with pointers.
+
+---
+
 _Append new decisions below as they occur during loop iterations._

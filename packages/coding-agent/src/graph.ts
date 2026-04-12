@@ -46,7 +46,11 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
   }));
   graph.addNode("tool_executor", makeToolExecutorNode({ toolHost: deps.toolHost }));
   graph.addNode("hitl", makeHITLNode());
-  graph.addNode("compaction", makeCompactionNode());
+  graph.addNode("compaction", makeCompactionNode({
+    driver: deps.driver,
+    modelName: deps.modelName,
+    thinkingLevel: deps.thinkingLevel,
+  }));
 
   graph.addEdge(START, "system_prompt_builder");
   graph.addEdge("system_prompt_builder", "llm_call");
