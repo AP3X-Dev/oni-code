@@ -294,6 +294,7 @@ describe("S02 — tool error taxonomy + auto-rollback", () => {
       ],
     ]);
     const settings = defaultSettings();
+    settings.edit.freshness_mode = "off";
     settings.edit.auto_rollback_on_test_fail = true;
     // Use a bash expression that's portable enough (exit 1 works on cmd/bash).
     settings.edit.test_command = "exit 1";
@@ -344,6 +345,7 @@ describe("S02 — tool error taxonomy + auto-rollback", () => {
       ],
     ]);
     const settings = defaultSettings();
+    settings.edit.freshness_mode = "off";
     settings.edit.auto_rollback_on_test_fail = true;
     settings.edit.test_command = "exit 0";
 
@@ -383,6 +385,7 @@ describe("S02 — tool error taxonomy + auto-rollback", () => {
     ]);
     // preserve_ledger_turns=1 so the ledger survives until the next prompt().
     const settings = defaultSettings();
+    settings.edit.freshness_mode = "off";
     settings.edit.preserve_ledger_turns = 1;
 
     const bundle = await buildRuntime({ cwd: t.cwd, configRoot: t.configRoot, driver, settings });
@@ -434,6 +437,7 @@ describe("S02 — tool error taxonomy + auto-rollback", () => {
       ],
     ]);
     const settings = defaultSettings();
+    settings.edit.freshness_mode = "off";
     settings.edit.preserve_ledger_turns = 1;
 
     const bundle = await buildRuntime({ cwd: t.cwd, configRoot: t.configRoot, driver, settings });
@@ -516,6 +520,7 @@ describe("S02 — tool error taxonomy + auto-rollback", () => {
       const driverB = new TargetedDriver("b.txt", "B_ORIGINAL", "B_MUTATED");
 
       const settings = defaultSettings();
+    settings.edit.freshness_mode = "off";
       settings.edit.preserve_ledger_turns = 1;
 
       const bundleA = await buildRuntime({

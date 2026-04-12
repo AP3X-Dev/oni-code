@@ -1,12 +1,23 @@
 import { promises as fs } from "node:fs";
 import { resolveCwd } from "./path-utils.js";
 import { renderLineNumbered } from "./truncate.js";
+import { captureFreshness, freshnessKey } from "./freshness.js";
 
 export type ReadFileArgs = {
   path: string;
   offset?: number; // 1-indexed line
   limit?: number;
   cwd?: string;
+};
+
+/**
+ * S03 — optional context forwarded by `registerBuiltinTools`. When present,
+ * every successful read writes a freshness entry for `(agent_id, absPath)`
+ * into the returned `state_delta.file_freshness`.
+ */
+export type ReadFileContext = {
+  agent_id?: string;
+  max_freshness_file_bytes?: number;
 };
 
 import type { ToolResultClass } from "../types.js";
@@ -23,6 +34,12 @@ export type CoreToolResult = {
    * ECONNRESET, etc.) can set `"transient"` to request a retry.
    */
   class?: ToolResultClass;
+  /**
+   * S03 — optional partial state update merged into the tool-executor node
+   * output. Used by `read_file` / `write_file` / `edit_file` to emit
+   * freshness entries into the `file_freshness` channel.
+   */
+  state_delta?: Record<string, unknown>;
 };
 
 const DEFAULT_LIMIT_LINES = 2000;
@@ -63,7 +80,10 @@ function err(error: string, error_code?: string): CoreToolResult {
   return { tool_name: "read_file", success: false, output: "", error: payload };
 }
 
-export async function readFile(rawArgs: ReadFileArgs): Promise<CoreToolResult> {
+export async function readFile(
+  rawArgs: ReadFileArgs,
+  ctx: ReadFileContext = {},
+): Promise<CoreToolResult> {
   const { path: relPath, offset, limit, cwd = process.cwd() } = rawArgs;
   if (typeof relPath !== "string" || relPath.length === 0) {
     return err('"path" is required', "EBADARG");
@@ -115,5 +135,24 @@ export async function readFile(rawArgs: ReadFileArgs): Promise<CoreToolResult> {
     );
   }
 
-  return { tool_name: "read_file", success: true, output: rendered };
+  const result: CoreToolResult = { tool_name: "read_file", success: true, output: rendered };
+
+  // S03 — capture freshness for (agent_id, absolutePath) regardless of
+  // offset/limit. The hash is always over the FULL file bytes we just read
+  // — partial reads with only a hash of the slice would pass a guard that
+  // the unread portion contradicts. Buffer `data` is still in scope.
+  if (ctx.agent_id !== undefined && ctx.agent_id.length > 0) {
+    try {
+      const maxBytes = ctx.max_freshness_file_bytes ?? 50 * 1024 * 1024;
+      // Use captureFreshness so over-cap + mtime handling stays in one place.
+      const { entry } = await captureFreshness(path, ctx.agent_id, maxBytes);
+      result.state_delta = {
+        file_freshness: { [freshnessKey(ctx.agent_id, path)]: entry },
+      };
+    } catch {
+      /* best-effort — freshness is an optimization, not correctness */
+    }
+  }
+
+  return result;
 }

@@ -121,6 +121,12 @@ export function defaultSettings(): Settings {
       test_cwd: null,
       max_ledger_bytes_per_file: 10 * 1024 * 1024,
       preserve_ledger_turns: 0,
+      // S03 — strict-by-default freshness; fuzzy off; verify fatal off.
+      freshness_mode: "strict",
+      freshness_ttl_ms: 0,
+      allow_fuzzy: false,
+      verify_fatal: false,
+      max_freshness_file_bytes: 50 * 1024 * 1024,
     },
   };
 }

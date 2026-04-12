@@ -4,6 +4,49 @@ import type { Settings, Skill, ThinkingLevel, ToolCall, ToolSchema } from "./typ
 import { defaultSettings } from "./defaults.js";
 
 /**
+ * S03 — freshness record written by `read_file` / `write_file` and consulted
+ * by `edit_file` to reject stale edits. Keyed by `${agent_id}:${absolutePath}`
+ * in the `file_freshness` channel so parent and subagent runtimes each track
+ * their own fresh view of a file.
+ */
+export type FreshnessEntry = {
+  /** mtime in ms since epoch (fs.stat.mtimeMs). */
+  mtime: number;
+  /** SHA-256 hex of the full file bytes. Empty string when `over_cap` is true. */
+  sha256: string;
+  /** Timestamp of capture (Date.now()). Used for TTL enforcement. */
+  at: number;
+  /** Denormalized agent_id for readability in debug dumps. */
+  agent_id: string;
+  /** True when the file exceeded `settings.edit.max_freshness_file_bytes`. `sha256` will be empty; edits fall back to mtime-only checks. */
+  over_cap?: boolean;
+};
+
+/**
+ * S03 — channel reducer: merge-at-key. When a node emits
+ * `{file_freshness: {k1: v1}}`, previous keys survive and only `k1` gets
+ * overwritten. An empty `{}` input is treated as a reset signal and clears
+ * the whole map — used by `runtime.setThreadId()` to orphan the freshness
+ * tracks of a departing thread (the `_freshness_reset` side-channel sets
+ * the empty payload at the next `prompt()`).
+ */
+function mergeFreshnessRecord(init: () => Record<string, FreshnessEntry>) {
+  return {
+    default: init,
+    reducer: (
+      prev: Record<string, FreshnessEntry>,
+      next: Record<string, FreshnessEntry>,
+    ): Record<string, FreshnessEntry> => {
+      if (!next) return prev;
+      // Explicit clear: an empty object written to the channel wipes all keys.
+      // This is the S03 reset contract used by setThreadId.
+      if (Object.keys(next).length === 0) return {};
+      return { ...prev, ...next };
+    },
+  };
+}
+
+/**
  * Graph state for the coding agent. Declared as a plain structural type —
  * we deliberately **do not** use `Annotation.Root(...)` (PRP D2).
  */
@@ -74,6 +117,13 @@ export type CodingAgentState = {
    * Emitted as `turn_halted.detail` on the RPC event stream.
    */
   halt_detail: Record<string, unknown> | null;
+  /**
+   * S03 — freshness records captured by `read_file` / `write_file` and
+   * consulted by `edit_file`. Key format: `${agent_id}:${absolutePath}`.
+   * Reducer = merge-at-key; empty `{}` input clears the whole map (used
+   * for per-thread reset on `setThreadId`).
+   */
+  file_freshness: Record<string, FreshnessEntry>;
 };
 
 /**
@@ -100,4 +150,5 @@ export const codingAgentChannels = {
   turn_count: lastValue<number>(() => 0),
   halt_reason: lastValue<CodingAgentState["halt_reason"]>(() => null),
   halt_detail: lastValue<Record<string, unknown> | null>(() => null),
+  file_freshness: mergeFreshnessRecord(() => ({})),
 };

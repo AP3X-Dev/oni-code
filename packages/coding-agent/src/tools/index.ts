@@ -56,6 +56,11 @@ const EDIT_PARAMETERS = {
       },
       minItems: 1,
     },
+    allow_fuzzy: {
+      type: "boolean",
+      description:
+        "Per-call opt-in for unicode/whitespace normalization fallback. Requires settings.edit.allow_fuzzy also true. Normalizations applied are listed in the tool result and announced via an edit_fuzzy_applied event.",
+    },
   },
   required: ["path", "edits"],
   additionalProperties: false,
@@ -132,18 +137,38 @@ export function registerBuiltinTools(
 ): RegisteredTools {
   registry.register(
     "read_file",
-    async (args) => readFile({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof readFile>[0]),
+    async (args, state) => {
+      const stateObj = (state ?? {}) as {
+        agent_id?: unknown;
+        settings?: { edit?: { max_freshness_file_bytes?: unknown } };
+      };
+      const readCtx: Parameters<typeof readFile>[1] = {};
+      if (typeof stateObj.agent_id === "string") readCtx.agent_id = stateObj.agent_id;
+      const maxBytes = stateObj.settings?.edit?.max_freshness_file_bytes;
+      if (typeof maxBytes === "number") readCtx.max_freshness_file_bytes = maxBytes;
+      return readFile(
+        { ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof readFile>[0],
+        readCtx,
+      );
+    },
     { description: "Read a file and return its contents with 1-indexed line numbers", parameters: READ_PARAMETERS },
   );
 
   registry.register(
     "write_file",
     async (args, state) => {
-      const stateObj = (state ?? {}) as { agent_id?: unknown; turn_count?: unknown };
+      const stateObj = (state ?? {}) as {
+        agent_id?: unknown;
+        turn_count?: unknown;
+        settings?: { edit?: { max_freshness_file_bytes?: unknown; verify_fatal?: unknown } };
+      };
       const writeCtx: Parameters<typeof writeFile>[1] = {};
       if (ctx.rollbackLedger) writeCtx.rollbackLedger = ctx.rollbackLedger;
       if (typeof stateObj.agent_id === "string") writeCtx.agent_id = stateObj.agent_id;
       if (typeof stateObj.turn_count === "number") writeCtx.turn_index = stateObj.turn_count;
+      const maxBytes = stateObj.settings?.edit?.max_freshness_file_bytes;
+      if (typeof maxBytes === "number") writeCtx.max_freshness_file_bytes = maxBytes;
+      if (stateObj.settings?.edit?.verify_fatal === true) writeCtx.verify_fatal = true;
       return writeFile(
         { ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof writeFile>[0],
         writeCtx,
@@ -162,18 +187,45 @@ export function registerBuiltinTools(
   registry.register(
     "edit_file",
     async (args, state) => {
-      const stateObj = (state ?? {}) as { agent_id?: unknown; turn_count?: unknown };
+      const stateObj = (state ?? {}) as {
+        agent_id?: unknown;
+        turn_count?: unknown;
+        file_freshness?: unknown;
+        settings?: {
+          edit?: {
+            freshness_mode?: unknown;
+            freshness_ttl_ms?: unknown;
+            allow_fuzzy?: unknown;
+            verify_fatal?: unknown;
+            max_freshness_file_bytes?: unknown;
+          };
+        };
+      };
       const editCtx: Parameters<typeof editFile>[1] = {};
       if (ctx.rollbackLedger) editCtx.rollbackLedger = ctx.rollbackLedger;
       if (typeof stateObj.agent_id === "string") editCtx.agent_id = stateObj.agent_id;
       if (typeof stateObj.turn_count === "number") editCtx.turn_index = stateObj.turn_count;
+      if (stateObj.file_freshness && typeof stateObj.file_freshness === "object") {
+        editCtx.file_freshness = stateObj.file_freshness as Record<string, never>;
+      }
+      const editSettings = stateObj.settings?.edit;
+      if (editSettings) {
+        const mode = editSettings.freshness_mode;
+        if (mode === "strict" || mode === "warn" || mode === "off") editCtx.freshness_mode = mode;
+        if (typeof editSettings.freshness_ttl_ms === "number") editCtx.freshness_ttl_ms = editSettings.freshness_ttl_ms;
+        if (editSettings.allow_fuzzy === true) editCtx.allow_fuzzy = true;
+        if (editSettings.verify_fatal === true) editCtx.verify_fatal = true;
+        if (typeof editSettings.max_freshness_file_bytes === "number") {
+          editCtx.max_freshness_file_bytes = editSettings.max_freshness_file_bytes;
+        }
+      }
       return editFile(
         { ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof editFile>[0],
         editCtx,
       );
     },
     {
-      description: "Apply one or more text replacements to a file (exact match; fuzzy fallback for whitespace/quotes/dashes)",
+      description: "Apply one or more text replacements to a file (exact-match only; freshness-guarded; post-write verified)",
       parameters: EDIT_PARAMETERS,
     },
   );

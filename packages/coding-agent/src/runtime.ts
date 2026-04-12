@@ -56,6 +56,14 @@ export class AgentRuntime {
   private readonly _agentId: string;
   private readonly _agentRole: AgentRole;
   private readonly _parentAgentId: string | null;
+  /**
+   * S03 — set by `setThreadId()`, consumed by the next `prompt()`. When true,
+   * the next turn's input state includes `file_freshness: {}` which the
+   * `mergeFreshnessRecord` reducer treats as an explicit clear signal. This
+   * orphans the departing thread's freshness tracks so an edit on the new
+   * thread needs its own read_file (FR-4).
+   */
+  private _resetFreshnessNextTurn = false;
 
   constructor(
     private readonly deps: {
@@ -237,6 +245,11 @@ export class AgentRuntime {
     // S01 — divergence detection is per-thread. A thread rebind is a fresh
     // execution context, so the sliding window must clear.
     this.deps.loopDetector?.reset();
+    // S03 — queue a freshness-channel reset for the next prompt(). We
+    // cannot write the channel directly from outside a graph turn; the
+    // reducer interprets an empty `{}` payload as an explicit clear, so
+    // `prompt()` injects that into the input state when this flag is set.
+    this._resetFreshnessNextTurn = true;
     // Propagate so graph nodes (reading via `getThreadId`) and any shared
     // refs (e.g. main.ts's `threadIdState`) stay in sync with execution.
     this.deps.onThreadIdChange?.(next);
@@ -408,6 +421,13 @@ export class AgentRuntime {
         agent_role: this._agentRole,
         parent_agent_id: this._parentAgentId,
       };
+      // S03 — per-thread freshness reset. `setThreadId` sets a flag; we
+      // consume it here by writing an empty `file_freshness` map that the
+      // merge-reducer recognizes as an explicit clear.
+      if (this._resetFreshnessNextTurn) {
+        input.file_freshness = {};
+        this._resetFreshnessNextTurn = false;
+      }
       if (this.deps.settings !== undefined) input.settings = this.deps.settings;
       if (this.deps.skills !== undefined) input.skills = [...this.deps.skills];
       const model = this.deps.getModel?.();
