@@ -28,7 +28,12 @@ export type RpcContext = {
   autoRetry: boolean;
   currentModel: { provider: string; id: string } | null;
   currentThinking: ThinkingLevel;
-  /** Called when the user issues `prompt` / `steer` / `follow_up`. Graph-turn wiring lands in G15a. */
+  /**
+   * Called by set_* / state-mutating handlers to emit events to the RPC
+   * event stream. Wired to the server's OutputGuard in runRpcServer.
+   */
+  emitEvent?: (event: RpcEvent) => void;
+  /** Called when the user issues `prompt`. The hook is expected to drive a graph turn and emit events through `emitEvent`. */
   onPrompt?: (args: { text: string; images?: unknown[]; streaming_behavior?: "steer" | "follow_up" }) => Promise<void>;
   onSteer?: (text: string) => Promise<void>;
   onFollowUp?: (text: string) => Promise<void>;
@@ -126,6 +131,7 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const match = ctx.modelRegistry.find((m) => m.provider === provider && m.id === modelId);
       if (!match) throw new Error(`unknown model: ${provider}/${modelId}`);
       ctx.currentModel = { provider, id: modelId };
+      ctx.emitEvent?.({ type: "state_change", field: "model", value: `${provider}/${modelId}` });
       return { provider, id: modelId };
     },
     async set_thinking_level(args, ctx) {
@@ -135,16 +141,19 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
         throw new Error(`invalid thinking level: ${String(level)}`);
       }
       ctx.currentThinking = level as ThinkingLevel;
+      ctx.emitEvent?.({ type: "state_change", field: "thinking_level", value: level });
       return level;
     },
 
     // ---- toggles ----
     async set_auto_compaction(args, ctx) {
       ctx.autoCompaction = Boolean(args.enabled);
+      ctx.emitEvent?.({ type: "state_change", field: "auto_compaction", value: ctx.autoCompaction });
       return ctx.autoCompaction;
     },
     async set_auto_retry(args, ctx) {
       ctx.autoRetry = Boolean(args.enabled);
+      ctx.emitEvent?.({ type: "state_change", field: "auto_retry", value: ctx.autoRetry });
       return ctx.autoRetry;
     },
 
@@ -271,6 +280,9 @@ export async function runRpcServer(opts: {
 }): Promise<void> {
   const handlers = opts.handlers ?? createRpcHandlers();
   const guard = new OutputGuard({ target: opts.stdout, jsonLines: true });
+  // Route ctx.emitEvent through the guard so handlers + graph-turn hooks can
+  // publish events (turn_start, tool_update, queue_update, state_change, etc.).
+  opts.ctx.emitEvent = (event: RpcEvent) => guard.emit(event);
   guard.emit({ type: "agent_start", session_id: opts.ctx.currentSessionId ?? "" });
   try {
     for await (const rawLine of opts.stdin) {

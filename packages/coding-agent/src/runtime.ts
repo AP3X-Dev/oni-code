@@ -1,0 +1,139 @@
+import { humanMessage } from "@oni.bot/core/messages";
+import type { CodingAgentState } from "./state.js";
+import type { RpcContext, RpcEvent } from "./modes/rpc.js";
+import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
+
+/**
+ * Minimal shape of a compiled graph we need from outside the graph module.
+ * Matches `compileCodingAgentGraph().compiled`.
+ */
+export interface CompiledGraphLike {
+  stream: (
+    input: Partial<CodingAgentState>,
+    opts: { threadId: string; streamMode: "custom" },
+  ) => AsyncIterable<PregelStreamEvent>;
+}
+
+export type QueuedItem = { id: string; text: string };
+
+/**
+ * Per-session runtime that holds queue state, an in-flight abort controller,
+ * and exposes hook implementations to plug into RpcContext. Events flow via
+ * the provided `emit` callback so the caller (RPC server, SDK) can fan them
+ * out however it likes.
+ */
+export class AgentRuntime {
+  private steering: QueuedItem[] = [];
+  private followUp: QueuedItem[] = [];
+  private turnIndex = 0;
+  private counter = 0;
+  private abortController: AbortController | null = null;
+  private inFlight = false;
+
+  constructor(
+    private readonly deps: {
+      compiled: CompiledGraphLike;
+      threadId: string;
+      emit: (event: RpcEvent) => void;
+    },
+  ) {}
+
+  private nextId(prefix: string): string {
+    this.counter += 1;
+    return `${prefix}-${this.counter}`;
+  }
+
+  private emitQueueUpdate(): void {
+    this.deps.emit({
+      type: "queue_update",
+      steering: [...this.steering],
+      follow_up: [...this.followUp],
+    });
+  }
+
+  private drainQueues(): { prefix: string } {
+    const parts: string[] = [];
+    for (const s of this.steering) parts.push(s.text);
+    for (const f of this.followUp) parts.push(f.text);
+    this.steering = [];
+    this.followUp = [];
+    if (parts.length > 0) this.emitQueueUpdate();
+    return { prefix: parts.length > 0 ? parts.join("\n") + "\n" : "" };
+  }
+
+  /** Start a graph turn with the given user text. Events stream via deps.emit. */
+  async prompt(args: { text: string }): Promise<void> {
+    if (this.inFlight) {
+      // If a turn is already running, treat prompt as a follow-up.
+      this.followUp.push({ id: this.nextId("f"), text: args.text });
+      this.emitQueueUpdate();
+      return;
+    }
+    this.inFlight = true;
+    this.abortController = new AbortController();
+    const { prefix } = this.drainQueues();
+    const merged = prefix + args.text;
+
+    this.turnIndex += 1;
+    this.deps.emit({ type: "turn_start", turn_index: this.turnIndex });
+
+    let stopReason = "end_turn";
+    try {
+      for await (const raw of this.deps.compiled.stream(
+        { messages: [humanMessage(merged)] } as Partial<CodingAgentState>,
+        { threadId: this.deps.threadId, streamMode: "custom" },
+      )) {
+        if (this.abortController?.signal.aborted) break;
+        const mapped = translateEvent(raw);
+        if (!mapped) continue;
+        if (mapped.type === "message_end" && typeof mapped.stop_reason === "string") {
+          stopReason = mapped.stop_reason;
+        }
+        this.deps.emit(mapped as RpcEvent);
+      }
+    } finally {
+      this.inFlight = false;
+      this.abortController = null;
+      this.deps.emit({ type: "turn_end", turn_index: this.turnIndex, stop_reason: stopReason });
+    }
+  }
+
+  steer(text: string): void {
+    this.steering.push({ id: this.nextId("s"), text });
+    this.emitQueueUpdate();
+  }
+
+  followUpMsg(text: string): void {
+    this.followUp.push({ id: this.nextId("f"), text });
+    this.emitQueueUpdate();
+  }
+
+  abort(): void {
+    if (this.abortController && !this.abortController.signal.aborted) {
+      this.abortController.abort();
+    }
+  }
+
+  get queueSnapshot(): { steering: QueuedItem[]; follow_up: QueuedItem[] } {
+    return { steering: [...this.steering], follow_up: [...this.followUp] };
+  }
+}
+
+/**
+ * Convenience: wire an AgentRuntime's hooks into an RpcContext so that RPC
+ * prompt/steer/follow_up/abort commands drive a real graph turn.
+ */
+export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
+  ctx.onPrompt = async (args) => {
+    await runtime.prompt({ text: args.text });
+  };
+  ctx.onSteer = async (text) => {
+    runtime.steer(text);
+  };
+  ctx.onFollowUp = async (text) => {
+    runtime.followUpMsg(text);
+  };
+  ctx.onAbort = async () => {
+    runtime.abort();
+  };
+}

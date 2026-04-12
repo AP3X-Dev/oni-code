@@ -248,6 +248,26 @@ describe("runRpcServer — stream loop", () => {
     for (const l of arr) yield l;
   }
 
+  it("set_model / set_thinking_level / set_auto_* emit state_change events", async () => {
+    const cap = captureSink();
+    const ctx = makeCtx(fs.store);
+    await runRpcServer({
+      stdin: lines([
+        JSON.stringify({ id: "1", type: "set_model", provider: "openai", model_id: "gpt-4o" }),
+        JSON.stringify({ id: "2", type: "set_thinking_level", level: "high" }),
+        JSON.stringify({ id: "3", type: "set_auto_compaction", enabled: false }),
+        JSON.stringify({ id: "4", type: "set_auto_retry", enabled: false }),
+      ]),
+      stdout: cap.sink,
+      ctx,
+    });
+    const out = cap.lines();
+    const stateEvents = out.filter((l) => l.type === "state_change");
+    expect(stateEvents.length).toBe(4);
+    expect(stateEvents.map((e) => e.field)).toEqual(["model", "thinking_level", "auto_compaction", "auto_retry"]);
+    expect(stateEvents[0]?.value).toBe("openai/gpt-4o");
+  });
+
   it("emits agent_start/agent_end bookends and processes multiple commands in order", async () => {
     const cap = captureSink();
     const ctx = makeCtx(fs.store);
