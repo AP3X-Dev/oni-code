@@ -33,7 +33,7 @@
 | # | Item | Date | Session | Commit | Notes |
 |---|------|------|---------|--------|-------|
 | 1 | Wire skills into live turn via SDK + AgentRuntime + main.ts | 2026-04-12 | 1 | 1b6a18a | Scoped to skills-path only; settings-path split out as #1a |
-| 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | _pending_ | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
+| 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | 1c92487 | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
 
 ## Discovered Items (appended during Mode B)
 
@@ -44,7 +44,7 @@
 ## Session History
 
 ### Session 2 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(2): consume settings.system_prompt in buildSystemPrompt
+- **Commit:** 1c92487 opt(2): consume settings.system_prompt in buildSystemPrompt
 - **Backlog item:** #1a — Make `buildSystemPrompt` consume `Settings` fields — **COMPLETED**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 1 inline — added 3 unit tests in `test/system-prompt.test.ts` covering precedence (flag beats settings.override; settings.override beats defaults; settings.append lands after file-based APPEND_SYSTEM). These belonged with the new field and would have been a nearby gap otherwise.
