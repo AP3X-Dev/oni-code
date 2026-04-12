@@ -124,6 +124,15 @@ export type CodingAgentState = {
    * for per-thread reset on `setThreadId`).
    */
   file_freshness: Record<string, FreshnessEntry>;
+  /**
+   * S07 — depth of `Skill` tool invocation within the current turn.
+   * Incremented via `state_delta` on every successful Skill tool call;
+   * the tool rejects with `ESKILL_DEPTH_EXCEEDED` when it would exceed
+   * `settings.skill_settings.max_invocation_depth`. Each turn starts
+   * fresh (no cross-turn persistence): input state omits it, reducer
+   * resets to 0.
+   */
+  skill_depth: number;
 };
 
 /**
@@ -151,4 +160,5 @@ export const codingAgentChannels = {
   halt_reason: lastValue<CodingAgentState["halt_reason"]>(() => null),
   halt_detail: lastValue<Record<string, unknown> | null>(() => null),
   file_freshness: mergeFreshnessRecord(() => ({})),
+  skill_depth: lastValue<number>(() => 0),
 };

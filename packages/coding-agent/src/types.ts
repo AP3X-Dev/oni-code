@@ -247,6 +247,20 @@ export type Settings = {
   themes: string[];
   enable_skill_commands: boolean;
 
+  /**
+   * S07 — structured Skills v2 config. Named `skill_settings` (not `skills`)
+   * to avoid colliding with the existing `skills: string[]` package-style
+   * references field. Additive; all defaults are safe.
+   */
+  skill_settings: {
+    /** Max depth for Skill-tool recursion (per-turn). Defaults to 5. */
+    max_invocation_depth: number;
+    /** Embedding ranker flag — reserved; unimplemented in S07. */
+    embedding_ranker: { enabled: boolean };
+    /** Optional absolute path to a bundled-skills directory. Absent = none. */
+    bundled_dir?: string;
+  };
+
   // devtools
   devtools_enabled: boolean;
   devtools_port: number;
