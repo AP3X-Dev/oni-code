@@ -9,11 +9,20 @@ export type ReadFileArgs = {
   cwd?: string;
 };
 
+import type { ToolResultClass } from "../types.js";
+
 export type CoreToolResult = {
   tool_name: string;
   success: boolean;
   output: string;
   error?: string;
+  /**
+   * S02 — optional classification. When absent, the tool-executor defaults
+   * to `"ok"` on `success: true` and `"recoverable"` on `success: false`.
+   * Handlers that know they hit a transient condition (lock, rate limit,
+   * ECONNRESET, etc.) can set `"transient"` to request a retry.
+   */
+  class?: ToolResultClass;
 };
 
 const DEFAULT_LIMIT_LINES = 2000;
