@@ -1,10 +1,11 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Box, useInput, useApp } from "ink";
 import { Header } from "./components/Header.js";
 import { Footer } from "./components/Footer.js";
 import { Chat } from "./components/Chat.js";
 import { Editor } from "./components/Editor.js";
 import type { ChatMessageProps } from "./components/ChatMessage.js";
+import { watchThemes as defaultWatchThemes, type ThemeIndex, type ThemeWatcher, type WatchOptions } from "../../themes/load.js";
 import type { ThinkingLevel } from "../../types.js";
 
 export type AppProps = {
@@ -24,6 +25,17 @@ export type AppProps = {
   onDoubleEscape?: (action: "tree" | "fork" | "none") => void;
   /** Called when the Ctrl+C double-tap triggers exit. */
   onExit?: () => void;
+  /**
+   * Theme live-reload (Item #6). When `configRoot` (and optionally the App's
+   * own `cwd`) is supplied and `themeWatchEnabled` is not explicitly false,
+   * the App mounts `watchThemes()` via `useEffect` and invokes
+   * `onThemesChanged` whenever a theme file on disk is added/changed/removed.
+   */
+  configRoot?: string;
+  themeWatchEnabled?: boolean;
+  onThemesChanged?: (index: ThemeIndex) => void;
+  /** Test-only injection point; defaults to the real `watchThemes`. */
+  watchFn?: (opts: WatchOptions) => Promise<ThemeWatcher>;
 };
 
 const CTRL_C_DOUBLE_TAP_MS = 500;
@@ -43,6 +55,37 @@ export function App(props: AppProps): React.ReactElement {
   const [acIndex, setAcIndex] = useState(0);
   const [lastCtrlC, setLastCtrlC] = useState(0);
   const [lastEscape, setLastEscape] = useState(0);
+
+  // Theme live-reload (Item #6). Mounts a chokidar-backed watcher that
+  // reloads the theme index whenever `.oni/themes/*.json` changes.
+  // `watchFn` defaults to the real `watchThemes`; tests inject a stub.
+  useEffect(() => {
+    if (props.themeWatchEnabled === false) return;
+    if (!props.configRoot && !props.cwd) return;
+    const fn = props.watchFn ?? defaultWatchThemes;
+    let watcher: ThemeWatcher | null = null;
+    let cancelled = false;
+    fn({
+      ...(props.cwd ? { cwd: props.cwd } : {}),
+      ...(props.configRoot ? { configRoot: props.configRoot } : {}),
+      onChange: (idx) => {
+        if (cancelled) return;
+        props.onThemesChanged?.(idx);
+      },
+    }).then((w) => {
+      if (cancelled) {
+        void w.close();
+        return;
+      }
+      watcher = w;
+    });
+    return () => {
+      cancelled = true;
+      if (watcher) void watcher.close();
+    };
+    // Intentionally narrow deps — watcher lifecycle tied to configRoot/cwd
+    // identity; re-subscribing every render would thrash chokidar.
+  }, [props.configRoot, props.cwd, props.themeWatchEnabled]);
 
   const autocomplete = buffer.startsWith("/")
     ? props.slashCommands.filter((cmd) => cmd.startsWith(buffer.slice(1))).slice(0, 8)
