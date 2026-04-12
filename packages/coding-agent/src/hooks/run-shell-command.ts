@@ -118,7 +118,7 @@ export async function runShellCommand(
     let stderrBuf = "";
     let timedOut = false;
     let cancelled = false;
-    let cap = DEFAULT_OUTPUT_CAP;
+    const cap = DEFAULT_OUTPUT_CAP;
 
     const appendCapped = (which: "out" | "err", chunk: string): void => {
       const buf = which === "out" ? stdoutBuf : stderrBuf;

@@ -24,6 +24,7 @@ import type { Settings } from "../types.js";
 import { filterHooksForContext, type FilterContext } from "./filter.js";
 import { parseHookResponse } from "./response.js";
 import { extractPathArg } from "../permissions/rules.js";
+import { getProcessEnvSnapshot } from "../config.js";
 import type {
   HookDispatchResult,
   HookEventName,
@@ -77,10 +78,11 @@ function deriveName(cmd: string): string {
   return first.length > 40 ? first.slice(0, 40) + "..." : first;
 }
 
-/** Shallow-copy process.env, dropping undefined values. */
-function processEnvSnapshot(): Record<string, string> {
+/** Shallow-copy the environment snapshot via the central config accessor. */
+function envSnapshot(): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  const src = getProcessEnvSnapshot() as NodeJS.ProcessEnv;
+  for (const [k, v] of Object.entries(src)) {
     if (typeof v === "string") out[k] = v;
   }
   return out;
@@ -148,7 +150,7 @@ export function createHooksEngine(opts: HooksEngineOpts): HooksEngine {
       emitted: [],
     };
 
-    const envBase = processEnvSnapshot();
+    const envBase = envSnapshot();
 
     for (const spec of specs) {
       const name = spec.name ?? deriveName(spec.command);

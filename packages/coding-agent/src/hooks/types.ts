@@ -53,7 +53,7 @@ export interface HookSpec {
   onlyOnRoles?: AgentRoleLike[];
   /** Per-hook timeout override. Falls back to `settings.hooks.default_timeout_ms`. */
   timeout_ms?: number;
-  /** Extra env vars passed to the subprocess. Merged over `process.env`. */
+  /** Extra env vars passed to the subprocess. Merged over the base env. */
   env?: Record<string, string>;
   /** Per-hook cwd. Defaults to `payload.cwd`. */
   cwd?: string;

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { createHooksEngine } from "../../src/hooks/engine.js";
 import type { HookPayload, RunShellCommandResult } from "../../src/hooks/types.js";
 import type { Settings } from "../../src/types.js";
