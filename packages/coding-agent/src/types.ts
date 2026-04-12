@@ -248,6 +248,49 @@ export type Settings = {
     /** Files above this byte cap skip sha256 capture at freshness time; strict mode falls back to mtime-only for them. */
     max_freshness_file_bytes: number;
   };
+
+  // S04 — bash hardening (safety parse, background tasks, kill escalation,
+  // output temp-file spillover). All additive; `bash` tool behavior unchanged
+  // when callers don't opt into new args.
+  bash: {
+    /**
+     * S04 — safety parse mode. `"warn"` emits `bash_safety_warning` and
+     * proceeds. `"deny"` refuses destructive / suspicious commands outright.
+     * `"off"` skips the parse except for `"fatal"` detectors, which always
+     * deny regardless of mode (fork bombs, curl-piped-to-shell).
+     */
+    safety_mode: "deny" | "warn" | "off";
+    /**
+     * S04 — user-supplied detectors, merged with built-ins at parse time.
+     * `regex` is a serialized RegExp source (case-insensitive match, no flags
+     * surface).
+     */
+    safety_custom_patterns: Array<{
+      name: string;
+      regex: string;
+      severity: "fatal" | "destructive" | "suspicious";
+    }>;
+    /**
+     * S04 — rolling in-memory output cap for foreground exec + background
+     * task tail. Overflow spills to a temp file.
+     */
+    max_output_bytes: number;
+    /**
+     * S04 — grace period between SIGTERM and SIGKILL on timeout or explicit
+     * kill. On Windows, between `taskkill /T` and `taskkill /T /F`.
+     */
+    kill_grace_ms: number;
+    /**
+     * S04 — how long a finished background task stays queryable in the
+     * registry before being evicted (and its temp file unlinked).
+     */
+    finished_task_retention_sec: number;
+    /**
+     * S04 — when true, temp files produced by killed background tasks are
+     * retained for forensic inspection. Default false (best-effort cleanup).
+     */
+    preserve_temp_on_kill: boolean;
+  };
 };
 
 // ---------------------------------------------------------------------------

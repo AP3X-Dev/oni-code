@@ -10,6 +10,40 @@ import type { makeTimer } from "./timing.js";
 import type { Settings, Skill, ThinkingLevel } from "./types.js";
 import type { LoopDetector } from "./loop-detector.js";
 import { createRollbackLedger, type RollbackLedger } from "./rollback-ledger.js";
+import {
+  createBackgroundBashRegistry,
+  type BackgroundBashRegistry,
+  type BackgroundTask,
+} from "./tools/background-bash-registry.js";
+import { tmpdir } from "node:os";
+
+/**
+ * S04 — redact a `BackgroundTask` for transport over RPC. `rolling_output`
+ * is a Buffer (not JSON-safe); collapse to `rolling_output_size` + retain
+ * the tail as UTF-8 for preview. Full output lives in the temp file or
+ * streams via `bash_output_chunk` events.
+ */
+function redactTaskForRpc(task: BackgroundTask): Record<string, unknown> {
+  return {
+    task_id: task.task_id,
+    agent_id: task.agent_id,
+    cmd: task.cmd,
+    cwd: task.cwd,
+    started_at: task.started_at,
+    pid: task.pid ?? null,
+    state: task.state,
+    rolling_output_size: task.rolling_output.length,
+    rolling_output_tail: task.rolling_output.toString("utf8"),
+    temp_file_path: task.temp_file_path,
+    output_seq: task.output_seq,
+    exit_code: task.exit_code,
+    exit_signal: task.exit_signal,
+    error: task.error,
+    finished_at: task.finished_at,
+    duration_ms: task.duration_ms,
+    truncated: task.truncated,
+  };
+}
 
 export type AgentRole = "root" | "subagent" | "coordinator";
 
@@ -168,6 +202,13 @@ export class AgentRuntime {
        * for consumers (rollback + test-command exec).
        */
       cwd?: string;
+      /**
+       * S04 — background bash task registry. When omitted, the runtime
+       * constructs one from `settings.bash.*`. Per-runtime instance; tasks
+       * are scoped by this runtime's `agent_id` so parallel subagent
+       * runtimes never share tasks.
+       */
+      bashRegistry?: BackgroundBashRegistry;
     },
   ) {
     this.activeThreadId = deps.threadId;
@@ -179,6 +220,35 @@ export class AgentRuntime {
       createRollbackLedger({
         maxBytesPerFile: deps.settings?.edit?.max_ledger_bytes_per_file,
       });
+    this._bashRegistry =
+      deps.bashRegistry ??
+      createBackgroundBashRegistry({
+        maxOutputBytes: deps.settings?.bash?.max_output_bytes ?? 256 * 1024,
+        tempDir: tmpdir(),
+        finishedRetentionSec: deps.settings?.bash?.finished_task_retention_sec ?? 600,
+        preserveTempOnKill: deps.settings?.bash?.preserve_temp_on_kill ?? false,
+        killGraceMs: deps.settings?.bash?.kill_grace_ms ?? 2000,
+        // Forward all registry events (started/chunk/finished) through the
+        // runtime's `emit`. Consumers see the same event stream that drives
+        // the rest of the agent.
+        emit: (event, payload) => {
+          this.deps.emit({ type: event, ...(payload as Record<string, unknown>) });
+        },
+      });
+    // Best-effort cleanup on process exit (NFR-2 belt-and-suspenders). Only
+    // attach when the runtime owns its registry (i.e. not injected), to
+    // avoid one beforeExit handler per test registering listeners on the
+    // global process object.
+    if (
+      deps.bashRegistry === undefined &&
+      typeof process !== "undefined" &&
+      typeof process.once === "function"
+    ) {
+      const onExit = (): void => {
+        void this._bashRegistry.shutdown();
+      };
+      process.once("beforeExit", onExit);
+    }
   }
 
   /** S02 — rollback ledger owned by this runtime. */
@@ -186,6 +256,13 @@ export class AgentRuntime {
 
   get rollbackLedger(): RollbackLedger {
     return this._rollbackLedger;
+  }
+
+  /** S04 — per-runtime background bash task registry. */
+  private readonly _bashRegistry: BackgroundBashRegistry;
+
+  get bashRegistry(): BackgroundBashRegistry {
+    return this._bashRegistry;
   }
 
   /** S02 — working directory; default used by test_command when settings.edit.test_cwd is null. */
@@ -487,6 +564,19 @@ export class AgentRuntime {
     if (this.abortController && !this.abortController.signal.aborted) {
       this.abortController.abort();
     }
+    // S04 — kill this agent's background bash tasks AFTER firing the abort
+    // signal so graceful handlers get a chance to notice. Sibling subagents'
+    // tasks are untouched (scope enforced by agent_id filter in registry).
+    void this._bashRegistry.killByAgent(this._agentId);
+  }
+
+  /**
+   * S04 — best-effort shutdown of this runtime's background-task registry.
+   * Kills all tasks owned by this `agent_id`, unlinks their temp files.
+   * Idempotent. Call on session destruction / RPC disconnect.
+   */
+  async destroy(): Promise<void> {
+    await this._bashRegistry.shutdown();
   }
 
   /**
@@ -543,4 +633,21 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
     runtime.setThreadId(newSessionId);
   };
   ctx.onRollbackTurn = async (args) => runtime.rollbackTurn(args);
+  // S04 — background bash task RPC hooks.
+  ctx.onBashTaskList = async (args) => {
+    const filter: { agent_id?: string; state?: "running" | "finished" } = {};
+    if (args.agent_id) filter.agent_id = args.agent_id;
+    if (args.state) filter.state = args.state;
+    const tasks = runtime.bashRegistry.list(filter);
+    return { tasks: tasks.map(redactTaskForRpc) };
+  };
+  ctx.onBashTaskGet = async (args) => {
+    const task = runtime.bashRegistry.get(args.task_id);
+    return { task: task ? redactTaskForRpc(task) : null };
+  };
+  ctx.onBashTaskKill = async (args) => {
+    const opts: { signal?: "SIGTERM" | "SIGKILL" } = {};
+    if (args.signal) opts.signal = args.signal;
+    return runtime.bashRegistry.kill(args.task_id, opts);
+  };
 }

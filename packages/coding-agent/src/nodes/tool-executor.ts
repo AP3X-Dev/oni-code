@@ -193,18 +193,20 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
       const testCmd = settings.edit.test_command;
       const timeout = settings.edit.test_timeout_ms ?? 60000;
       const desiredCwd = settings.edit.test_cwd ?? deps.defaultCwd;
-      // Swap bash cwd for this exec (preserves it as the runtime default so
-      // other tools continue to see the original cwd after we restore).
-      const savedCwd = deps.bashController.cwd;
-      if (typeof desiredCwd === "string" && desiredCwd.length > 0) {
-        deps.bashController.cwd = desiredCwd;
-      }
+      // S04 — use the per-call `cwd` arg instead of the S02 swap-and-restore
+      // pattern. The swap was safe only when the executor was synchronous;
+      // S04 adds concurrent background bash exec, so per-call cwd is the
+      // correct contract.
       let testRes: CoreToolResult;
       try {
-        testRes = await deps.bashController.exec({
+        const execArgs: Parameters<typeof deps.bashController.exec>[0] = {
           command: testCmd,
           timeout_ms: timeout,
-        });
+        };
+        if (typeof desiredCwd === "string" && desiredCwd.length > 0) {
+          execArgs.cwd = desiredCwd;
+        }
+        testRes = await deps.bashController.exec(execArgs);
       } catch (e) {
         testRes = {
           tool_name: "bash",
@@ -212,8 +214,6 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
           output: "",
           error: (e as Error).message ?? String(e),
         };
-      } finally {
-        deps.bashController.cwd = savedCwd;
       }
 
       // Fail-closed: spawn error / timeout / non-zero exit all trigger rollback.
