@@ -129,6 +129,16 @@ export function defaultSettings(): Settings {
       max_freshness_file_bytes: 50 * 1024 * 1024,
     },
 
+    // S05 — permissions layer defaults
+    permissions: {
+      mode: "interactive",
+      rules: [],
+      prompt_timeout_ms: 60000,
+      audit: "deny_only",
+      subagent_restricted_tools: [],
+      sensitive_paths_extend: [],
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",
