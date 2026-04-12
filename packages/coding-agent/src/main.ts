@@ -26,6 +26,8 @@ import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import { compact as runCompaction, estimateTokens } from "./compaction.js";
 import { createLoopDetector } from "./loop-detector.js";
 import { createRollbackLedger } from "./rollback-ledger.js";
+import { createBackgroundBashRegistry } from "./tools/background-bash-registry.js";
+import { tmpdir as tmpdirImport } from "node:os";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
 import type { CodingAgentState } from "./state.js";
@@ -316,7 +318,24 @@ async function runPrintTurn(
   const rollbackLedger = createRollbackLedger({
     maxBytesPerFile: ctx.settings.edit?.max_ledger_bytes_per_file,
   });
-  const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger });
+  // S04 — background bash task registry. Created here so the `bash` tool
+  // handler (registered below) and the AgentRuntime share the same instance.
+  // `emit` is late-bound via a mutable holder so events fire through the
+  // runtime-level emit callback once AgentRuntime is constructed.
+  const bashEventEmitter: { emit: (event: string, payload: Record<string, unknown>) => void } = {
+    emit: () => {
+      /* no-op until runtime is wired */
+    },
+  };
+  const bashRegistry = createBackgroundBashRegistry({
+    maxOutputBytes: ctx.settings.bash?.max_output_bytes ?? 256 * 1024,
+    tempDir: tmpdirImport(),
+    finishedRetentionSec: ctx.settings.bash?.finished_task_retention_sec ?? 600,
+    preserveTempOnKill: ctx.settings.bash?.preserve_temp_on_kill ?? false,
+    killGraceMs: ctx.settings.bash?.kill_grace_ms ?? 2000,
+    emit: (event, payload) => bashEventEmitter.emit(event, payload),
+  });
+  const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger, bashRegistry });
 
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
@@ -380,18 +399,23 @@ async function runPrintTurn(
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
       guardRef = guard;
       if (format === "json") guard.emit({ type: "message_start" });
+      const emitFn = (event: RpcEvent): void => {
+        if (format === "text") {
+          if (event.type === "text_delta" && typeof event.text === "string") {
+            io.stdout.write(event.text);
+          }
+          return;
+        }
+        guard.emit(event);
+      };
+      // S04 — wire registry events into the same stream as the runtime.
+      bashEventEmitter.emit = (event, payload) => {
+        emitFn({ type: event, ...(payload as Record<string, unknown>) });
+      };
       const runtime = new AgentRuntime({
         compiled: compiled as unknown as import("./runtime.js").CompiledGraphLike,
         threadId,
-        emit: (event: RpcEvent) => {
-          if (format === "text") {
-            if (event.type === "text_delta" && typeof event.text === "string") {
-              io.stdout.write(event.text);
-            }
-            return;
-          }
-          guard.emit(event);
-        },
+        emit: emitFn,
         settings: ctx.settings,
         skills: ctx.skills,
         sessionStore: store,
@@ -402,6 +426,7 @@ async function runPrintTurn(
         loopDetector,
         rollbackLedger,
         cwd,
+        bashRegistry,
       });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
@@ -440,7 +465,21 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
   const rollbackLedger = createRollbackLedger({
     maxBytesPerFile: sessionCtx.settings.edit?.max_ledger_bytes_per_file,
   });
-  const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger });
+  // S04 — background bash task registry; same pattern as print mode.
+  const rpcBashEventEmitter: { emit: (event: string, payload: Record<string, unknown>) => void } = {
+    emit: () => {
+      /* late-bound to ctx.emitEvent */
+    },
+  };
+  const bashRegistry = createBackgroundBashRegistry({
+    maxOutputBytes: sessionCtx.settings.bash?.max_output_bytes ?? 256 * 1024,
+    tempDir: tmpdirImport(),
+    finishedRetentionSec: sessionCtx.settings.bash?.finished_task_retention_sec ?? 600,
+    preserveTempOnKill: sessionCtx.settings.bash?.preserve_temp_on_kill ?? false,
+    killGraceMs: sessionCtx.settings.bash?.kill_grace_ms ?? 2000,
+    emit: (event, payload) => rpcBashEventEmitter.emit(event, payload),
+  });
+  const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger, bashRegistry });
 
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
@@ -535,6 +574,10 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       bashController,
     });
     try {
+      // S04 — wire registry events into ctx.emitEvent.
+      rpcBashEventEmitter.emit = (event, payload) => {
+        ctx.emitEvent?.({ type: event, ...(payload as Record<string, unknown>) });
+      };
       const runtime = new AgentRuntime({
         compiled: compiled as unknown as import("./runtime.js").CompiledGraphLike,
         threadId,
@@ -558,6 +601,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         loopDetector,
         rollbackLedger,
         cwd,
+        bashRegistry,
         // Manual compaction (RPC `compact` — Item #4 v2). Reads the current
         // checkpoint, runs compact() directly over state.messages, persists a
         // compaction session entry, and writes the compacted messages back to

@@ -5,9 +5,16 @@ import { listDir } from "./ls.js";
 import { editFile } from "./edit.js";
 import { grepFiles } from "./grep.js";
 import { findFiles } from "./find.js";
-import { BashController } from "./bash.js";
+import { BashController, spawnDetachedBash, sanitizeShellOutput } from "./bash.js";
 import { ToolHost } from "../tool-host.js";
 import type { RollbackLedger } from "../rollback-ledger.js";
+import type { BackgroundBashRegistry } from "./background-bash-registry.js";
+import { parseBashSafety, type CustomPattern, type SafetyMode } from "./bash-safety.js";
+import { getStreamWriter } from "@oni.bot/core";
+import { randomUUID } from "node:crypto";
+import { promises as fsp } from "node:fs";
+import { join as pathJoin } from "node:path";
+import type { CoreToolResult } from "./read.js";
 
 const READ_PARAMETERS = {
   type: "object",
@@ -97,6 +104,13 @@ const BASH_PARAMETERS = {
   properties: {
     command: { type: "string", description: "Shell command to execute" },
     timeout_ms: { type: "integer", description: "Timeout in milliseconds (default 10000)", minimum: 1 },
+    cwd: { type: "string", description: "S04 — optional per-call working directory (overrides session default)" },
+    run_in_background: {
+      type: "boolean",
+      description:
+        "S04 — when true, spawn the command detached and return a task_id immediately. Subsequent output streams via bash_output_chunk events; completion via bash_task_finished. Query / kill via RPC commands bash_task_list / bash_task_get / bash_task_kill.",
+    },
+    description: { type: "string", description: "S04 — optional human-readable label carried on task-started events" },
   },
   required: ["command"],
   additionalProperties: false,
@@ -115,6 +129,13 @@ export type ToolRegistrationContext = {
    * call `replay()` to restore.
    */
   rollbackLedger?: RollbackLedger;
+  /**
+   * S04 — optional per-runtime background-bash registry. When provided, the
+   * `bash` tool supports `run_in_background: true`, which spawns detached
+   * and registers the task for live-tail observation + RPC query/kill.
+   * When omitted, background mode is not available (bash stays synchronous).
+   */
+  bashRegistry?: BackgroundBashRegistry;
 };
 
 export type RegisteredTools = {
@@ -252,13 +273,175 @@ export function registerBuiltinTools(
     ...(ctx.shellPath !== undefined ? { shellPath: ctx.shellPath } : {}),
     ...(ctx.shellCommandPrefix !== undefined ? { shellCommandPrefix: ctx.shellCommandPrefix } : {}),
   });
+
   registry.register(
     "bash",
-    async (args) => bashController.exec(args as Parameters<typeof bashController.exec>[0]),
+    async (args, state) => {
+      const stateObj = (state ?? {}) as {
+        agent_id?: unknown;
+        settings?: {
+          bash?: {
+            safety_mode?: SafetyMode;
+            safety_custom_patterns?: CustomPattern[];
+            max_output_bytes?: number;
+          };
+        };
+      };
+      const agentId = typeof stateObj.agent_id === "string" ? stateObj.agent_id : "";
+      const bashSettings = stateObj.settings?.bash;
+      const safetyMode: SafetyMode = bashSettings?.safety_mode ?? "warn";
+      const customPatterns: CustomPattern[] = bashSettings?.safety_custom_patterns ?? [];
+
+      const rawArgs = args as Record<string, unknown>;
+      const command = typeof rawArgs.command === "string" ? rawArgs.command : "";
+      const cwd = typeof rawArgs.cwd === "string" && rawArgs.cwd.length > 0 ? rawArgs.cwd : ctx.cwd;
+      const runInBackground = rawArgs.run_in_background === true;
+      const description = typeof rawArgs.description === "string" ? rawArgs.description : undefined;
+      const timeout_ms = typeof rawArgs.timeout_ms === "number" ? rawArgs.timeout_ms : undefined;
+
+      // Project-root heuristic for `rm -rf *` detector.
+      let hasGit = false;
+      let hasPackageManifest = false;
+      try {
+        await fsp.stat(pathJoin(cwd, ".git"));
+        hasGit = true;
+      } catch {
+        /* */
+      }
+      if (!hasGit) {
+        for (const manifest of ["package.json", "Cargo.toml", "pyproject.toml", "go.mod"]) {
+          try {
+            await fsp.stat(pathJoin(cwd, manifest));
+            hasPackageManifest = true;
+            break;
+          } catch {
+            /* */
+          }
+        }
+      }
+
+      const safety = parseBashSafety(command, safetyMode, customPatterns, {
+        cwd,
+        hasGit,
+        hasPackageManifest,
+      });
+
+      // Emit telemetry before acting on the decision so observers see the
+      // hits either way.
+      let writer: { emit?: (type: string, payload: unknown) => void } | undefined;
+      try {
+        writer = getStreamWriter() ?? undefined;
+      } catch {
+        writer = undefined;
+      }
+
+      if (safety.decision === "deny") {
+        const names = safety.hits.map((h) => h.name).join(", ");
+        writer?.emit?.("bash_safety_warning", {
+          cmd: command,
+          agent_id: agentId,
+          hits: safety.hits,
+          decision: "deny",
+        });
+        const result: CoreToolResult = {
+          tool_name: "bash",
+          success: false,
+          output: `EUNSAFE_CMD: ${names}`,
+          error: `EUNSAFE_CMD: ${names}`,
+          class: "recoverable",
+        };
+        return result;
+      }
+      if (safety.decision === "warn") {
+        writer?.emit?.("bash_safety_warning", {
+          cmd: command,
+          agent_id: agentId,
+          hits: safety.hits,
+          decision: "warn",
+        });
+      }
+
+      // S04 — background dispatch.
+      if (runInBackground) {
+        if (!ctx.bashRegistry) {
+          const result: CoreToolResult = {
+            tool_name: "bash",
+            success: false,
+            output: "",
+            error: "background mode unavailable (no registry configured)",
+            class: "recoverable",
+          };
+          return result;
+        }
+        const task_id = randomUUID();
+        const child = spawnDetachedBash({
+          command,
+          cwd,
+          ...(ctx.shellPath !== undefined ? { shellPath: ctx.shellPath } : {}),
+          ...(ctx.shellCommandPrefix !== undefined ? { shellCommandPrefix: ctx.shellCommandPrefix } : {}),
+        });
+        const task = ctx.bashRegistry.register({
+          task_id,
+          agent_id: agentId,
+          cmd: command,
+          cwd,
+          child,
+        });
+        const result: CoreToolResult = {
+          tool_name: "bash",
+          success: true,
+          output: JSON.stringify({
+            background_task_id: task_id,
+            started_at: task.started_at,
+            pid: task.pid,
+            description: description ?? null,
+            message: `Started background task ${task_id}`,
+          }),
+          class: "ok",
+          state_delta: {
+            last_background_task_id: task_id,
+          },
+        };
+        return result;
+      }
+
+      // Foreground — call BashController.exec with onUpdate hooked into
+      // live-tail event emission. Uses a synthetic task_id stable within
+      // this exec so downstream consumers can associate chunks.
+      const fgTaskId = `fg-${agentId || "anon"}-${Date.now()}`;
+      let seq = 0;
+      const execArgs: Parameters<typeof bashController.exec>[0] = {
+        command,
+        cwd,
+      };
+      if (typeof timeout_ms === "number") execArgs.timeout_ms = timeout_ms;
+      execArgs.onUpdate = (chunk: string) => {
+        // `chunk` is already sanitized by BashController.
+        seq += 1;
+        try {
+          writer?.emit?.("bash_output_chunk", {
+            task_id: fgTaskId,
+            agent_id: agentId,
+            // Stream is unknown at the onUpdate boundary (existing controller
+            // collapses stdout+stderr through the same hook); tag as
+            // "combined" so consumers know this is foreground-live-tail.
+            stream: "combined",
+            chunk,
+            seq,
+          });
+        } catch {
+          /* */
+        }
+      };
+      return bashController.exec(execArgs);
+    },
     { description: "Run a shell command with streaming, ANSI-stripped output", parameters: BASH_PARAMETERS },
   );
 
   return { bashController };
 }
+
+// Export a helper for callers who want to sanitize chunks externally.
+export { sanitizeShellOutput };
 
 export { readFile, writeFile, listDir, editFile, grepFiles, findFiles, BashController };

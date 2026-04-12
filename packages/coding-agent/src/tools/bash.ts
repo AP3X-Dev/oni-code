@@ -73,6 +73,32 @@ function chooseShell(explicit?: string): { shell: string; flag: string } {
 }
 
 /**
+ * S04 — Spawn a shell command detached without awaiting. Used by the `bash`
+ * tool's `run_in_background: true` path so the task handler registers the
+ * child with the BackgroundBashRegistry. Respects the same shell / prefix /
+ * detached / windowsHide logic as the foreground path.
+ */
+export function spawnDetachedBash(opts: {
+  command: string;
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  shellPath?: string;
+  shellCommandPrefix?: string;
+}): ChildProcess {
+  const { shell, flag } = chooseShell(opts.shellPath);
+  const joiner = IS_WINDOWS ? " & " : "\n";
+  const fullCommand = opts.shellCommandPrefix
+    ? `${opts.shellCommandPrefix}${joiner}${opts.command}`
+    : opts.command;
+  return spawn(shell, [flag, fullCommand], {
+    cwd: opts.cwd,
+    env: opts.env ?? getProcessEnvSnapshot(),
+    detached: !IS_WINDOWS,
+    windowsHide: true,
+  });
+}
+
+/**
  * Kill a child and, best-effort, its descendants. On POSIX the child was
  * spawned in its own process group (detached: true) so killing `-pid` signals
  * the group. On Windows, use `taskkill /F /T /PID`.
