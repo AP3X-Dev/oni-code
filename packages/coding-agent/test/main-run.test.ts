@@ -1,7 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { run, type MainIO } from "../src/main.js";
 import { MockDriver } from "../src/llm-driver.js";
 

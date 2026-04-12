@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { DynamicToolRegistry } from "@oni.bot/core/registry";
 import { ExtensionHost } from "../../src/extensions/runner.js";
 import { ToolHost } from "../../src/tool-host.js";

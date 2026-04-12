@@ -4,7 +4,7 @@ import { SessionStore } from "./session-store.js";
 import { ToolHost } from "./tool-host.js";
 import { registerBuiltinTools } from "./tools/index.js";
 import { compileCodingAgentGraph } from "./graph.js";
-import { MockDriver, type LLMStreamDriver } from "./llm-driver.js";
+import type { LLMStreamDriver } from "./llm-driver.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import { getConfig } from "./config.js";
 import { defaultSettings } from "./defaults.js";

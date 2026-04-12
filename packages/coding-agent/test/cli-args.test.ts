@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "../src/cli-args.js";
 
-const OK = { errors: [] };
-
 describe("parseArgs — flag coverage (PRP §9)", () => {
   it("--help / -h", () => {
     expect(parseArgs(["--help"]).help).toBe(true);
