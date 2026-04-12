@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 16
-- **Completed:** 15 (Block 0 full + #6 · #7 · #8 · #9 · #10 · #11 lint cleanup — lint baseline now 0 warnings)
+- **Completed:** 16 — **ALL items complete.** (Block 0 full + #6 · #7 · #8 · #9 · #10 · #11 · #12)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#12 — ADRs for the 5 `[!]` intentional divergences in COVERAGE.md (theme 46→50 keys, keybinding 42→60 IDs, interactive keyboard-sim deferred, image support refusal, index). Write short ADRs under `docs/adr/` so the rationale survives the advisor-log.**
-- **Baseline:** 531/531 tests passing · `tsc --noEmit` clean · **0 ESLint warnings · 0 errors** (down from 13)
+- **Next item:** **Stop-condition check.** Per the optimizer prompt: backlog is empty — if Mode B surfaces nothing new across 2 consecutive sessions, run full suite, diff vs master, invoke `/superpowers:finishing-a-development-branch`, print "OPTIMIZATION PASS COMPLETE". Session 16 had no Mode B discoveries; **session 17 is the 2nd consecutive** needed.
+- **Baseline:** 531/531 tests passing · `tsc --noEmit` clean · 0 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -29,7 +29,7 @@
 | 9 | 2 Perf | Cache system-prompt inputs with watcher invalidation | Medium | DONE (session 13, mtime-based; chokidar upgrade deferred) |
 | 10 | 3 API triage | Remove/hide unfinished public surfaces | Medium | DONE (session 14, SDK-PromptOptions scope) |
 | 11 | 4 Cleanup | Resolve 5 ESLint unused-var warnings | Low | DONE (session 15, 13 → 0 warnings) |
-| 12 | 4 Docs | ADRs for 5 `[!]` intentional divergences | Low | Pending |
+| 12 | 4 Docs | ADRs for 5 `[!]` intentional divergences | Low | DONE (session 16) |
 
 ## Completed Items
 
@@ -50,6 +50,7 @@
 | 9 | System-prompt cache with mtime invalidation | 2026-04-12 | 13 | 7bac7a8 | New `src/system-prompt-cache.ts` exports `makeSystemPromptCache()`. Fingerprint = cwd/configRoot/flags/model/thinking/skills-sig/tools-sig/systemPrompt-override-append. Stat fan-out over candidate paths (SYSTEM.md + APPEND_SYSTEM.md + AGENTS.md/CLAUDE.md walk) detects adds/removes/mtime shifts. Wired into system-prompt-builder node + main.ts + sdk. 5 integration tests (hit, mtime-invalidate, new-file-invalidate, input-change-invalidate, explicit-invalidate). Chokidar upgrade deferred — fs.stat fan-out is <1ms on local disk. |
 | 10 | SDK PromptOptions triage: document `images`/`streaming_behavior` as NOT IMPLEMENTED + once-per-session runtime warning | 2026-04-12 | 14 | 23b5de3 | Added `onWarning?: (msg) => void` to CreateAgentSessionOptions (defaults to `stderr` with `oni-sdk:` prefix). SDK.prompt() warns once per field when a caller passes `images` or `streaming_behavior`. JSDoc on both fields updated to mark NOT IMPLEMENTED. Slash-command registry audit: all 17 names have inline handlers — no gap. Extension-hook firing status recorded in this log. 3 integration tests. |
 | 11 | Lint cleanup: src (5 dead symbols) + test (8 stale imports) → baseline 0 warnings | 2026-04-12 | 15 | 7f8d922 | Deleted dead MODES const (cli-args.ts) + dead looksLikeAlias fn (model-resolver.ts). Dropped dead imports (sdk.ts MockDriver — re-export line stays; cli-args.test.ts OK; extensions/runner.test.ts afterEach; main-run.test.ts top-level fs helpers; bash.test.ts afterEach/beforeEach). Prefixed unused params with `_` (skills.ts `_source`, slash-commands/index.ts `_ctx`). Baseline ESLint warnings: 13 → 0. |
+| 12 | 5 ADRs under `docs/adr/` + index; COVERAGE `[!]` rows link to ADRs | 2026-04-12 | 16 | _pending_ | ADR 0001 theme 50-keys, 0002 keybinding 60-IDs, 0003 interactive keyboard-sim deferred, 0004 image refusal, 0005 v0.1.1 hardening-pass summary. README.md indexes all five. COVERAGE.md `[!]` rows now link to the relevant ADR alongside the advisor-log reference. **Backlog is empty.** |
 
 ## Discovered Items (appended during Mode B)
 
@@ -59,6 +60,21 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 16 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(16): ADRs for 5 intentional divergences
+- **Backlog item:** #12 — ADRs for `[!]` divergences — **COMPLETED. ALL 16 backlog items now done.**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 1 inline — linked each of the 4 COVERAGE.md `[!]` rows (2 for ADR 0003 since keyboard-sim covers both Double-Escape and Ctrl+C) to their ADR alongside the existing advisor-log references. Traceability now flows COVERAGE → ADR → advisor-log.
+- **New backlog items:** 0.
+- **Test results:** 531/531 pass · typecheck clean · build clean · lint clean (0 warnings — held the session-15 baseline).
+- **Observations:**
+  - `docs/adr/` created with `README.md` index + 5 ADRs. Each ADR follows the same structure: Status, advisor-log reference, affected COVERAGE row(s), Context, Decision, Alternatives considered, Consequences, Tests.
+  - ADR 0005 is a different shape from the other four — rather than recording a single PRP divergence, it's the meta-record for the v0.1.1 optimizer pass itself: what landed, what's explicitly deferred, and pointers to the commits. Serves as the reviewable summary for anyone auditing the branch.
+  - The advisor log stays as the chronological narrative; ADRs are the searchable reference. Both are useful — no duplication since ADRs link to advisor entries by Decision number.
+  - No code touched in src/test. Docs-only iteration.
+- **Stop-condition tracking:** per the optimizer prompt, loop halts when "every backlog item is COMPLETED and Mode B has surfaced nothing new across 2 consecutive sessions." Session 16 is the **first** consecutive no-discovery session. Session 17 must also be dry before the stop condition fires. At that point the next iteration runs the full suite, diffs vs master, and invokes `/superpowers:finishing-a-development-branch`.
+- **Next session starts at:** Mode B only (no Mode A item). Sweep the repo for anything the backlog missed. If genuinely nothing new → trigger stop condition.
 
 ### Session 15 — 2026-04-12
 - **Commit:** 7f8d922 opt(15): lint cleanup — 13 → 0 warnings
