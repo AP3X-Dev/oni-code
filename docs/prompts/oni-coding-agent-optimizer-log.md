@@ -4,11 +4,11 @@
 
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
-- **Total backlog items:** 14
-- **Completed:** 5 (#1 · #1a · #2 · #2a · #3 RPC model/thinking propagation)
+- **Total backlog items:** 16 (split #4 into #4a done / #4b wrap withRetry / #4c thread LLM AbortSignal)
+- **Completed:** 6 (#1 · #1a · #2 · #2a · #3 · #4a abort_bash wiring)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#4 — Thread `AbortSignal` through LLM + tool execution; wire `withRetry()`; wire `abort_bash`. Currently `runtime.abort()` only stops local event forwarding; upstream model/tool work keeps running. `withRetry` exists but never wraps a live driver. `abort_bash` RPC command has no runtime hook.**
-- **Baseline:** 498/498 tests passing (+2 this session + 1 channel-count fix) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Next item:** **#4b — Wire `withRetry()` into the live driver in `main.ts` so transient errors (429/5xx/ETIMEDOUT) retry with observable `auto_retry_start` / `auto_retry_end` RPC events. Wrap driver before passing to `compileCodingAgentGraph()`; plumb `onEvent` into RPC ctx emit.**
+- **Baseline:** 501/501 tests passing (+3 this session from abort-bash integration) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -19,7 +19,9 @@
 | 2 | 0 Correctness | Session entry tree populated with correct parent chain | **Critical** | DONE (session 3, single-turn + tool) |
 | 2a | 0 Correctness | Multi-turn `session.prompt()` doesn't restart the graph (Pregel END reached, stays there) | **Critical** | DONE (session 4) |
 | 3 | 0 Correctness | RPC `set_model`/`set_thinking_level`/`set_auto_retry` affect execution | **Critical** | DONE (session 5, model+thinking; auto_retry follows Item #4) |
-| 4 | 0 Correctness | AbortSignal threaded; `withRetry()` wired; `abort_bash` wired | **Critical** | Partially blocked by #3 |
+| 4a | 0 Correctness | `abort_bash` RPC command actually kills the in-flight shell | **Critical** | DONE (session 6) |
+| 4b | 0 Correctness | Wire `withRetry()` into live driver; emit `auto_retry_start`/`_end` RPC events | **Critical** | Pending |
+| 4c | 0 Correctness | Thread `AbortSignal` through LLM call + tool execution so `runtime.abort()` actually cancels upstream work | **Critical** | Pending |
 | 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | Pending |
 | 6 | 1 Wiring | Wire `watchThemes()` into TUI App | Medium | Pending |
 | 7 | 1 Wiring | Wire `maybeCheckVersion()` into `cli.ts` | Medium | Pending |
@@ -38,6 +40,7 @@
 | 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | 4de82e4 | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
 | 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | 4c66446 | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
 | 3 | RPC model/thinking controls: state channels + node state-first reads + runtime thunks | 2026-04-12 | 5 | d0efceb | Added `model` + `thinking_level` channels. llm-call + compaction prefer state over deps. AgentRuntime takes `getModel`/`getThinking` thunks; `main.ts runRpcTurn` wires them from `ctx.currentModel`/`currentThinking`. auto_retry defers to Item #4. |
+| 4a | `abort_bash` RPC command actually kills in-flight shell | 2026-04-12 | 6 | _pending_ | BashController.abortCurrent() + internal AbortController composed with caller signal via AbortSignal.any(). registerBuiltinTools returns {bashController}. AgentRuntime.abortBash() + wireRpcContext plumbs it. main.ts wires for both print+rpc. 3 integration tests. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -47,6 +50,21 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 6 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(6): abort_bash actually kills the in-flight shell
+- **Backlog item:** #4a (split from #4) — abort_bash RPC command wired end-to-end — **COMPLETED**
+- **Mode B discoveries:** 0 new backlog items. Split Item #4 into #4a (done) + #4b (wire withRetry) + #4c (thread AbortSignal into LLM/tools) so each gets a proper session.
+- **Discovery fixes:** 0 inline.
+- **New backlog items:** 0 (the split was recorded in the Backlog table; #4b and #4c are the originally-planned scope of #4, just separated for sessioning).
+- **Test results:** 501/501 pass (+3 new integration tests) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - Added `BashController.abortCurrent()` + a private `_currentAborter: AbortController | null` that is set on entering `exec()` and cleared in the `finally` block. `AbortSignal.any([args.signal, internal.signal])` (Node 20+) composes the caller's signal with the internal one so either source can kill the child.
+  - `registerBuiltinTools` now returns `{ bashController }` instead of the registry. All existing callers discard the return value, so no breakage.
+  - `AgentRuntime` grew `onAbortBash?: () => void` dep and a public `abortBash()` method. `wireRpcContext` sets `ctx.onAbortBash` so the RPC `abort_bash` command routes through the runtime.
+  - `main.ts` (both print + rpc paths) captures `bashController` from `registerBuiltinTools` and passes `onAbortBash: () => bashController.abortCurrent()` into AgentRuntime deps.
+  - 3 integration tests in `test/integration/abort-bash.test.ts`: abort mid-exec without caller signal, abort when no exec in flight (no-op), caller-signal still works (regression guard for the composed signal).
+- **Next session starts at:** Item #4b — wire `withRetry()` into the live driver in main.ts so 429/5xx/ETIMEDOUT transients retry with RPC event visibility. Approach: wrap `deps.driver` with `withRetry({ enabled: settings.retry.enabled, maxRetries, onEvent: (ev) => ctx.emitEvent?.(ev) })` before passing into `compileCodingAgentGraph()`. Handle auto_retry_start/end event shape. Add retry-integration test using a fixture driver that throws 429 once then succeeds.
 
 ### Session 5 — 2026-04-12
 - **Commit:** d0efceb opt(5): RPC model/thinking controls actually affect execution

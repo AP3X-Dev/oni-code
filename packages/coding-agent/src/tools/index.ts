@@ -104,16 +104,24 @@ export type ToolRegistrationContext = {
   shellCommandPrefix?: string;
 };
 
+export type RegisteredTools = {
+  /** Reference to the session's BashController — callers can `abortCurrent()` it (Item #4a). */
+  bashController: BashController;
+};
+
 /**
  * Register all v1 built-in tools on `registry` (DynamicToolRegistry or
  * ToolHost), binding them to a `cwd` so relative paths resolve consistently
  * per session. ToolHost also retains a handler map for the tool_executor
  * node; plain DynamicToolRegistry gets only the core registration.
+ *
+ * Returns a handle to the session's `BashController` so callers (runtime /
+ * RPC abort_bash) can cancel in-flight shell commands.
  */
 export function registerBuiltinTools(
   registry: DynamicToolRegistry | ToolHost,
   ctx: ToolRegistrationContext,
-): DynamicToolRegistry | ToolHost {
+): RegisteredTools {
   registry.register(
     "read_file",
     async (args) => readFile({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof readFile>[0]),
@@ -172,7 +180,7 @@ export function registerBuiltinTools(
     { description: "Run a shell command with streaming, ANSI-stripped output", parameters: BASH_PARAMETERS },
   );
 
-  return registry;
+  return { bashController };
 }
 
 export { readFile, writeFile, listDir, editFile, grepFiles, findFiles, BashController };

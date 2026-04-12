@@ -107,7 +107,7 @@ async function runPrintTurn(
   const cwd = deps.cwd ?? process.cwd();
   const configRoot = deps.configRoot ?? getConfig().configRoot;
   const toolHost = new ToolHost();
-  registerBuiltinTools(toolHost, { cwd });
+  const { bashController } = registerBuiltinTools(toolHost, { cwd });
 
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
@@ -146,6 +146,7 @@ async function runPrintTurn(
         skills: ctx.skills,
         sessionStore: store,
         checkpointer,
+        onAbortBash: () => bashController.abortCurrent(),
       });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
@@ -168,7 +169,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
   const cwd = deps.cwd ?? process.cwd();
   const configRoot = deps.configRoot ?? getConfig().configRoot;
   const toolHost = new ToolHost();
-  registerBuiltinTools(toolHost, { cwd });
+  const { bashController } = registerBuiltinTools(toolHost, { cwd });
 
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
@@ -215,6 +216,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         // ctx.currentThinking is always set (defaults to "off"); injecting "off"
         // is a valid explicit state that the user picked via set_thinking_level.
         getThinking: () => ctx.currentThinking,
+        onAbortBash: () => bashController.abortCurrent(),
       });
       wireRpcContext(ctx, runtime);
 

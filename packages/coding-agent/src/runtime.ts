@@ -70,6 +70,12 @@ export class AgentRuntime {
        * by RPC `set_thinking_level` (Item #3).
        */
       getThinking?: () => ThinkingLevel | undefined;
+      /**
+       * Called by `AgentRuntime.abortBash()` — typically wired to
+       * `BashController.abortCurrent()` so the RPC `abort_bash` command
+       * cancels the in-flight shell without aborting the whole turn (Item #4a).
+       */
+      onAbortBash?: () => void;
     },
   ) {}
 
@@ -182,6 +188,15 @@ export class AgentRuntime {
     }
   }
 
+  /**
+   * Cancel the currently-running bash command (if any). Does NOT abort the
+   * turn — only kills the shell child. Wired from the RPC `abort_bash`
+   * command (Item #4a).
+   */
+  abortBash(): void {
+    this.deps.onAbortBash?.();
+  }
+
   get queueSnapshot(): { steering: QueuedItem[]; follow_up: QueuedItem[] } {
     return { steering: [...this.steering], follow_up: [...this.followUp] };
   }
@@ -203,5 +218,8 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
   };
   ctx.onAbort = async () => {
     runtime.abort();
+  };
+  ctx.onAbortBash = async () => {
+    runtime.abortBash();
   };
 }
