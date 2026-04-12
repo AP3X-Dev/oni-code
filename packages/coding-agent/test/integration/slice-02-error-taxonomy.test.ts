@@ -408,6 +408,59 @@ describe("S02 — tool error taxonomy + auto-rollback", () => {
     }
   });
 
+  it("RPC rollback_turn command triggers runtime.rollbackTurn and returns the file list", async () => {
+    // Build a runtime, run a successful edit, then drive the rollback via the
+    // RPC handler rather than the runtime method directly.
+    const { createRpcHandlers } = await import("../../src/modes/rpc.js");
+    type RpcContext = import("../../src/modes/rpc.js").RpcContext;
+    const { wireRpcContext } = await import("../../src/runtime.js");
+
+    const filePath = join(t.cwd, "src.txt");
+    await writeFileAsync(filePath, "ORIGINAL", "utf8");
+
+    const driver = new ScriptedDriver([
+      [
+        {
+          type: "tool_call",
+          id: "e1",
+          name: "edit_file",
+          args: { path: "src.txt", edits: [{ old_text: "ORIGINAL", new_text: "MUTATED" }] },
+        },
+        { type: "stop", reason: "tool_use" },
+      ],
+      [
+        { type: "text_delta", text: "done" },
+        { type: "stop", reason: "end_turn" },
+      ],
+    ]);
+    const settings = defaultSettings();
+    settings.edit.preserve_ledger_turns = 1;
+
+    const bundle = await buildRuntime({ cwd: t.cwd, configRoot: t.configRoot, driver, settings });
+    try {
+      await bundle.runtime.prompt({ text: "go" });
+      expect(await readFile(filePath, "utf8")).toBe("MUTATED");
+
+      const handlers = createRpcHandlers();
+      const ctx: RpcContext = {
+        sessionStore: bundle.store,
+        currentSessionId: bundle.threadId,
+        modelRegistry: [],
+        autoCompaction: false,
+        autoRetry: false,
+        currentModel: null,
+        currentThinking: "off",
+      };
+      wireRpcContext(ctx, bundle.runtime);
+
+      const result = (await handlers.rollback_turn!({}, ctx)) as { rolled_back_files: string[] };
+      expect(result.rolled_back_files.some((p) => p.endsWith("src.txt"))).toBe(true);
+      expect(await readFile(filePath, "utf8")).toBe("ORIGINAL");
+    } finally {
+      await bundle.close();
+    }
+  });
+
   it('N=2 concurrent runtimes: rolling back A does not touch B', async () => {
     const tA = await tempRoots();
     const tB = await tempRoots();

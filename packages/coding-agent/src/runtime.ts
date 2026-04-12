@@ -522,4 +522,5 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
   ctx.onSessionChange = (newSessionId) => {
     runtime.setThreadId(newSessionId);
   };
+  ctx.onRollbackTurn = async (args) => runtime.rollbackTurn(args);
 }

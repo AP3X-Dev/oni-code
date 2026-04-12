@@ -80,6 +80,16 @@ export type RpcContext = {
   onAbortBash?: () => Promise<void>;
   onCompact?: (customInstructions?: string) => Promise<void>;
   /**
+   * S02 — called by the `rollback_turn` command. Runtime implementation
+   * must call its own ledger.replay() path and return the restored file
+   * list. Throws if invoked mid-turn.
+   */
+  onRollbackTurn?: (args: {
+    agent_id?: string;
+    turn_index?: number;
+    reason?: string;
+  }) => Promise<{ rolled_back_files: string[] }>;
+  /**
    * Called after a session-mutation command (`new_session`, `switch_session`,
    * `fork`) changed `currentSessionId`. The caller wires this to
    * `runtime.setThreadId()` so the runtime's Pregel thread follows the RPC
@@ -259,6 +269,15 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const custom = typeof args.custom_instructions === "string" ? args.custom_instructions : undefined;
       await ctx.onCompact(custom);
       return { compacted: true };
+    },
+    // S02 — explicit rollback of the current (or named) turn's ledger.
+    async rollback_turn(args, ctx) {
+      requireGraphHook(ctx.onRollbackTurn, "rollback_turn");
+      const payload: { agent_id?: string; turn_index?: number; reason?: string } = {};
+      if (typeof args.agent_id === "string") payload.agent_id = args.agent_id;
+      if (typeof args.turn_index === "number") payload.turn_index = args.turn_index;
+      if (typeof args.reason === "string") payload.reason = args.reason;
+      return ctx.onRollbackTurn(payload);
     },
   };
 }
