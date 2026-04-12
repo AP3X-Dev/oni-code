@@ -50,7 +50,7 @@
 | 9 | System-prompt cache with mtime invalidation | 2026-04-12 | 13 | 7bac7a8 | New `src/system-prompt-cache.ts` exports `makeSystemPromptCache()`. Fingerprint = cwd/configRoot/flags/model/thinking/skills-sig/tools-sig/systemPrompt-override-append. Stat fan-out over candidate paths (SYSTEM.md + APPEND_SYSTEM.md + AGENTS.md/CLAUDE.md walk) detects adds/removes/mtime shifts. Wired into system-prompt-builder node + main.ts + sdk. 5 integration tests (hit, mtime-invalidate, new-file-invalidate, input-change-invalidate, explicit-invalidate). Chokidar upgrade deferred — fs.stat fan-out is <1ms on local disk. |
 | 10 | SDK PromptOptions triage: document `images`/`streaming_behavior` as NOT IMPLEMENTED + once-per-session runtime warning | 2026-04-12 | 14 | 23b5de3 | Added `onWarning?: (msg) => void` to CreateAgentSessionOptions (defaults to `stderr` with `oni-sdk:` prefix). SDK.prompt() warns once per field when a caller passes `images` or `streaming_behavior`. JSDoc on both fields updated to mark NOT IMPLEMENTED. Slash-command registry audit: all 17 names have inline handlers — no gap. Extension-hook firing status recorded in this log. 3 integration tests. |
 | 11 | Lint cleanup: src (5 dead symbols) + test (8 stale imports) → baseline 0 warnings | 2026-04-12 | 15 | 7f8d922 | Deleted dead MODES const (cli-args.ts) + dead looksLikeAlias fn (model-resolver.ts). Dropped dead imports (sdk.ts MockDriver — re-export line stays; cli-args.test.ts OK; extensions/runner.test.ts afterEach; main-run.test.ts top-level fs helpers; bash.test.ts afterEach/beforeEach). Prefixed unused params with `_` (skills.ts `_source`, slash-commands/index.ts `_ctx`). Baseline ESLint warnings: 13 → 0. |
-| 12 | 5 ADRs under `docs/adr/` + index; COVERAGE `[!]` rows link to ADRs | 2026-04-12 | 16 | _pending_ | ADR 0001 theme 50-keys, 0002 keybinding 60-IDs, 0003 interactive keyboard-sim deferred, 0004 image refusal, 0005 v0.1.1 hardening-pass summary. README.md indexes all five. COVERAGE.md `[!]` rows now link to the relevant ADR alongside the advisor-log reference. **Backlog is empty.** |
+| 12 | 5 ADRs under `docs/adr/` + index; COVERAGE `[!]` rows link to ADRs | 2026-04-12 | 16 | 94e6722 | ADR 0001 theme 50-keys, 0002 keybinding 60-IDs, 0003 interactive keyboard-sim deferred, 0004 image refusal, 0005 v0.1.1 hardening-pass summary. README.md indexes all five. COVERAGE.md `[!]` rows locally link to the relevant ADR (clean-room/ gitignored — local-only). **Backlog is empty.** |
 
 ## Discovered Items (appended during Mode B)
 
@@ -62,7 +62,7 @@
 ## Session History
 
 ### Session 16 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(16): ADRs for 5 intentional divergences
+- **Commit:** 94e6722 opt(16): ADRs for 5 intentional divergences
 - **Backlog item:** #12 — ADRs for `[!]` divergences — **COMPLETED. ALL 16 backlog items now done.**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 1 inline — linked each of the 4 COVERAGE.md `[!]` rows (2 for ADR 0003 since keyboard-sim covers both Double-Escape and Ctrl+C) to their ADR alongside the existing advisor-log references. Traceability now flows COVERAGE → ADR → advisor-log.
