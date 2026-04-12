@@ -49,7 +49,7 @@
 | 8 | `makeTimer()` / ONI_TIMING wired through runtime + llm-call + tool-executor | 2026-04-12 | 12 | 71cbac5 | GraphDeps/LLMCallDeps/ToolExecutorDeps/AgentRuntime gained optional `timer` field. AgentRuntime instruments outer `turn` phase; llm-call instruments `llm_call`; tool-executor instruments `tool:<name>`. main.ts creates one timer via `makeTimer({ sink: io.stderr })` and threads to both compile + runtime. 2 integration tests (enabled → timing lines; disabled → silent). |
 | 9 | System-prompt cache with mtime invalidation | 2026-04-12 | 13 | 7bac7a8 | New `src/system-prompt-cache.ts` exports `makeSystemPromptCache()`. Fingerprint = cwd/configRoot/flags/model/thinking/skills-sig/tools-sig/systemPrompt-override-append. Stat fan-out over candidate paths (SYSTEM.md + APPEND_SYSTEM.md + AGENTS.md/CLAUDE.md walk) detects adds/removes/mtime shifts. Wired into system-prompt-builder node + main.ts + sdk. 5 integration tests (hit, mtime-invalidate, new-file-invalidate, input-change-invalidate, explicit-invalidate). Chokidar upgrade deferred — fs.stat fan-out is <1ms on local disk. |
 | 10 | SDK PromptOptions triage: document `images`/`streaming_behavior` as NOT IMPLEMENTED + once-per-session runtime warning | 2026-04-12 | 14 | 23b5de3 | Added `onWarning?: (msg) => void` to CreateAgentSessionOptions (defaults to `stderr` with `oni-sdk:` prefix). SDK.prompt() warns once per field when a caller passes `images` or `streaming_behavior`. JSDoc on both fields updated to mark NOT IMPLEMENTED. Slash-command registry audit: all 17 names have inline handlers — no gap. Extension-hook firing status recorded in this log. 3 integration tests. |
-| 11 | Lint cleanup: src (5 dead symbols) + test (8 stale imports) → baseline 0 warnings | 2026-04-12 | 15 | _pending_ | Deleted dead MODES const (cli-args.ts) + dead looksLikeAlias fn (model-resolver.ts). Dropped dead imports (sdk.ts MockDriver — re-export line stays; cli-args.test.ts OK; extensions/runner.test.ts afterEach; main-run.test.ts top-level fs helpers; bash.test.ts afterEach/beforeEach). Prefixed unused params with `_` (skills.ts `_source`, slash-commands/index.ts `_ctx`). Baseline ESLint warnings: 13 → 0. |
+| 11 | Lint cleanup: src (5 dead symbols) + test (8 stale imports) → baseline 0 warnings | 2026-04-12 | 15 | 7f8d922 | Deleted dead MODES const (cli-args.ts) + dead looksLikeAlias fn (model-resolver.ts). Dropped dead imports (sdk.ts MockDriver — re-export line stays; cli-args.test.ts OK; extensions/runner.test.ts afterEach; main-run.test.ts top-level fs helpers; bash.test.ts afterEach/beforeEach). Prefixed unused params with `_` (skills.ts `_source`, slash-commands/index.ts `_ctx`). Baseline ESLint warnings: 13 → 0. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -61,7 +61,7 @@
 ## Session History
 
 ### Session 15 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(15): lint cleanup — 13 → 0 warnings
+- **Commit:** 7f8d922 opt(15): lint cleanup — 13 → 0 warnings
 - **Backlog item:** #11 — Resolve ESLint unused-var warnings — **COMPLETED (went further than planned — ALL 13 warnings fixed, not just the 5 src ones)**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 8 inline — cleaned up 8 dead test-file imports that were sitting at 0 errors but cluttering the lint output (`OK` in cli-args.test.ts; `afterEach` in extensions/runner.test.ts and bash.test.ts; `mkdtemp`/`rm`/`tmpdir`/`join` in main-run.test.ts where they were shadowed by dynamic imports inside test bodies; `beforeEach` in bash.test.ts).
