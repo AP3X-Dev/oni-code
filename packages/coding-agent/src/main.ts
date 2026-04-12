@@ -25,6 +25,7 @@ import { makeTimer } from "./timing.js";
 import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import { compact as runCompaction, estimateTokens } from "./compaction.js";
 import { createLoopDetector } from "./loop-detector.js";
+import { createRollbackLedger } from "./rollback-ledger.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
 import type { CodingAgentState } from "./state.js";
@@ -308,7 +309,14 @@ async function runPrintTurn(
     driver = resolved.driver;
   }
   const toolHost = new ToolHost();
-  const { bashController } = registerBuiltinTools(toolHost, { cwd });
+  // S02 — rollback ledger shared between the edit/write tools (which snapshot
+  // pre-images on every mutation) and the tool-executor (which replays on a
+  // failing test_command). Per-runtime; subagent runtimes will construct
+  // their own in S12.
+  const rollbackLedger = createRollbackLedger({
+    maxBytesPerFile: ctx.settings.edit?.max_ledger_bytes_per_file,
+  });
+  const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger });
 
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
@@ -365,6 +373,8 @@ async function runPrintTurn(
       timer,
       systemPromptCache,
       loopDetector,
+      rollbackLedger,
+      bashController,
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -390,6 +400,8 @@ async function runPrintTurn(
         signalRef,
         timer,
         loopDetector,
+        rollbackLedger,
+        cwd,
       });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
@@ -421,7 +433,14 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
   }
 
   const toolHost = new ToolHost();
-  const { bashController } = registerBuiltinTools(toolHost, { cwd });
+  // S02 — rollback ledger shared between the edit/write tools (which snapshot
+  // pre-images on every mutation) and the tool-executor (which replays on a
+  // failing test_command). Per-runtime; subagent runtimes will construct
+  // their own in S12.
+  const rollbackLedger = createRollbackLedger({
+    maxBytesPerFile: sessionCtx.settings.edit?.max_ledger_bytes_per_file,
+  });
+  const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger });
 
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
@@ -512,6 +531,8 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       getContextWindow,
       getThreadId: () => threadIdState.current,
       loopDetector,
+      rollbackLedger,
+      bashController,
     });
     try {
       const runtime = new AgentRuntime({
@@ -535,6 +556,8 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
           threadIdState.current = nextThreadId;
         },
         loopDetector,
+        rollbackLedger,
+        cwd,
         // Manual compaction (RPC `compact` — Item #4 v2). Reads the current
         // checkpoint, runs compact() directly over state.messages, persists a
         // compaction session entry, and writes the compacted messages back to
