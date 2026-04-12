@@ -235,6 +235,11 @@ export class AgentRuntime {
     this.inFlight = true;
     this.abortController = new AbortController();
     const stopTurnTimer = this.deps.timer?.start("turn");
+    // S01 — reset divergence window at the start of every user-facing turn.
+    // A turn may iterate through many llm_call / tool_executor cycles; the
+    // detector must span the whole turn so inner-loop divergence is caught,
+    // but a fresh user prompt is a fresh task and gets a clean window.
+    this.deps.loopDetector?.reset();
     // Publish the per-turn signal so llm-call can thread it into driver.stream()
     // (Item #4c). The ref is cleared in the finally block below.
     if (this.deps.signalRef) this.deps.signalRef.signal = this.abortController.signal;

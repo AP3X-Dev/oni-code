@@ -94,9 +94,12 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
       };
     }
 
-    // S01 — fresh detection window for every turn. Divergence is a
-    // per-turn signal; bleed-over would mis-fire on legitimate retries.
-    deps.loopDetector?.reset();
+    // S01 — NOTE: we intentionally do NOT reset the loop detector here.
+    // A single prompt-level "turn" can span many llm_call invocations (each
+    // tool result triggers another llm_call). Resetting on every entry
+    // would blind the detector to inner-loop divergence. The detector is
+    // reset by the runtime at prompt-start and on thread rebind — those
+    // are the points at which "a new agent task has begun."
 
     const writer = getStreamWriter();
     const aiId = randomUUID();

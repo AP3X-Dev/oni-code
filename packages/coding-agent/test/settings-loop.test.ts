@@ -18,6 +18,6 @@ describe("settings.loop deep-merge (S01)", () => {
     expect(merged.loop.max_turns_by_role.subagent).toBe(40);
     expect(merged.loop.max_turns_by_role.coordinator).toBe(20);
     expect(merged.loop.dedup_window).toBe(6);
-    expect(merged.loop.read_only_tools).toEqual(["read_file", "grep", "glob", "find", "ls"]);
+    expect(merged.loop.read_only_tools).toEqual(["read_file", "grep_files", "find_files", "list_dir"]);
   });
 });

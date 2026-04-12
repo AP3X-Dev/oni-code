@@ -92,7 +92,11 @@ export function defaultSettings(): Settings {
         coordinator: 20,
       },
       dedup_window: 6,
-      read_only_tools: ["read_file", "grep", "glob", "find", "ls"],
+      // Tool names here MUST match the registered names in tools/index.ts
+      // (registerBuiltinTools). PRP proposed a generic set; we resolve the
+      // open question by using our real tool names so the exemption
+      // actually triggers at runtime.
+      read_only_tools: ["read_file", "grep_files", "find_files", "list_dir"],
     },
   };
 }
