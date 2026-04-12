@@ -3,7 +3,7 @@ import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSkillRegistry } from "../../src/skills/registry.js";
-import { makeSkillTool, SKILL_TOOL_NAME } from "../../src/tools/skill.js";
+import { makeSkillTool } from "../../src/tools/skill.js";
 import { mergeHooksWithSkills } from "../../src/skills/hooks-merge.js";
 import { defaultSettings } from "../../src/defaults.js";
 import { buildSystemPrompt } from "../../src/system-prompt.js";
