@@ -130,6 +130,16 @@ export type RpcContext = {
     reason?: string;
   }) => Promise<{ ack: boolean }>;
   /**
+   * S06 — enumerate hooks registered in settings. Read-only. Returns the
+   * flattened `{event, name, spec}` list the engine maintains. Absent hook
+   * engine → empty list (vs. "not implemented").
+   */
+  onListHooks?: (args: {
+    event?: string;
+  }) => Promise<{
+    hooks: Array<{ event: string; name: string; spec: Record<string, unknown> }>;
+  }>;
+  /**
    * Called after a session-mutation command (`new_session`, `switch_session`,
    * `fork`) changed `currentSessionId`. The caller wires this to
    * `runtime.setThreadId()` so the runtime's Pregel thread follows the RPC
@@ -379,6 +389,15 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
           : undefined;
       return ctx.onListPermissionRules(scope !== undefined ? { scope } : {});
     },
+    // ----------------------------------------------------------- S06 hooks
+    async list_hooks(args, ctx) {
+      // Unwired → empty list. Lets UIs probe for hooks without requiring
+      // the runtime to always construct a hooks engine.
+      if (typeof ctx.onListHooks !== "function") return { hooks: [] };
+      const event = typeof args.event === "string" ? args.event : undefined;
+      return ctx.onListHooks(event !== undefined ? { event } : {});
+    },
+
     async permission_decide(args, ctx) {
       requireGraphHook(ctx.onPermissionDecide, "permission_decide");
       const prompt_id = typeof args.prompt_id === "string" ? args.prompt_id : "";

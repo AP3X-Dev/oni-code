@@ -18,6 +18,7 @@ import type { RollbackLedger } from "./rollback-ledger.js";
 import type { BashController } from "./tools/bash.js";
 import type { PermissionManager } from "./permissions/manager.js";
 import type { EvaluationContext, PermissionDecision } from "./types.js";
+import type { HooksEngine } from "./hooks/index.js";
 
 export type GraphDeps = {
   toolHost: ToolHost;
@@ -105,6 +106,13 @@ export type GraphDeps = {
    * `emit` callback or the stream-writer-equivalent of the RPC path.
    */
   emitDirect?: (event: string, payload: Record<string, unknown>) => void;
+  /**
+   * S06 — lifecycle hooks dispatcher. Forwarded to tool-executor (PreToolUse
+   * gate, PostToolUse / PostToolUseFailure observation) and compaction
+   * (PreCompact gate, PostCompact observation). Absent = no hook dispatch
+   * from graph nodes; runtime-level hooks still work independently.
+   */
+  hooksEngine?: HooksEngine;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -172,6 +180,7 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.permissionManager ? { permissionManager: deps.permissionManager } : {}),
     ...(deps.awaitPrompt ? { awaitPrompt: deps.awaitPrompt } : {}),
     ...(deps.emitDirect ? { emitDirect: deps.emitDirect } : {}),
+    ...(deps.hooksEngine ? { hooksEngine: deps.hooksEngine } : {}),
     defaultCwd: deps.cwd,
   }));
   graph.addNode("hitl", makeHITLNode());
@@ -181,6 +190,9 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     thinkingLevel: deps.thinkingLevel,
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
     ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
+    ...(deps.hooksEngine ? { hooksEngine: deps.hooksEngine } : {}),
+    ...(deps.emitDirect ? { emitDirect: deps.emitDirect } : {}),
+    defaultCwd: deps.cwd,
   }));
   // S01 — halt node. Emits structured turn_halted event + halt session entry,
   // then the graph routes to END.

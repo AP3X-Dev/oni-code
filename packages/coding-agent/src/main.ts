@@ -30,6 +30,7 @@ import { createBackgroundBashRegistry } from "./tools/background-bash-registry.j
 import { createPermissionManager } from "./permissions/manager.js";
 import { createPermissionStorage } from "./permissions/storage.js";
 import { parseBashSafety } from "./tools/bash-safety.js";
+import { createHooksEngine, runShellCommand as runHookShell } from "./hooks/index.js";
 import { tmpdir as tmpdirImport } from "node:os";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
@@ -371,6 +372,16 @@ async function runPrintTurn(
     bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
   });
 
+  // S06 — hooks engine. emitDirect is the same late-bound callback used by
+  // the permission layer (they both need synchronous event publication
+  // during node execution). runShellCommand is the direct-spawn primitive.
+  const hooksEngine = createHooksEngine({
+    getSettings: () => ctx.settings,
+    emit: (event, payload) => permissionEventHolder.emit(event, payload),
+    emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
+    runShellCommand: runHookShell,
+  });
+
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
   try {
@@ -431,6 +442,7 @@ async function runPrintTurn(
       permissionManager,
       awaitPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
       emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
+      hooksEngine,
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -464,6 +476,7 @@ async function runPrintTurn(
         rollbackLedger,
         cwd,
         bashRegistry,
+        hooksEngine,
       });
       // S05 — late-bind permission callbacks once runtime exists.
       permissionEventHolder.awaitPrompt = (id, c, ms) => runtime.awaitPrompt(id, c, ms);
@@ -550,6 +563,14 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     emit: (event, payload) => permissionEventHolder.emit(event, payload),
     registerPendingPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
     bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
+  });
+
+  // S06 — hooks engine for RPC mode. Same pattern as print mode.
+  const hooksEngine = createHooksEngine({
+    getSettings: () => sessionCtx.settings,
+    emit: (event, payload) => permissionEventHolder.emit(event, payload),
+    emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
+    runShellCommand: runHookShell,
   });
 
   const dbPath = join(configRoot, "sessions.db");
@@ -646,6 +667,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       permissionManager,
       awaitPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
       emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
+      hooksEngine,
     });
     try {
       // S04 — wire registry events into ctx.emitEvent.
@@ -731,12 +753,13 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         },
         signalRef,
         timer,
+        hooksEngine,
       });
       // S05 — late-bind permission callbacks once runtime + ctx.emitEvent exist.
       permissionEventHolder.awaitPrompt = (id, c, ms) => runtime.awaitPrompt(id, c, ms);
       permissionEventHolder.emit = (event, payload) =>
         ctx.emitEvent?.({ type: event, ...payload });
-      wireRpcContext(ctx, runtime, { permissionManager });
+      wireRpcContext(ctx, runtime, { permissionManager, hooksEngine });
 
       await runRpcServer({
         stdin: deps.stdinLines ?? readProcessStdinLines(),

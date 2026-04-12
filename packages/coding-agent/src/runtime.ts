@@ -11,6 +11,7 @@ import type { Settings, Skill, ThinkingLevel } from "./types.js";
 import type { LoopDetector } from "./loop-detector.js";
 import { createRollbackLedger, type RollbackLedger } from "./rollback-ledger.js";
 import type { EvaluationContext, PermissionDecision } from "./types.js";
+import type { HooksEngine, HookPayload } from "./hooks/index.js";
 import {
   createBackgroundBashRegistry,
   type BackgroundBashRegistry,
@@ -210,6 +211,14 @@ export class AgentRuntime {
        * runtimes never share tasks.
        */
       bashRegistry?: BackgroundBashRegistry;
+      /**
+       * S06 — lifecycle hooks dispatcher. When present, `prompt()` calls
+       * `UserPromptSubmit` at entry (can veto the turn) and `TurnStart` /
+       * `TurnEnd` around the graph invocation; the constructor fires
+       * `SessionStart` (fire-and-forget); `destroy()` awaits `SessionEnd`.
+       * Absent = no hook dispatch (legacy test path).
+       */
+      hooksEngine?: HooksEngine;
     },
   ) {
     this.activeThreadId = deps.threadId;
@@ -250,6 +259,32 @@ export class AgentRuntime {
       };
       process.once("beforeExit", onExit);
     }
+    // S06 — fire SessionStart (observational; fire-and-forget so subprocess
+    // spawn latency never blocks runtime construction). Any hook block is
+    // logged by the engine but ignored (SessionStart is observation).
+    if (deps.hooksEngine) {
+      const payload = this._buildHookPayload("SessionStart");
+      void deps.hooksEngine.run("SessionStart", payload).catch(() => {
+        /* best-effort — engine surfaces errors via hook_error events */
+      });
+    }
+  }
+
+  /**
+   * S06 — construct a common HookPayload from runtime state. Event-specific
+   * fields are merged in at the call site.
+   */
+  private _buildHookPayload(event: HookPayload["event"]): HookPayload {
+    return {
+      event,
+      agent_id: this._agentId,
+      agent_role: this._agentRole,
+      parent_agent_id: this._parentAgentId,
+      session_id: this.activeThreadId,
+      turn_index: this.turnIndex,
+      cwd: this.deps.cwd ?? process.cwd(),
+      timestamp: Date.now(),
+    };
   }
 
   /** S02 — rollback ledger owned by this runtime. */
@@ -449,6 +484,28 @@ export class AgentRuntime {
       this.emitQueueUpdate();
       return;
     }
+    // S06 — UserPromptSubmit runs BEFORE anything else. If any hook vetos
+    // (exit 2 or JSON {block:true}), the turn never starts: emit a
+    // `prompt_rejected_by_hook` event and return cleanly. No turn_start /
+    // turn_end are dispatched — the turn did not begin.
+    if (this.deps.hooksEngine) {
+      const submitPayload: HookPayload = {
+        ...this._buildHookPayload("UserPromptSubmit"),
+        text: args.text,
+      };
+      const submitResult = await this.deps.hooksEngine.run(
+        "UserPromptSubmit",
+        submitPayload,
+      );
+      if (!submitResult.allowed) {
+        this.deps.emit({
+          type: "prompt_rejected_by_hook",
+          agent_id: this._agentId,
+          reason: submitResult.blockers[0]?.reason ?? "blocked",
+        });
+        return;
+      }
+    }
     this.inFlight = true;
     this.abortController = new AbortController();
     const stopTurnTimer = this.deps.timer?.start("turn");
@@ -471,6 +528,21 @@ export class AgentRuntime {
 
     this.turnIndex += 1;
     this.deps.emit({ type: "turn_start", turn_index: this.turnIndex });
+    // S06 — TurnStart is observational. We still await it so hooks that
+    // publish side-effects (via stdout `emit`) fire before the graph runs.
+    // Blockers are logged by the engine but ignored at this stage (the PRP
+    // is explicit: TurnStart is observation, not veto).
+    if (this.deps.hooksEngine) {
+      const turnStartPayload: HookPayload = {
+        ...this._buildHookPayload("TurnStart"),
+        text: args.text,
+      };
+      await this.deps.hooksEngine
+        .run("TurnStart", turnStartPayload)
+        .catch(() => {
+          /* best-effort — engine surfaces errors via hook_error events */
+        });
+    }
 
     // Reset the Pregel execution pointer if the prior turn already reached END
     // (saved as nextNodes=[]). Without this, the second turn yields no events.
@@ -565,6 +637,20 @@ export class AgentRuntime {
         turn_index: this.turnIndex,
         stop_reason: finalStopReason,
       });
+      // S06 — TurnEnd fires after the turn_end event so downstream listeners
+      // see the turn_end before any hook-emitted side-effects. Observational;
+      // any hook block is logged but ignored (turn already ended).
+      if (this.deps.hooksEngine) {
+        const turnEndPayload: HookPayload = {
+          ...this._buildHookPayload("TurnEnd"),
+          stop_reason: finalStopReason,
+        };
+        try {
+          await this.deps.hooksEngine.run("TurnEnd", turnEndPayload);
+        } catch {
+          /* best-effort — engine surfaces errors via hook_error events */
+        }
+      }
     }
   }
 
@@ -682,6 +768,19 @@ export class AgentRuntime {
       this._prompts.delete(id);
       p.resolve({ effect: "deny", reason: "runtime_destroyed", source: "prompt" });
     }
+    // S06 — SessionEnd is awaited so hooks that persist session state (log
+    // flushes, external cleanup) complete before the runtime goes away.
+    // Observational; any hook block is logged but ignored.
+    if (this.deps.hooksEngine) {
+      try {
+        await this.deps.hooksEngine.run(
+          "SessionEnd",
+          this._buildHookPayload("SessionEnd"),
+        );
+      } catch {
+        /* best-effort */
+      }
+    }
     await this._bashRegistry.shutdown();
   }
 
@@ -723,6 +822,8 @@ export function wireRpcContext(
   runtime: AgentRuntime,
   extras?: {
     permissionManager?: import("./permissions/manager.js").PermissionManager;
+    /** S06 — when present, `list_hooks` RPC enumerates from this engine. */
+    hooksEngine?: HooksEngine;
   },
 ): void {
   ctx.onPrompt = async (args) => {
@@ -781,5 +882,21 @@ export function wireRpcContext(
     ctx.onListPermissionRules = async (args) => ({
       rules: pm.listRules(args.scope),
     });
+  }
+  // S06 — list_hooks requires a hooks engine. When absent the rpc handler
+  // falls back to an empty list (see `list_hooks` in rpc.ts).
+  if (extras?.hooksEngine) {
+    const he = extras.hooksEngine;
+    ctx.onListHooks = async (args) => {
+      const ev = args.event as import("./hooks/index.js").HookEventName | undefined;
+      const flat = he.list(ev);
+      return {
+        hooks: flat.map((h) => ({
+          event: h.event,
+          name: h.name,
+          spec: h.spec as unknown as Record<string, unknown>,
+        })),
+      };
+    };
   }
 }

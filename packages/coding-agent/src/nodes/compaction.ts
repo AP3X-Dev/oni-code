@@ -27,6 +27,7 @@ import type { CodingAgentState } from "../state.js";
 import type { LLMStreamDriver } from "../llm-driver.js";
 import type { ThinkingLevel } from "../types.js";
 import type { SessionStore } from "../session-store.js";
+import type { HooksEngine, HookPayload } from "../hooks/index.js";
 import { compact, estimateTokens } from "../compaction.js";
 
 export type CompactionNodeDeps = {
@@ -47,6 +48,20 @@ export type CompactionNodeDeps = {
    * `threadId` when both are supplied.
    */
   getThreadId?: () => string | undefined;
+  /**
+   * S06 — hooks engine. When present, the node fires:
+   *   - PreCompact before summarization; a veto skips compaction and emits
+   *     `compaction_skipped_by_hook` (state unchanged).
+   *   - PostCompact after a successful summarization (observation only).
+   */
+  hooksEngine?: HooksEngine;
+  /**
+   * S06 — direct event emitter for `compaction_skipped_by_hook`. Falls back
+   * to the stream writer when absent.
+   */
+  emitDirect?: (event: string, payload: Record<string, unknown>) => void;
+  /** Fallback cwd for hook payload building. */
+  defaultCwd?: string;
 };
 
 /**
@@ -72,6 +87,43 @@ export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<Coding
         compact_reason: null,
         aborted: true,
       };
+    }
+
+    // ------------------------------------------------------- S06 PreCompact
+    // Runs BEFORE the summarization call. A veto skips compaction; callers
+    // see a `compaction_skipped_by_hook` event + state unchanged beyond the
+    // flag reset (compact_needed → false, compact_reason → null) so the
+    // graph continues through llm_call instead of looping.
+    const buildHookPayload = (
+      event: HookPayload["event"],
+      extra: Record<string, unknown> = {},
+    ): HookPayload => ({
+      event,
+      agent_id: state.agent_id,
+      agent_role: state.agent_role,
+      parent_agent_id: state.parent_agent_id,
+      session_id: deps.getThreadId?.() ?? deps.threadId ?? "",
+      turn_index: state.turn_count,
+      cwd: deps.defaultCwd ?? process.cwd(),
+      timestamp: Date.now(),
+      ...extra,
+    });
+
+    if (deps.hooksEngine) {
+      const prePayload = buildHookPayload("PreCompact", { reason: trigger });
+      const pre = await deps.hooksEngine.run("PreCompact", prePayload);
+      if (!pre.allowed) {
+        const reason = pre.blockers[0]?.reason ?? "blocked_by_hook";
+        const directEmit =
+          deps.emitDirect ??
+          ((e: string, p: Record<string, unknown>) => writer?.emit?.(e, p));
+        directEmit("compaction_skipped_by_hook", {
+          agent_id: state.agent_id,
+          reason,
+          trigger,
+        });
+        return { compact_needed: false, compact_reason: null };
+      }
     }
 
     writer?.emit?.("compaction_start", { reason: trigger });
@@ -131,6 +183,22 @@ export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<Coding
     const kept = estimateTokens(result.messages);
 
     writer?.emit?.("compaction_end", { kept_tokens: kept });
+
+    // ------------------------------------------------------ S06 PostCompact
+    // Observational — runs after a successful summarization. Any veto is
+    // logged by the engine but ignored (compaction already ran).
+    if (deps.hooksEngine) {
+      const postPayload = buildHookPayload("PostCompact", {
+        reason: trigger,
+        summary: result.summary,
+        after_tokens: kept,
+      });
+      try {
+        await deps.hooksEngine.run("PostCompact", postPayload);
+      } catch {
+        /* best-effort — engine surfaces errors via hook_error events */
+      }
+    }
 
     // messagesChannel() accepts MessageUpdate in updates; cast through Partial at the boundary.
     return {
