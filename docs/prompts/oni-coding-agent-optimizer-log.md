@@ -37,7 +37,7 @@
 | 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | 1c92487 | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
 | 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | 4de82e4 | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
 | 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | 4c66446 | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
-| 3 | RPC model/thinking controls: state channels + node state-first reads + runtime thunks | 2026-04-12 | 5 | _pending_ | Added `model` + `thinking_level` channels. llm-call + compaction prefer state over deps. AgentRuntime takes `getModel`/`getThinking` thunks; `main.ts runRpcTurn` wires them from `ctx.currentModel`/`currentThinking`. auto_retry defers to Item #4. |
+| 3 | RPC model/thinking controls: state channels + node state-first reads + runtime thunks | 2026-04-12 | 5 | d0efceb | Added `model` + `thinking_level` channels. llm-call + compaction prefer state over deps. AgentRuntime takes `getModel`/`getThinking` thunks; `main.ts runRpcTurn` wires them from `ctx.currentModel`/`currentThinking`. auto_retry defers to Item #4. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -49,7 +49,7 @@
 ## Session History
 
 ### Session 5 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(5): RPC model/thinking controls actually affect execution
+- **Commit:** d0efceb opt(5): RPC model/thinking controls actually affect execution
 - **Backlog item:** #3 — RPC set_* commands affect execution — **COMPLETED (model + thinking scope; auto_retry deferred to Item #4 since it requires withRetry wiring)**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 1 inline — updated `test/graph.test.ts` channel-count assertion from 11 to 13 (added `model` + `thinking_level`). Belonged with the change; hardening test would have been red otherwise.
