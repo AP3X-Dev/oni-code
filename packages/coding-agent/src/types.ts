@@ -330,6 +330,29 @@ export type Settings = {
     sensitive_paths_extend: string[];
   };
 
+  // S06 — hooks system. Subprocess lifecycle-event hooks registered per-event
+  // in settings. See `hooks/types.ts` for the full shape; this is a mirror
+  // so `Settings` stays the single source of truth for the type surface.
+  hooks: {
+    /** Default per-hook timeout (10 min — matches Claude Code). */
+    default_timeout_ms: number;
+    /** `"log"` (default) = record errors, continue. `"block"` = escalate errors to blockers. */
+    fail_mode: "log" | "block";
+    /**
+     * Per-event hook lists. Key is a `HookEventName`; value is an array of
+     * `HookSpec`. Missing or empty keys = no hooks for that event.
+     */
+    events: Record<string, Array<{
+      name?: string;
+      command: string;
+      matcher?: { tool?: string | string[]; path?: string | string[] };
+      onlyOnRoles?: AgentRoleLike[];
+      timeout_ms?: number;
+      env?: Record<string, string>;
+      cwd?: string;
+    }>>;
+  };
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
