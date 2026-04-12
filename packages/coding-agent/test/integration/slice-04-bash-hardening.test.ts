@@ -305,13 +305,17 @@ describe("S04 — bash hardening", () => {
   // ----------------------------------------------------------------- bg start
 
   it("run_in_background: returns task_id immediately; bash_task_finished fires on completion", async () => {
+    // Keep retention long enough that the test can observe the finished event
+    // before the retention timer evicts the task.
+    const settings = defaultSettings();
+    settings.bash.finished_task_retention_sec = 60;
     const driver = new ScriptedDriver(
       scriptSingleToolCall("bash", {
-        command: nodeInlineScript("setTimeout(()=>process.exit(0),80)"),
+        command: nodeInlineScript("setTimeout(()=>process.exit(0),50)"),
         run_in_background: true,
       }),
     );
-    const bundle = await buildRuntime({ cwd: t.cwd, configRoot: t.configRoot, driver });
+    const bundle = await buildRuntime({ cwd: t.cwd, configRoot: t.configRoot, driver, settings });
     try {
       await bundle.runtime.prompt({ text: "go" });
       const end = toolEndResults(bundle.emitted).find((r) => r.name === "bash");
@@ -319,16 +323,21 @@ describe("S04 — bash hardening", () => {
       expect(end!.is_error).toBe(false);
       const parsed = JSON.parse(end!.result) as { background_task_id: string };
       expect(typeof parsed.background_task_id).toBe("string");
-      // Give the child time to exit and listeners to fire.
-      await new Promise((r) => setTimeout(r, 400));
-      const finished = bundle.emitted.find(
-        (e) => e.type === "bash_task_finished" && e.task_id === parsed.background_task_id,
-      );
+      // Poll up to 5s for the finished event (Windows child spawn is slow).
+      const deadline = Date.now() + 5000;
+      let finished: { type: string; [k: string]: unknown } | undefined;
+      while (Date.now() < deadline) {
+        finished = bundle.emitted.find(
+          (e) => e.type === "bash_task_finished" && e.task_id === parsed.background_task_id,
+        );
+        if (finished) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
       expect(finished).toBeDefined();
     } finally {
       await bundle.close();
     }
-  }, 10_000);
+  }, 15_000);
 
   // ---------------------------------------------------------- foreground live
 
