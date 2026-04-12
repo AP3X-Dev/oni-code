@@ -4,6 +4,7 @@ import type { CodingAgentState } from "../state.js";
 import type { ToolHost } from "../tool-host.js";
 import type { SystemPromptCache } from "../system-prompt-cache.js";
 import type { ThinkingLevel } from "../types.js";
+import type { SkillRegistry } from "../skills/registry.js";
 
 export type SystemPromptBuilderDeps = {
   toolHost: ToolHost;
@@ -17,6 +18,19 @@ export type SystemPromptBuilderDeps = {
    * with identical file contents skip the disk walk.
    */
   cache?: SystemPromptCache;
+  /**
+   * S07 — skill registry pointer. When present, the builder computes the
+   * active skill set per turn (keyed by runtime cwd + agent_role from
+   * state) and passes it to `buildSystemPrompt` for the 'Available
+   * Skills' section. Absent → no Skills v2 section is rendered.
+   */
+  skillRegistry?: SkillRegistry;
+  /**
+   * S07 — optional override for the cwd used when computing active
+   * skills (typically points at the live `runtime.cwd` via a getter so
+   * `setCwd()` takes effect immediately). Falls back to `deps.cwd`.
+   */
+  getRuntimeCwd?: () => string;
 };
 
 /**
@@ -49,8 +63,19 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
     const effectiveThinking =
       state.thinking_level !== "" ? state.thinking_level : deps.thinkingLevel;
 
+    // S07 — compute active Skills v2 set for the current cwd + role. We
+    // use the RUNTIME cwd (which setCwd() mutates) rather than the
+    // compile-time deps.cwd so path-scoped activation tracks dir changes.
+    const runtimeCwd = deps.getRuntimeCwd?.() ?? deps.cwd;
+    const activeSkillsV2 = deps.skillRegistry
+      ? deps.skillRegistry.activeFor({
+          cwd: runtimeCwd,
+          agent_role: state.agent_role,
+        })
+      : undefined;
+
     const buildInput = {
-      cwd: deps.cwd,
+      cwd: runtimeCwd,
       configRoot: deps.configRoot,
       settings: state.settings,
       skills: state.skills,
@@ -58,6 +83,7 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
       flags: deps.cliFlags ?? {},
       modelName: effectiveModel,
       thinkingLevel: effectiveThinking,
+      ...(activeSkillsV2 !== undefined ? { activeSkillsV2 } : {}),
     };
     const system = deps.cache
       ? await deps.cache.get(buildInput, buildSystemPrompt)
