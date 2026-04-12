@@ -98,6 +98,13 @@ export type GraphDeps = {
     ctx: EvaluationContext,
     timeoutMs: number,
   ) => Promise<PermissionDecision>;
+  /**
+   * S05 — direct event emitter for permission events that must reach the
+   * runtime BEFORE the node returns (in particular, `permission_prompt`,
+   * which precedes an awaited promise). Wired in main.ts to the runtime's
+   * `emit` callback or the stream-writer-equivalent of the RPC path.
+   */
+  emitDirect?: (event: string, payload: Record<string, unknown>) => void;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -164,6 +171,7 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.bashController ? { bashController: deps.bashController } : {}),
     ...(deps.permissionManager ? { permissionManager: deps.permissionManager } : {}),
     ...(deps.awaitPrompt ? { awaitPrompt: deps.awaitPrompt } : {}),
+    ...(deps.emitDirect ? { emitDirect: deps.emitDirect } : {}),
     defaultCwd: deps.cwd,
   }));
   graph.addNode("hitl", makeHITLNode());

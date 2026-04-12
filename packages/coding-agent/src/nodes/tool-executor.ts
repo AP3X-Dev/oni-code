@@ -75,6 +75,15 @@ export type ToolExecutorDeps = {
     ctx: EvaluationContext,
     timeoutMs: number,
   ) => Promise<PermissionDecision>;
+  /**
+   * S05 — DIRECT event emitter for permission events. Required because
+   * `writer.emit` (getStreamWriter) buffers events until the node returns;
+   * since the permission prompt path blocks the node on a promise, any
+   * prompt event emitted via the writer would only reach the runtime AFTER
+   * the user's decision — defeating the interactive flow. This callback
+   * publishes events to the runtime's event stream synchronously.
+   */
+  emitDirect?: (event: string, payload: Record<string, unknown>) => void;
 };
 
 // S05 — write a permission_decision session entry (best-effort).
@@ -204,7 +213,9 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
 
       if (decision.effect === "prompt") {
         const promptId = randomUUID();
-        writer?.emit?.("permission_prompt", {
+        // Direct emit so the event reaches the runtime BEFORE we await.
+        // (writer.emit buffers inside Pregel until node returns — see NOTES.)
+        (deps.emitDirect ?? ((e, p) => writer?.emit?.(e, p)))("permission_prompt", {
           prompt_id: promptId,
           agent_id: state.agent_id,
           agent_role: state.agent_role,
@@ -256,8 +267,9 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
 
       // Audit settings live in state.settings — re-read after potential prompt.
       const auditMode = settings.permissions?.audit ?? "deny_only";
+      const directEmit = deps.emitDirect ?? ((e: string, p: Record<string, unknown>) => writer?.emit?.(e, p));
       if (decision.effect === "deny") {
-        writer?.emit?.("permission_denied", {
+        directEmit("permission_denied", {
           agent_id: state.agent_id,
           tool: head.name,
           reason: decision.reason,
@@ -280,7 +292,7 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
       }
       // Allow path (or allow-after-prompt).
       if (auditMode === "all") {
-        writer?.emit?.("permission_granted", {
+        directEmit("permission_granted", {
           agent_id: state.agent_id,
           tool: head.name,
           reason: decision.reason,

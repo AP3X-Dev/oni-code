@@ -52,7 +52,7 @@ function normalizePath(p: string): string {
 
 export function globMatch(pattern: string, value: string): boolean {
   try {
-    return globToRegex(pattern).test(normalizePath(value));
+    return globToRegex(normalizePath(pattern)).test(normalizePath(value));
   } catch {
     return false;
   }

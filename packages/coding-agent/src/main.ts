@@ -27,6 +27,9 @@ import { compact as runCompaction, estimateTokens } from "./compaction.js";
 import { createLoopDetector } from "./loop-detector.js";
 import { createRollbackLedger } from "./rollback-ledger.js";
 import { createBackgroundBashRegistry } from "./tools/background-bash-registry.js";
+import { createPermissionManager } from "./permissions/manager.js";
+import { createPermissionStorage } from "./permissions/storage.js";
+import { parseBashSafety } from "./tools/bash-safety.js";
 import { tmpdir as tmpdirImport } from "node:os";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
@@ -337,6 +340,37 @@ async function runPrintTurn(
   });
   const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger, bashRegistry });
 
+  // S05 — permissions. Per-runtime manager + storage; awaitPrompt + emit
+  // are late-bound to the runtime via closures.
+  const permissionStorage = createPermissionStorage(join(cwd, ".oni", "permissions.json"));
+  const initialLocalRules = await permissionStorage.load();
+  const permissionEventHolder: {
+    emit: (event: string, payload: Record<string, unknown>) => void;
+    awaitPrompt: (
+      id: string,
+      c: import("./types.js").EvaluationContext,
+      ms: number,
+    ) => Promise<import("./types.js").PermissionDecision>;
+  } = {
+    emit: () => {
+      /* late-bound */
+    },
+    awaitPrompt: async () => ({
+      effect: "deny",
+      reason: "runtime-not-ready",
+      source: "prompt",
+    }),
+  };
+  const permissionManager = createPermissionManager({
+    getSettings: () => ctx.settings,
+    writeLocalRule: (r) => permissionStorage.append(r),
+    removeLocalRule: (id) => permissionStorage.remove(id),
+    readLocalRules: () => initialLocalRules,
+    emit: (event, payload) => permissionEventHolder.emit(event, payload),
+    registerPendingPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
+    bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
+  });
+
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
   try {
@@ -394,6 +428,9 @@ async function runPrintTurn(
       loopDetector,
       rollbackLedger,
       bashController,
+      permissionManager,
+      awaitPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
+      emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -428,6 +465,10 @@ async function runPrintTurn(
         cwd,
         bashRegistry,
       });
+      // S05 — late-bind permission callbacks once runtime exists.
+      permissionEventHolder.awaitPrompt = (id, c, ms) => runtime.awaitPrompt(id, c, ms);
+      permissionEventHolder.emit = (event, payload) =>
+        emitFn({ type: event, ...payload });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
       guard.close();
@@ -480,6 +521,36 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     emit: (event, payload) => rpcBashEventEmitter.emit(event, payload),
   });
   const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger, bashRegistry });
+
+  // S05 — permissions. Same pattern as print mode.
+  const permissionStorage = createPermissionStorage(join(cwd, ".oni", "permissions.json"));
+  const initialLocalRules = await permissionStorage.load();
+  const permissionEventHolder: {
+    emit: (event: string, payload: Record<string, unknown>) => void;
+    awaitPrompt: (
+      id: string,
+      c: import("./types.js").EvaluationContext,
+      ms: number,
+    ) => Promise<import("./types.js").PermissionDecision>;
+  } = {
+    emit: () => {
+      /* late-bound */
+    },
+    awaitPrompt: async () => ({
+      effect: "deny",
+      reason: "runtime-not-ready",
+      source: "prompt",
+    }),
+  };
+  const permissionManager = createPermissionManager({
+    getSettings: () => sessionCtx.settings,
+    writeLocalRule: (r) => permissionStorage.append(r),
+    removeLocalRule: (id) => permissionStorage.remove(id),
+    readLocalRules: () => initialLocalRules,
+    emit: (event, payload) => permissionEventHolder.emit(event, payload),
+    registerPendingPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
+    bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
+  });
 
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
@@ -572,6 +643,9 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       loopDetector,
       rollbackLedger,
       bashController,
+      permissionManager,
+      awaitPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
+      emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
     });
     try {
       // S04 — wire registry events into ctx.emitEvent.
@@ -658,7 +732,11 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         signalRef,
         timer,
       });
-      wireRpcContext(ctx, runtime);
+      // S05 — late-bind permission callbacks once runtime + ctx.emitEvent exist.
+      permissionEventHolder.awaitPrompt = (id, c, ms) => runtime.awaitPrompt(id, c, ms);
+      permissionEventHolder.emit = (event, payload) =>
+        ctx.emitEvent?.({ type: event, ...payload });
+      wireRpcContext(ctx, runtime, { permissionManager });
 
       await runRpcServer({
         stdin: deps.stdinLines ?? readProcessStdinLines(),
