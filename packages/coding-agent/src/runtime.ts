@@ -5,7 +5,7 @@ import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import type { SessionStore } from "./session-store.js";
 import { restartThreadForNextTurn } from "./thread-ops.js";
-import type { Settings, Skill } from "./types.js";
+import type { Settings, Skill, ThinkingLevel } from "./types.js";
 
 /**
  * Minimal shape of a compiled graph we need from outside the graph module.
@@ -59,6 +59,17 @@ export class AgentRuntime {
        * yields no events because the saved checkpoint has nextNodes=[] (Item #2a).
        */
       checkpointer?: ONICheckpointer<CodingAgentState>;
+      /**
+       * Per-turn model override. Called at every `prompt()` — returning a
+       * non-empty string injects `state.model` so llm-call/compaction route
+       * to the current model. Used by RPC `set_model` (Item #3).
+       */
+      getModel?: () => string | undefined;
+      /**
+       * Per-turn thinking-level override. Same pattern as `getModel` — used
+       * by RPC `set_thinking_level` (Item #3).
+       */
+      getThinking?: () => ThinkingLevel | undefined;
     },
   ) {}
 
@@ -132,6 +143,10 @@ export class AgentRuntime {
       const input: Partial<CodingAgentState> = { messages: [humanMessage(merged)] };
       if (this.deps.settings !== undefined) input.settings = this.deps.settings;
       if (this.deps.skills !== undefined) input.skills = [...this.deps.skills];
+      const model = this.deps.getModel?.();
+      if (typeof model === "string" && model.length > 0) input.model = model;
+      const thinking = this.deps.getThinking?.();
+      if (typeof thinking === "string" && thinking.length > 0) input.thinking_level = thinking;
       for await (const raw of this.deps.compiled.stream(
         input,
         { threadId: this.deps.threadId, streamMode: "custom" },

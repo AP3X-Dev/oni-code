@@ -40,12 +40,20 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
     let overflow = false;
     let stopReason: DriverEvent & { type: "stop" } | undefined;
 
+    // State-first: the runtime injects state.model/state.thinking_level per
+    // turn so RPC `set_model` / `set_thinking_level` commands take effect
+    // without recompiling the graph (Item #3). Fall back to compile-time
+    // deps when the runtime didn't inject (CLI one-shot, tests).
+    const effectiveModel = state.model !== "" ? state.model : deps.modelName;
+    const effectiveThinking =
+      state.thinking_level !== "" ? state.thinking_level : deps.thinkingLevel;
+
     const iter = deps.driver.stream({
       system: state.system_prompt,
       messages: state.messages,
       tools: state.available_tools,
-      model: deps.modelName,
-      thinking: deps.thinkingLevel,
+      model: effectiveModel,
+      thinking: effectiveThinking,
     });
 
     writer?.emit?.("message_start", { role: "assistant" });

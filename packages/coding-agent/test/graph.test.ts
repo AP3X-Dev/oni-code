@@ -60,11 +60,13 @@ describe("codingAgentChannels", () => {
         "compact_needed",
         "compact_reason",
         "messages",
+        "model",
         "overflow_attempted",
         "pending_tools",
         "settings",
         "skills",
         "system_prompt",
+        "thinking_level",
         "turn_index",
       ].sort(),
     );

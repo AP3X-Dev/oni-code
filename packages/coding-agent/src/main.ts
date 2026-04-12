@@ -207,6 +207,14 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         skills: sessionCtx.skills,
         sessionStore: store,
         checkpointer,
+        // RPC `set_model` / `set_thinking_level` mutate `ctx`; these thunks read
+        // the current value at each prompt() so nodes see the updated values
+        // without recompiling the graph (Item #3).
+        getModel: () =>
+          ctx.currentModel ? `${ctx.currentModel.provider}/${ctx.currentModel.id}` : undefined,
+        // ctx.currentThinking is always set (defaults to "off"); injecting "off"
+        // is a valid explicit state that the user picked via set_thinking_level.
+        getThinking: () => ctx.currentThinking,
       });
       wireRpcContext(ctx, runtime);
 

@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 14
-- **Completed:** 4 (#1 skills · #1a settings-path · #2 entry-tree · #2a multi-turn Pregel restart)
-- **Discovered during optimization:** 2 (#1a · #2a — both done)
-- **Next item:** **#3 — RPC `set_model`/`set_thinking_level`/`set_auto_retry` actually affect execution. Currently these mutate RPC context but the graph is compiled once with hard-coded "mock"/"off" so nodes never see the change.**
-- **Baseline:** 496/496 tests passing (+1 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Completed:** 5 (#1 · #1a · #2 · #2a · #3 RPC model/thinking propagation)
+- **Discovered during optimization:** 2 (both done)
+- **Next item:** **#4 — Thread `AbortSignal` through LLM + tool execution; wire `withRetry()`; wire `abort_bash`. Currently `runtime.abort()` only stops local event forwarding; upstream model/tool work keeps running. `withRetry` exists but never wraps a live driver. `abort_bash` RPC command has no runtime hook.**
+- **Baseline:** 498/498 tests passing (+2 this session + 1 channel-count fix) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -18,7 +18,7 @@
 | 1a | 0 Correctness | `buildSystemPrompt` consumes `Settings` fields (settings-path wiring) | High | DONE (session 2) |
 | 2 | 0 Correctness | Session entry tree populated with correct parent chain | **Critical** | DONE (session 3, single-turn + tool) |
 | 2a | 0 Correctness | Multi-turn `session.prompt()` doesn't restart the graph (Pregel END reached, stays there) | **Critical** | DONE (session 4) |
-| 3 | 0 Correctness | RPC `set_model`/`set_thinking_level`/`set_auto_retry` affect execution | **Critical** | Pending |
+| 3 | 0 Correctness | RPC `set_model`/`set_thinking_level`/`set_auto_retry` affect execution | **Critical** | DONE (session 5, model+thinking; auto_retry follows Item #4) |
 | 4 | 0 Correctness | AbortSignal threaded; `withRetry()` wired; `abort_bash` wired | **Critical** | Partially blocked by #3 |
 | 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | Pending |
 | 6 | 1 Wiring | Wire `watchThemes()` into TUI App | Medium | Pending |
@@ -37,6 +37,7 @@
 | 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | 1c92487 | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
 | 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | 4de82e4 | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
 | 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | 4c66446 | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
+| 3 | RPC model/thinking controls: state channels + node state-first reads + runtime thunks | 2026-04-12 | 5 | _pending_ | Added `model` + `thinking_level` channels. llm-call + compaction prefer state over deps. AgentRuntime takes `getModel`/`getThinking` thunks; `main.ts runRpcTurn` wires them from `ctx.currentModel`/`currentThinking`. auto_retry defers to Item #4. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -46,6 +47,23 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 5 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(5): RPC model/thinking controls actually affect execution
+- **Backlog item:** #3 — RPC set_* commands affect execution — **COMPLETED (model + thinking scope; auto_retry deferred to Item #4 since it requires withRetry wiring)**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 1 inline — updated `test/graph.test.ts` channel-count assertion from 11 to 13 (added `model` + `thinking_level`). Belonged with the change; hardening test would have been red otherwise.
+- **New backlog items:** 0.
+- **Test results:** 498/498 pass (+2 integration + 1 channel-count fix) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - Picked option (a) from the optimizer doc (state-based) over (b) recompile-on-change. Rationale: reads cleaner in nodes, avoids async recompile mid-session, preserves checkpointer continuity.
+  - Added `model: string` and `thinking_level: ThinkingLevel | ""` channels with `lastValue(() => "")` reducers. Empty-string sentinel means "caller didn't inject — fall back to deps".
+  - `makeLLMCallNode` and `makeCompactionNode` both picked up `effectiveModel`/`effectiveThinking` helpers: `state.X !== "" ? state.X : deps.X`. Preserves every existing unit test path.
+  - `AgentRuntime` deps grew two optional thunks: `getModel()` and `getThinking()`. Invoked at every `prompt()`, values flow into the stream input patch alongside `messages` / `settings` / `skills`.
+  - `main.ts runRpcTurn` wires the thunks from `ctx.currentModel` / `ctx.currentThinking`. Because RPC `set_model` / `set_thinking_level` mutate these ctx fields, the very next turn picks up the new values — no graph recompile.
+  - auto_retry is intentionally left as a ctx flag. It's read by the `withRetry()` middleware, which Item #4 wires into the driver. Once #4 lands, the runtime will read `ctx.autoRetry` at `stream()` setup and pass it into the wrapper.
+  - Integration test `rpc-controls.test.ts` drives AgentRuntime directly with a CapturingDriver and mutates thunk-backed values between turns. Two asserts: value propagation (sonnet+low → gpt-4o+high) and fallback to compile-time deps when thunks are absent.
+- **Next session starts at:** Item #4 — Thread `AbortSignal` through LLM + tool execution; wire `withRetry()`; wire `abort_bash`.
 
 ### Session 4 — 2026-04-12
 - **Commit:** 4c66446 opt(4): restart Pregel execution pointer between turns
