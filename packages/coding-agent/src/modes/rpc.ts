@@ -40,6 +40,13 @@ export type RpcContext = {
   onAbort?: () => Promise<void>;
   onAbortBash?: () => Promise<void>;
   onCompact?: (customInstructions?: string) => Promise<void>;
+  /**
+   * Called after a session-mutation command (`new_session`, `switch_session`,
+   * `fork`) changed `currentSessionId`. The caller wires this to
+   * `runtime.setThreadId()` so the runtime's Pregel thread follows the RPC
+   * session id — otherwise UI and execution diverge after a switch.
+   */
+  onSessionChange?: (newSessionId: string) => void;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -104,6 +111,7 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
         ...(firstUserMessage !== undefined ? { firstUserMessage } : {}),
       });
       ctx.currentSessionId = meta.id;
+      ctx.onSessionChange?.(meta.id);
       return meta;
     },
     async switch_session(args, ctx) {
@@ -111,6 +119,7 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const meta = ctx.sessionStore.get(id);
       if (!meta) throw new Error(`session "${id}" not found`);
       ctx.currentSessionId = id;
+      ctx.onSessionChange?.(id);
       return meta;
     },
     async set_session_name(args, ctx) {
@@ -164,6 +173,7 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       if (!sessionId || !entryId) throw new Error('"session_id" and "entry_id" required');
       const result = ctx.sessionStore.branch(sessionId, entryId);
       ctx.currentSessionId = result.new_thread_id;
+      ctx.onSessionChange?.(result.new_thread_id);
       return { new_thread_id: result.new_thread_id };
     },
 
