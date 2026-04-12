@@ -41,6 +41,14 @@ export class ToolHost {
     return this.handlers.has(name);
   }
 
+  /** Remove a handler by name from both the registry and our parallel map. */
+  unregister(name: string): boolean {
+    const had = this.handlers.delete(name);
+    this.descriptions.delete(name);
+    this.registry.unregister(name);
+    return had;
+  }
+
   list(): string[] {
     return Array.from(this.handlers.keys());
   }

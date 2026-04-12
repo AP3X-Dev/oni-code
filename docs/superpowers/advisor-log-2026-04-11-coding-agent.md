@@ -194,4 +194,27 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 25: Use chokidar directly, not `@oni.bot/hot-loader` (G19)
+**Skill:** autonomous-advisor (implementer)
+**Question:** HOST_RUNTIME §"@oni.bot/hot-loader" shows `watchExtensions({ watch, registry, debounce, pattern })` handling everything. Does it support PRP §14's full ExtensionAPI (register_tool + register_command + on(event, handler))?
+**Advisor decided:** No — hot-loader only registers tools exported from extension files (it inspects `.schema` metadata on function exports). PRP's ExtensionAPI is a strict superset (slash commands + 21 lifecycle events + tool_call block / tool_result override aggregation). Using chokidar directly lets us drive the full API surface. HOST_RUNTIME is also inaccurate on the option shape (real is `dir` + `awaitWriteFinish.stabilityThreshold`, not `watch` + `debounce`) and on the `start()` method (watchExtensions starts immediately). Same caveat pattern as Decision 10.
+**Reasoning:** Coupling to hot-loader would force a dual loader — single path is simpler.
+**Applied in:** `packages/coding-agent/src/extensions/{loader.ts,runner.ts,api.ts}`.
+
+### Decision 26: tool_result override = first-non-void wins (G19)
+**Skill:** autonomous-advisor (implementer)
+**Question:** PRP §14 says `tool_result` handler "returns { content?, is_error? } to override". What if multiple extensions override?
+**Advisor decided:** First-non-void override wins; remaining handlers still run (so they can side-effect). Same policy as tool_call block semantics.
+**Reasoning:** Last-writer-wins would make ordering-dependent behavior surprising. First-wins matches extension-load order (deterministic precedence).
+**Applied in:** `src/extensions/runner.ts dispatchToolCall/dispatchToolResult`.
+
+### Decision 27: ToolHost gains unregister() method (G19 follow-up fix)
+**Skill:** autonomous-advisor (implementer)
+**Question:** Extension unload left the parallel handler map in ToolHost populated even after the underlying registry cleared (first test failure this iteration).
+**Advisor decided:** Add `ToolHost.unregister(name)` that clears both the handler map and delegates to `registry.unregister`. ExtensionHost.cleanup() routes through it.
+**Reasoning:** Without this, reload/unload semantics break silently.
+**Applied in:** `src/tool-host.ts`, `src/extensions/runner.ts`.
+
+---
+
 _Append new decisions below as they occur during loop iterations._
