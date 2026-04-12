@@ -1,16 +1,29 @@
 import type { NodeFn } from "@oni.bot/core";
-import { emitToken, getStreamWriter } from "@oni.bot/core";
+import { emitToken, getStreamWriter, getConfig as getRuntimeConfig } from "@oni.bot/core";
 import { aiMessage, type Message } from "@oni.bot/core/messages";
 import { randomUUID } from "node:crypto";
 import type { CodingAgentState } from "../state.js";
 import type { LLMStreamDriver, DriverEvent } from "../llm-driver.js";
+import type { SessionStore } from "../session-store.js";
 import type { ThinkingLevel, ToolCall } from "../types.js";
 
 export type LLMCallDeps = {
   driver: LLMStreamDriver;
   modelName: string;
   thinkingLevel: ThinkingLevel;
+  /** Optional — when provided, each assistant message persists as a session entry. */
+  sessionStore?: SessionStore;
+  /** Optional thread-id override. When omitted, getConfig().threadId is used. */
+  threadId?: string;
 };
+
+function safeRuntimeThreadId(): string | undefined {
+  try {
+    return getRuntimeConfig()?.threadId;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Drain the driver stream into a single assistant message + pending tool
@@ -70,6 +83,31 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
         name: t.name,
         args: t.args,
       }));
+    }
+
+    // Persist an assistant message entry to the session tree. Best-effort:
+    // storage failures must not fail the turn. `parent_id` is the current
+    // leaf, which is the user entry appended by the runtime before stream().
+    if (deps.sessionStore) {
+      const threadId = deps.threadId ?? safeRuntimeThreadId();
+      if (threadId) {
+        try {
+          deps.sessionStore.appendEntry({
+            thread_id: threadId,
+            parent_id: deps.sessionStore.getLeaf(threadId),
+            kind: "message",
+            payload: {
+              role: "assistant",
+              content: text,
+              ...(pending.length > 0
+                ? { tool_calls: pending.map((t) => ({ id: t.id, name: t.name, args: t.args })) }
+                : {}),
+            },
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
     }
 
     const patch: Partial<CodingAgentState> = {

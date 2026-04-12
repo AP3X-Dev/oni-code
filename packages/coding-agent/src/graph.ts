@@ -48,8 +48,14 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     driver: deps.driver,
     modelName: deps.modelName,
     thinkingLevel: deps.thinkingLevel,
+    ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+    ...(deps.threadId ? { threadId: deps.threadId } : {}),
   }));
-  graph.addNode("tool_executor", makeToolExecutorNode({ toolHost: deps.toolHost }));
+  graph.addNode("tool_executor", makeToolExecutorNode({
+    toolHost: deps.toolHost,
+    ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+    ...(deps.threadId ? { threadId: deps.threadId } : {}),
+  }));
   graph.addNode("hitl", makeHITLNode());
   graph.addNode("compaction", makeCompactionNode({
     driver: deps.driver,

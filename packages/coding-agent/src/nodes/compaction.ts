@@ -85,13 +85,15 @@ export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<Coding
     });
 
     // Persist a CompactionEntry to the session tree when a store is wired.
+    // Parent is the current leaf — a compaction is a child of the last
+    // pre-compaction entry, NOT a root (fixed in Item #2).
     if (deps.sessionStore) {
       const threadId = deps.threadId ?? resolveThreadId();
       if (threadId) {
         try {
           deps.sessionStore.appendEntry({
             thread_id: threadId,
-            parent_id: null,
+            parent_id: deps.sessionStore.getLeaf(threadId),
             kind: "compaction",
             payload: {
               trigger: result.trigger,

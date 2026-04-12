@@ -2,6 +2,7 @@ import { humanMessage } from "@oni.bot/core/messages";
 import type { CodingAgentState } from "./state.js";
 import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
+import type { SessionStore } from "./session-store.js";
 import type { Settings, Skill } from "./types.js";
 
 /**
@@ -43,6 +44,13 @@ export class AgentRuntime {
        */
       settings?: Settings;
       skills?: readonly Skill[];
+      /**
+       * Optional session store. When provided together with a thread id, the
+       * runtime persists a user-message entry before each turn so llm-call's
+       * assistant-entry append has a valid parent. Without this, only
+       * compaction writes entries and the tree has no user/assistant chain.
+       */
+      sessionStore?: SessionStore;
     },
   ) {}
 
@@ -84,6 +92,22 @@ export class AgentRuntime {
 
     this.turnIndex += 1;
     this.deps.emit({ type: "turn_start", turn_index: this.turnIndex });
+
+    // Persist the user message as a session entry — parent is the current
+    // leaf (null for the first turn, the last assistant entry otherwise).
+    // Best-effort; storage failures must not fail the turn.
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.deps.threadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.deps.threadId),
+          kind: "message",
+          payload: { role: "user", content: merged },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
 
     let stopReason = "end_turn";
     try {

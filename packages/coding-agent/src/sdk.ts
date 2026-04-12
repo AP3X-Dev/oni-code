@@ -94,10 +94,32 @@ async function* promptStream(
   threadId: string,
   initial: Message[],
   abortSignal: AbortSignal,
-  sessionContext: { settings: Settings; skills: readonly Skill[] },
+  sessionContext: {
+    settings: Settings;
+    skills: readonly Skill[];
+    /** Session store (when provided) lets the SDK persist the user entry pre-stream. */
+    store?: SessionStore;
+    /** The raw user text to persist (may differ from initial[0].content if queued items are prepended). */
+    userText?: string;
+  },
 ): AsyncGenerator<AgentEvent> {
   yield { type: "agent_start", session_id: threadId };
   yield { type: "turn_start", turn_index: 0 };
+
+  // Persist the user message entry before streaming so downstream nodes (and
+  // llm-call's assistant append) can use it as parent. Best-effort.
+  if (sessionContext.store && typeof sessionContext.userText === "string") {
+    try {
+      sessionContext.store.appendEntry({
+        thread_id: threadId,
+        parent_id: sessionContext.store.getLeaf(threadId),
+        kind: "message",
+        payload: { role: "user", content: sessionContext.userText },
+      });
+    } catch {
+      /* best-effort */
+    }
+  }
   let stopReason = "end_turn";
   try {
     for await (const raw of compiled.stream(
@@ -152,6 +174,10 @@ export async function createAgentSession(
     skills = loaded.skills;
   }
 
+  const existing = options.session_id ? store.get(options.session_id) : null;
+  const meta = existing ?? store.create({ cwd, model: modelName });
+  const sessionId = meta.id;
+
   const { compiled, checkpointer } = await compileCodingAgentGraph({
     toolHost,
     driver,
@@ -160,11 +186,9 @@ export async function createAgentSession(
     modelName,
     thinkingLevel,
     dbPath,
+    sessionStore: store,
+    threadId: sessionId,
   });
-
-  const existing = options.session_id ? store.get(options.session_id) : null;
-  const meta = existing ?? store.create({ cwd, model: modelName });
-  const sessionId = meta.id;
 
   const queue = new Queue();
   let abortController = new AbortController();
@@ -181,7 +205,7 @@ export async function createAgentSession(
         sessionId,
         [humanMessage(merged)],
         abortController.signal,
-        { settings, skills },
+        { settings, skills, store, userText: merged },
       );
     },
 

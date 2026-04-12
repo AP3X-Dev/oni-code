@@ -62,6 +62,13 @@ These are not gaps — they are **live bugs** masked by tests that run against m
 **Test:** New integration test: provide non-default `settings.autoCompaction.reserveTokens` + a skill, run a turn via `createAgentSession()`, assert `state.settings.autoCompaction.reserveTokens` is read by the compaction node (not the default) and the skill appears in the assembled system prompt.
 **Acceptance:** system prompt builder reads user-provided settings in ≥1 live-path test; skills loaded from disk appear in the prompt in ≥1 live-path test; `createAgentSession()` does not discard merged settings.
 
+#### Item 2a: Multi-turn via `session.prompt()` doesn't re-enter the graph (discovered session 3)
+**Problem:** A second `session.prompt()` on the same SDK session yields only `turn_start`/`turn_end` — no `message_start` or `text_delta`. The Pregel checkpointer treats the graph as having reached `END` after the first turn and does not restart from `START` when a new input arrives. Every single-turn integration test passes; multi-turn never worked.
+**Files:** `src/sdk.ts` (`createAgentSession.prompt`), `src/runtime.ts` (`AgentRuntime.prompt`), `src/graph.ts`, possibly @oni.bot/core invocation semantics.
+**Fix (candidate):** Either recompile per turn, or explicitly reset the graph's "done" state, or use a specific restart API in @oni.bot/core. Needs a research subagent to confirm the correct Pregel multi-invocation pattern before committing.
+**Test:** Restore the originally-planned 2-turn test in `test/integration/session-tree.test.ts` once fixed — asserts `user → assistant → user → assistant` chain with proper parents.
+**Priority:** Critical. Silent correctness bug — multi-turn conversations never worked.
+
 #### Item 2: Session entry tree populated by real turns with correct parent chain
 **Problem:** Only `session-store.ts:194` provides the append primitive. Live turns mutate in-memory graph state in `src/nodes/llm-call.ts:75` and `src/nodes/tool-executor.ts:46` without persisting user/assistant/tool entries. The **one** live append is compaction in `src/nodes/compaction.ts:92`, which writes `parent_id: null` — breaking tree continuity. Any consumer of `SessionStore.entries()` — `src/sdk.ts:177`, RPC tree command, `oni sessions` subcommand — will return misleading data after normal usage.
 **Files:** `src/nodes/llm-call.ts`, `src/nodes/tool-executor.ts`, `src/nodes/compaction.ts`, `src/session-store.ts`, `src/graph.ts`, `src/runtime.ts`, `test/session-persistence.test.ts` (new).

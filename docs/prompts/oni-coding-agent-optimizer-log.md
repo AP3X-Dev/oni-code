@@ -4,11 +4,11 @@
 
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
-- **Total backlog items:** 13
-- **Completed:** 2 (#1 skills wiring · #1a settings-path wiring via `system_prompt.override`/`.append`)
-- **Discovered during optimization:** 1 (#1a — now done)
-- **Next item:** **#2 — Session entry tree populated by real turns with correct parent chain (`llm-call` + `tool-executor` + `compaction` must append to `SessionStore`; compaction's `parent_id: null` bug breaks tree continuity)**
-- **Baseline:** 493/493 tests passing (+6 since session 1: 3 integration + 3 precedence unit) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Total backlog items:** 14
+- **Completed:** 3 (#1 skills · #1a settings-path · #2 entry-tree persistence single-turn + tool-path + compaction parent-fix)
+- **Discovered during optimization:** 2 (#1a done · #2a multi-turn Pregel restart — NEW this session)
+- **Next item:** **#2a — Multi-turn via `session.prompt()` doesn't re-enter the graph. Silent correctness bug: second prompt yields only turn_start/turn_end with no LLM call. Requires Pregel multi-invocation pattern research before fix.**
+- **Baseline:** 495/495 tests passing (+2 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -16,7 +16,8 @@
 |---|-------|-------|----------|--------|
 | 1 | 0 Correctness | Per-session runtime context → graph state every turn (**skills**) | **Critical** | DONE (session 1) |
 | 1a | 0 Correctness | `buildSystemPrompt` consumes `Settings` fields (settings-path wiring) | High | DONE (session 2) |
-| 2 | 0 Correctness | Session entry tree populated with correct parent chain | **Critical** | Pending |
+| 2 | 0 Correctness | Session entry tree populated with correct parent chain | **Critical** | DONE (session 3, single-turn + tool) |
+| 2a | 0 Correctness | Multi-turn `session.prompt()` doesn't restart the graph (Pregel END reached, stays there) | **Critical** | Pending — needs Pregel API research |
 | 3 | 0 Correctness | RPC `set_model`/`set_thinking_level`/`set_auto_retry` affect execution | **Critical** | Pending |
 | 4 | 0 Correctness | AbortSignal threaded; `withRetry()` wired; `abort_bash` wired | **Critical** | Partially blocked by #3 |
 | 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | Pending |
@@ -34,14 +35,34 @@
 |---|------|------|---------|--------|-------|
 | 1 | Wire skills into live turn via SDK + AgentRuntime + main.ts | 2026-04-12 | 1 | 1b6a18a | Scoped to skills-path only; settings-path split out as #1a |
 | 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | 1c92487 | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
+| 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | _pending_ | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
 
 ## Discovered Items (appended during Mode B)
 
 | # | Item | Discovered While | Priority | Added As |
 |---|------|------------------|----------|----------|
 | 1a | `buildSystemPrompt` accepts `settings: Settings` but never reads any field. Settings-to-prompt wiring requires making the builder consume settings (e.g., settings.systemPrompt.append) before we can assert the live path. | Session 1, while writing the settings-propagation integration test — the test was tautological because the consumer is empty. | High | Backlog Block 0 as #1a (blocks completing original Item #1 acceptance criterion). |
+| 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 3 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(3): session entry tree persists user/assistant/tool entries with correct parent chain
+- **Backlog item:** #2 — Session entry tree populated with correct parent chain — **COMPLETED (single-turn + tool-path scope)**
+- **Mode B discoveries:** 1 — `session.prompt()` multi-turn silently broken. Second call yields empty events (Pregel END reached and doesn't restart). Appended as #2a, Block 0, **Critical**. Blocks completing the originally-planned Item #2 multi-turn assertion.
+- **Discovery fixes:** 0 inline (multi-turn bug is too big for an inline fix; becomes the next session's Mode A item).
+- **New backlog items:** 1 (#2a).
+- **Test results:** 495/495 pass (+2 new integration tests) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - Extended `LLMCallDeps` and `ToolExecutorDeps` with optional `sessionStore` + `threadId`. Each node appends a `message` entry (role=assistant or role=tool) with `parent_id = sessionStore.getLeaf(threadId)`.
+  - Fixed `compaction.ts:92` `parent_id: null` bug → `parent_id: sessionStore.getLeaf(threadId)`. A compaction is now a child of the current leaf, not a root.
+  - `AgentRuntime` accepts `sessionStore` dep and appends a `message` (role=user) entry before `compiled.stream()`. Same for `sdk.ts promptStream()` via a new `store`/`userText` field on `sessionContext`.
+  - `graph.ts` now forwards `sessionStore` + `threadId` into llm_call + tool_executor node factories.
+  - `sdk.ts createAgentSession` reordered: session meta is created before graph compile, so `threadId: sessionId` can be passed into `compileCodingAgentGraph({ ..., sessionStore: store, threadId: sessionId })`.
+  - `main.ts runPrintTurn` and `runRpcTurn` both pass `sessionStore: store` into `AgentRuntime` deps alongside settings/skills.
+  - Integration test: 1 basic single-turn assertion (user → assistant with parent chain), 1 tool-call chain assertion (user → assistant(tool_call) → tool → assistant). Both exercise the live SDK path with a ScriptedDriver.
+  - Wrote the 2-turn test first (TDD). It failed — second prompt yielded empty events. Debug dump confirmed `compiled.stream()` returns no message events on second call. Narrowed the test to single-turn + tool; appended the bug as #2a.
+- **Next session starts at:** Item #2a — research Pregel multi-invocation pattern. Likely need to dispatch a research subagent per `clean-room/RESEARCH_PROTOCOL.md` to confirm the correct way to re-enter the graph on each `prompt()`. Once confirmed, restore the 2-turn test and assert full user→assistant→user→assistant chain.
 
 ### Session 2 — 2026-04-12
 - **Commit:** 1c92487 opt(2): consume settings.system_prompt in buildSystemPrompt
