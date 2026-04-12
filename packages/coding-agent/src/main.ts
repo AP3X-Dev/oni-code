@@ -16,6 +16,8 @@ import { OutputGuard } from "./output-guard.js";
 import { defaultSkillDirs, loadSkills } from "./skills.js";
 import { defaultSettings } from "./defaults.js";
 import { withRetry, type RetryEvent, type RetryOptions } from "./retry.js";
+import { resolveDriver } from "./driver-resolver.js";
+import { AuthStorage, defaultAuthPath } from "./auth-storage.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
 
@@ -32,6 +34,35 @@ async function loadSessionContext(
   const loaded = await loadSkills(defaultSkillDirs(cwd));
   for (const w of loaded.warnings) io.stderr.write(`oni: warning: ${w}\n`);
   return { settings, skills: loaded.skills };
+}
+
+/**
+ * Attempt to resolve a driver at startup when the caller didn't inject one
+ * (Item #5). Writes a friendly one-line error to stderr on failure and
+ * returns undefined so the caller exits 2. Supply `deps.driver` in tests to
+ * bypass this entirely.
+ */
+async function resolveForStartup(
+  args: ReturnType<typeof parseArgs>,
+  configRoot: string,
+  io: MainIO,
+): Promise<LLMStreamDriver | undefined> {
+  const cfg = getConfig();
+  const auth = new AuthStorage(defaultAuthPath(configRoot));
+  const resolveInputs = {
+    args: {
+      ...(typeof args.provider === "string" ? { provider: args.provider } : {}),
+      ...(typeof args.apiKey === "string" ? { apiKey: args.apiKey } : {}),
+    },
+    providerKeys: cfg.providerKeys,
+    auth,
+  };
+  const result = await resolveDriver(resolveInputs);
+  if (!result.ok) {
+    io.stderr.write(`oni: ${result.error}\n`);
+    return undefined;
+  }
+  return result.driver;
 }
 
 /**
@@ -130,14 +161,14 @@ async function runPrintTurn(
     io.stderr.write("oni: print mode requires a prompt (e.g. `oni -p \"hello\"`)\n");
     return 1;
   }
-  if (!deps.driver) {
-    io.stderr.write(
-      "oni: no provider driver resolved. Supply an API key via --api-key / ANTHROPIC_API_KEY / OPENAI_API_KEY or `oni login`.\n",
-    );
-    return 2;
-  }
   const cwd = deps.cwd ?? process.cwd();
   const configRoot = deps.configRoot ?? getConfig().configRoot;
+
+  // Resolve driver when caller didn't inject one (test paths inject; CLI
+  // paths fall through). Prints a friendly "No API key configured" to
+  // stderr and exits 2 when nothing is available (Item #5).
+  const driver = deps.driver ?? (await resolveForStartup(args, configRoot, io));
+  if (!driver) return 2;
   const toolHost = new ToolHost();
   const { bashController } = registerBuiltinTools(toolHost, { cwd });
 
@@ -154,7 +185,7 @@ async function runPrintTurn(
     // the OutputGuard installed below via a late-binding ref.
     let guardRef: OutputGuard | null = null;
     const wrappedDriver = withRetry(
-      deps.driver,
+      driver,
       buildRetryOpts(ctx.settings.retry, (ev) => {
         if (format === "json" && guardRef) {
           guardRef.emit({ type: ev.type, attempt: ev.attempt, ...(ev.type === "auto_retry_start" ? { reason: ev.reason } : { succeeded: ev.succeeded }) });
@@ -215,13 +246,12 @@ async function runPrintTurn(
 }
 
 async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: RunDeps): Promise<ExitCode> {
-  void args;
-  if (!deps.driver) {
-    io.stderr.write("oni: rpc mode requires a provider driver — supply --api-key or a provider env var.\n");
-    return 2;
-  }
   const cwd = deps.cwd ?? process.cwd();
   const configRoot = deps.configRoot ?? getConfig().configRoot;
+
+  const driver = deps.driver ?? (await resolveForStartup(args, configRoot, io));
+  if (!driver) return 2;
+
   const toolHost = new ToolHost();
   const { bashController } = registerBuiltinTools(toolHost, { cwd });
 
@@ -248,7 +278,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     // `set_auto_retry` takes effect without recompiling. `onEvent` forwards
     // auto_retry_start/end through the RPC event stream.
     const wrappedDriver = withRetry(
-      deps.driver,
+      driver,
       buildRetryOpts(
         sessionCtx.settings.retry,
         (ev) => ctx.emitEvent?.({ type: ev.type, attempt: ev.attempt, ...(ev.type === "auto_retry_start" ? { reason: ev.reason } : { succeeded: ev.succeeded }) }),

@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 16
-- **Completed:** 8 (#1 · #1a · #2 · #2a · #3 · #4a · #4b · #4c LLM AbortSignal threading)
+- **Completed:** 9 (Block 0 fully done: #1 · #1a · #2 · #2a · #3 · #4a · #4b · #4c · #5 CLI provider/auth resolution)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#5 — CLI provider/auth flow end-to-end (Block 0 final). `oni -p "hello"` currently fails without `deps.driver` injected via test-deps. main.ts should resolve a driver from `pickDriver({ provider, model, apiKey })` + auth-storage, printing a clear "No API key configured" error with exit code 2 when nothing is available.**
-- **Baseline:** 505/505 tests passing (+2 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Next item:** **#6 — Wire `watchThemes()` into the TUI App so users editing `~/.oni/agent/themes/*.json` see live updates. Block 1 (wiring) begins.**
+- **Baseline:** 512/512 tests passing (+7 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -22,7 +22,7 @@
 | 4a | 0 Correctness | `abort_bash` RPC command actually kills the in-flight shell | **Critical** | DONE (session 6) |
 | 4b | 0 Correctness | Wire `withRetry()` into live driver; emit `auto_retry_start`/`_end` RPC events | **Critical** | DONE (session 7) |
 | 4c | 0 Correctness | Thread `AbortSignal` through LLM call + tool execution so `runtime.abort()` actually cancels upstream work | **Critical** | DONE (session 8, LLM scope; tool-executor signal tracked separately) |
-| 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | Pending |
+| 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | DONE (session 9) — Block 0 complete |
 | 6 | 1 Wiring | Wire `watchThemes()` into TUI App | Medium | Pending |
 | 7 | 1 Wiring | Wire `maybeCheckVersion()` into `cli.ts` | Medium | Pending |
 | 8 | 1 Wiring | Wire `makeTimer()` / `ONI_TIMING` | Medium | Pending |
@@ -43,6 +43,7 @@
 | 4a | `abort_bash` RPC command actually kills in-flight shell | 2026-04-12 | 6 | 97afb13 | BashController.abortCurrent() + internal AbortController composed with caller signal via AbortSignal.any(). registerBuiltinTools returns {bashController}. AgentRuntime.abortBash() + wireRpcContext plumbs it. main.ts wires for both print+rpc. 3 integration tests. |
 | 4b | Wire `withRetry()` into live driver; auto_retry_start/_end RPC events | 2026-04-12 | 7 | f17ad73 | main.ts wraps deps.driver with withRetry per settings.retry. RPC path supplies shouldRetry thunk reading `ctx.autoRetry` live so set_auto_retry toggles mid-session. Events flow into OutputGuard (print-json) or ctx.emitEvent (RPC). 2 integration tests. |
 | 4c | AbortSignal threaded from runtime → llm-call → driver.stream() via shared `signalRef` | 2026-04-12 | 8 | 172877d | `{ signal }` ref passed through GraphDeps + AgentRuntime/promptStream. Runtime writes per-turn signal pre-stream, clears in finally. llm-call reads at stream setup and includes in DriverRequest. main.ts + sdk both create + thread the shared ref. 2 integration tests (slow-driver abort + fast-driver regression). |
+| 5 | CLI provider/auth flow end-to-end via `resolveDriver()` + `AuthStorage` | 2026-04-12 | 9 | _pending_ | New src/driver-resolver.ts with pure `resolveProviderAndKey()` (priority: flag > env > auth.json) + `resolveDriver()` wrapper that calls pickDriver. main.ts runPrintTurn + runRpcTurn resolve when deps.driver absent; friendly stderr + exit 2 on no-key. 7 integration tests cover priority, defaults, unknowns, end-to-end. **Block 0 complete.** |
 
 ## Discovered Items (appended during Mode B)
 
@@ -52,6 +53,21 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 9 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(9): CLI provider/auth flow end-to-end
+- **Backlog item:** #5 — CLI driver resolution without test-deps — **COMPLETED — Block 0 complete (all 9 correctness items done).**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 2 inline — (1) updated two pre-existing main-run tests to isolate `configRoot` via `mkdtemp` and reset the config cache with `resetConfigForTests({})` so a dev-shell `ANTHROPIC_API_KEY` doesn't leak into "no driver" assertions. (2) The assertion strings updated from the old "no provider driver resolved" to the new "No API key configured" surface.
+- **New backlog items:** 0.
+- **Test results:** 512/512 pass (+7 new, updated 2 existing) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - New `src/driver-resolver.ts` exports `resolveProviderAndKey()` (pure) + `resolveDriver()` (wrapper that calls `pickDriver`). Priority: `--api-key` flag > `OniConfig.providerKeys[provider]` (env) > `AuthStorage.get(provider)` when record is `type: "api_key"`. OAuth records are out of scope here — live-token refresh path is `auth.getValidAccessToken(provider, refresher)` and stays as-is.
+  - Default provider: `anthropic` (matches PRP §LLM-providers and what the advisor-log captures as the v1 default).
+  - Unknown provider (e.g. `gemini`, `groq`) → immediate error listing supported set instead of a cryptic "SDK not found" from a dynamic import further down. Fast-fail.
+  - main.ts wraps the resolution in `resolveForStartup(args, configRoot, io)` — called only when `deps.driver` is absent so the test-deps override path stays intact.
+  - Tests: 7 asserts in `test/integration/driver-resolution.test.ts` — priority flag/env/auth, default provider, no-key error wording, unknown provider, end-to-end `run([...])` exit-2. The e2e test uses `resetConfigForTests({})` to neutralize the dev shell env.
+- **Next session starts at:** Item #6 — Wire `watchThemes()` into the TUI App. Block 1 begins. Lower-risk than Block 0 — the function is fully implemented in `src/themes/load.ts`; just needs a `useEffect` mount in `App.tsx` that subscribes and returns `stop()` as cleanup. Gate behind `settings.themes.watch !== false` (default on).
 
 ### Session 8 — 2026-04-12
 - **Commit:** 172877d opt(8): thread AbortSignal from runtime → llm-call → driver.stream()
