@@ -78,6 +78,13 @@ export class AgentRuntime {
        */
       onAbortBash?: () => void;
       /**
+       * Called by `AgentRuntime.compactNow()` — typically wired in main.ts to
+       * run `compact()` over the current message list. Without this hook the
+       * RPC `compact` command and `set_auto_compaction(true)` have no
+       * downstream consumer (Item #4 v2).
+       */
+      onCompact?: (customInstructions?: string) => Promise<void>;
+      /**
        * Shared signal ref. At each `prompt()`, the runtime writes its
        * abort controller's signal here; the graph's llm-call node reads it
        * and threads it into `driver.stream({ signal })` so
@@ -217,6 +224,19 @@ export class AgentRuntime {
     this.deps.onAbortBash?.();
   }
 
+  /**
+   * Manually trigger a compaction (RPC `compact` command — Item #4 v2).
+   * Delegates to the caller-supplied `onCompact` hook; throws if no hook is
+   * wired so RPC surfaces a clear "not implemented" error instead of a silent
+   * no-op. Safe to call between turns.
+   */
+  async compactNow(customInstructions?: string): Promise<void> {
+    if (!this.deps.onCompact) {
+      throw new Error("compact: runtime has no onCompact hook wired");
+    }
+    await this.deps.onCompact(customInstructions);
+  }
+
   get queueSnapshot(): { steering: QueuedItem[]; follow_up: QueuedItem[] } {
     return { steering: [...this.steering], follow_up: [...this.followUp] };
   }
@@ -241,5 +261,8 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
   };
   ctx.onAbortBash = async () => {
     runtime.abortBash();
+  };
+  ctx.onCompact = async (customInstructions) => {
+    await runtime.compactNow(customInstructions);
   };
 }
