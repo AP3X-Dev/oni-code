@@ -41,7 +41,7 @@
 | 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | 4c66446 | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
 | 3 | RPC model/thinking controls: state channels + node state-first reads + runtime thunks | 2026-04-12 | 5 | d0efceb | Added `model` + `thinking_level` channels. llm-call + compaction prefer state over deps. AgentRuntime takes `getModel`/`getThinking` thunks; `main.ts runRpcTurn` wires them from `ctx.currentModel`/`currentThinking`. auto_retry defers to Item #4. |
 | 4a | `abort_bash` RPC command actually kills in-flight shell | 2026-04-12 | 6 | 97afb13 | BashController.abortCurrent() + internal AbortController composed with caller signal via AbortSignal.any(). registerBuiltinTools returns {bashController}. AgentRuntime.abortBash() + wireRpcContext plumbs it. main.ts wires for both print+rpc. 3 integration tests. |
-| 4b | Wire `withRetry()` into live driver; auto_retry_start/_end RPC events | 2026-04-12 | 7 | _pending_ | main.ts wraps deps.driver with withRetry per settings.retry. RPC path supplies shouldRetry thunk reading `ctx.autoRetry` live so set_auto_retry toggles mid-session. Events flow into OutputGuard (print-json) or ctx.emitEvent (RPC). 2 integration tests. |
+| 4b | Wire `withRetry()` into live driver; auto_retry_start/_end RPC events | 2026-04-12 | 7 | f17ad73 | main.ts wraps deps.driver with withRetry per settings.retry. RPC path supplies shouldRetry thunk reading `ctx.autoRetry` live so set_auto_retry toggles mid-session. Events flow into OutputGuard (print-json) or ctx.emitEvent (RPC). 2 integration tests. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -53,7 +53,7 @@
 ## Session History
 
 ### Session 7 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(7): wire withRetry into live driver with RPC-observable events
+- **Commit:** f17ad73 opt(7): wire withRetry into live driver with RPC-observable events
 - **Backlog item:** #4b — Wire `withRetry()` + emit `auto_retry_*` events — **COMPLETED**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 1 inline — consolidated duplicated `loadSessionContext` calls in runPrintTurn (was called twice — once for retry wiring, once inside the inner try). Collapsed to a single top-level call, reused for both retry wrapping and AgentRuntime deps.
