@@ -18,6 +18,12 @@ export type CodingAgentState = {
   available_tools: ToolSchema[];
   aborted: boolean;
   turn_index: number;
+  /**
+   * Set true after an overflow-triggered compaction runs. Cleared by llm_call
+   * on a successful stream (no compact_needed). Detects second consecutive
+   * overflow so the graph can abort instead of looping indefinitely.
+   */
+  overflow_attempted: boolean;
 };
 
 /**
@@ -35,4 +41,5 @@ export const codingAgentChannels = {
   available_tools: lastValue<ToolSchema[]>(() => []),
   aborted: lastValue<boolean>(() => false),
   turn_index: lastValue<number>(() => 0),
+  overflow_attempted: lastValue<boolean>(() => false),
 };

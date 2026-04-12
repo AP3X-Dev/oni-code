@@ -4,6 +4,7 @@ import { codingAgentChannels, type CodingAgentState } from "./state.js";
 import type { ToolHost } from "./tool-host.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { ThinkingLevel } from "./types.js";
+import type { SessionStore } from "./session-store.js";
 import { makeSystemPromptBuilderNode } from "./nodes/system-prompt-builder.js";
 import { makeLLMCallNode } from "./nodes/llm-call.js";
 import { makeToolExecutorNode } from "./nodes/tool-executor.js";
@@ -18,6 +19,10 @@ export type GraphDeps = {
   modelName: string;
   thinkingLevel: ThinkingLevel;
   cliFlags?: { systemPrompt?: string; appendSystemPrompt?: string };
+  /** Optional — when provided, compaction persists entries to the session tree (G13a). */
+  sessionStore?: SessionStore;
+  /** Optional threadId override; defaults to the runtime's ONIConfig.threadId. */
+  threadId?: string;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -50,6 +55,8 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     driver: deps.driver,
     modelName: deps.modelName,
     thinkingLevel: deps.thinkingLevel,
+    ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+    ...(deps.threadId ? { threadId: deps.threadId } : {}),
   }));
 
   graph.addEdge(START, "system_prompt_builder");

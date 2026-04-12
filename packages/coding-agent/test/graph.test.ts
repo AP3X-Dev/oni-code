@@ -32,6 +32,7 @@ function stateOverrides(partial: Partial<CodingAgentState>): CodingAgentState {
     available_tools: [],
     aborted: false,
     turn_index: 0,
+    overflow_attempted: false,
     ...partial,
   };
 }
@@ -59,6 +60,7 @@ describe("codingAgentChannels", () => {
         "compact_needed",
         "compact_reason",
         "messages",
+        "overflow_attempted",
         "pending_tools",
         "settings",
         "skills",

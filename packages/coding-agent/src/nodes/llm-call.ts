@@ -80,6 +80,10 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
     if (overflow) {
       patch.compact_needed = true;
       patch.compact_reason = "overflow";
+    } else {
+      // Successful stream — clear the retry flag so the NEXT overflow is
+      // treated as the first-in-turn, not a retry.
+      patch.overflow_attempted = false;
     }
     return patch;
   };

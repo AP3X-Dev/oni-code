@@ -1,9 +1,32 @@
 import type { NodeFn } from "@oni.bot/core";
-import { getStreamWriter } from "@oni.bot/core";
+import { getStreamWriter, getConfig as getRuntimeConfig } from "@oni.bot/core";
+
+/**
+ * `getStreamWriter()` / `getConfig()` throw when called outside a graph run
+ * (e.g. in unit tests that invoke the node function directly). These wrappers
+ * silently return undefined so test harnesses don't need to mock the Pregel
+ * async-local-storage context.
+ */
+function safeStreamWriter(): ReturnType<typeof getStreamWriter> | undefined {
+  try {
+    return getStreamWriter();
+  } catch {
+    return undefined;
+  }
+}
+
+function safeRuntimeConfig(): ReturnType<typeof getRuntimeConfig> | undefined {
+  try {
+    return getRuntimeConfig();
+  } catch {
+    return undefined;
+  }
+}
 import { RemoveMessage } from "@oni.bot/core/messages";
 import type { CodingAgentState } from "../state.js";
 import type { LLMStreamDriver } from "../llm-driver.js";
 import type { ThinkingLevel } from "../types.js";
+import type { SessionStore } from "../session-store.js";
 import { compact, estimateTokens } from "../compaction.js";
 
 export type CompactionNodeDeps = {
@@ -13,17 +36,37 @@ export type CompactionNodeDeps = {
   thinkingLevel?: ThinkingLevel;
   /** Optional custom instructions (e.g. from `/compact <custom text>`). */
   customInstructions?: string;
+  /** Optional SessionStore for CompactionEntry persistence (G13a). */
+  sessionStore?: SessionStore;
+  /** Optional thread-id override. When omitted, getConfig().threadId is used. */
+  threadId?: string;
 };
 
 /**
  * Token-aware compaction node. Reads `compact_reason` to distinguish
  * threshold/overflow/manual paths. Always resets compact_needed on exit so
  * the graph can continue.
+ *
+ * G13a additions:
+ *   - Second consecutive overflow-compaction within the same turn aborts the
+ *     graph (prevents infinite overflow loops).
+ *   - Persists a `compaction` SessionEntry when a SessionStore is configured.
  */
 export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<CodingAgentState> {
   return async (state) => {
-    const writer = getStreamWriter();
+    const writer = safeStreamWriter();
     const trigger = state.compact_reason ?? "manual";
+
+    // Overflow retry budget — if this is a second overflow in a row, abort.
+    if (trigger === "overflow" && state.overflow_attempted) {
+      writer?.emit?.("compaction_end", { kept_tokens: 0, error: "EOVERFLOW_AFTER_COMPACT" });
+      return {
+        compact_needed: false,
+        compact_reason: null,
+        aborted: true,
+      };
+    }
+
     writer?.emit?.("compaction_start", { reason: trigger });
 
     // If no driver is configured (test stub), fall back to no-op behavior.
@@ -41,6 +84,28 @@ export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<Coding
       ...(deps.customInstructions ? { customInstructions: deps.customInstructions } : {}),
     });
 
+    // Persist a CompactionEntry to the session tree when a store is wired.
+    if (deps.sessionStore) {
+      const threadId = deps.threadId ?? resolveThreadId();
+      if (threadId) {
+        try {
+          deps.sessionStore.appendEntry({
+            thread_id: threadId,
+            parent_id: null,
+            kind: "compaction",
+            payload: {
+              trigger: result.trigger,
+              summary: result.summary,
+              first_kept_index: result.firstKeptIndex,
+              from_hook: result.fromHook,
+            },
+          });
+        } catch {
+          // Persistence is best-effort; graph turn must not fail on disk errors.
+        }
+      }
+    }
+
     // Build the patch: remove the pre-cut messages, append the summary + kept tail.
     // messagesChannel understands RemoveMessage to drop by id.
     const removals = state.messages
@@ -50,14 +115,16 @@ export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<Coding
 
     writer?.emit?.("compaction_end", { kept_tokens: kept });
 
-    // messagesChannel() accepts MessageUpdate (Message | RemoveMessage | UpdateMessage)
-    // in updates, but CodingAgentState declares messages: Message[] for the
-    // read-side type. The reducer handles the wider union at runtime; widen
-    // for the update payload only.
+    // messagesChannel() accepts MessageUpdate in updates; cast through Partial at the boundary.
     return {
       messages: [...removals, ...result.messages],
       compact_needed: false,
       compact_reason: null,
+      overflow_attempted: trigger === "overflow",
     } as unknown as Partial<CodingAgentState>;
   };
+}
+
+function resolveThreadId(): string | undefined {
+  return safeRuntimeConfig()?.threadId;
 }
