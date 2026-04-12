@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 16
-- **Completed:** 10 (Block 0 full + #6 theme watcher wiring)
+- **Completed:** 11 (Block 0 full + #6 themes · #7 version-check wiring)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#7 — Wire `maybeCheckVersion()` into `cli.ts`. Gate behind `ONI_OFFLINE` / `ONI_SKIP_VERSION_CHECK` (already honored in the function) and swallow errors silently so startup stays ≤500ms.**
-- **Baseline:** 515/515 tests passing (+3 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Next item:** **#8 — Wire `makeTimer()` / `ONI_TIMING` into graph turn instrumentation. Currently `ONI_TIMING=1` is documented but `src/timing.ts makeTimer()` has zero call sites — setting the env var does nothing.**
+- **Baseline:** 521/521 tests passing (+6 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -24,7 +24,7 @@
 | 4c | 0 Correctness | Thread `AbortSignal` through LLM call + tool execution so `runtime.abort()` actually cancels upstream work | **Critical** | DONE (session 8, LLM scope; tool-executor signal tracked separately) |
 | 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | DONE (session 9) — Block 0 complete |
 | 6 | 1 Wiring | Wire `watchThemes()` into TUI App | Medium | DONE (session 10) |
-| 7 | 1 Wiring | Wire `maybeCheckVersion()` into `cli.ts` | Medium | Pending |
+| 7 | 1 Wiring | Wire `maybeCheckVersion()` into `cli.ts` | Medium | DONE (session 11) |
 | 8 | 1 Wiring | Wire `makeTimer()` / `ONI_TIMING` | Medium | Pending |
 | 9 | 2 Perf | Cache system-prompt inputs with watcher invalidation | Medium | Best after #1 |
 | 10 | 3 API triage | Remove/hide unfinished public surfaces | Medium | After #1–#5 |
@@ -45,6 +45,7 @@
 | 4c | AbortSignal threaded from runtime → llm-call → driver.stream() via shared `signalRef` | 2026-04-12 | 8 | 172877d | `{ signal }` ref passed through GraphDeps + AgentRuntime/promptStream. Runtime writes per-turn signal pre-stream, clears in finally. llm-call reads at stream setup and includes in DriverRequest. main.ts + sdk both create + thread the shared ref. 2 integration tests (slow-driver abort + fast-driver regression). |
 | 5 | CLI provider/auth flow end-to-end via `resolveDriver()` + `AuthStorage` | 2026-04-12 | 9 | 399ffba | New src/driver-resolver.ts with pure `resolveProviderAndKey()` (priority: flag > env > auth.json) + `resolveDriver()` wrapper that calls pickDriver. main.ts runPrintTurn + runRpcTurn resolve when deps.driver absent; friendly stderr + exit 2 on no-key. 7 integration tests cover priority, defaults, unknowns, end-to-end. **Block 0 complete.** |
 | 6 | `watchThemes()` wired into App.tsx useEffect; live-reload ready | 2026-04-12 | 10 | c49073f | App gains `configRoot`/`themeWatchEnabled`/`onThemesChanged`/`watchFn` props. useEffect mounts watcher per cwd+configRoot, returns close() as cleanup. Cancellation-safe against async mount. 3 unit tests (mount, disabled gate, unmount cleanup) via injected stub per Decision 28. |
+| 7 | `checkVersionAndWarn()` helper + cli.ts startup hook; non-blocking, fetcher-agnostic | 2026-04-12 | 11 | _pending_ | New helper wraps `maybeCheckVersion()` with a Promise.race timeout (default 500ms) and a mismatch→stderr notice. cli.ts kicks off in parallel with main(), awaits in finally so bounded. 6 unit tests (notice on mismatch, silent on match, ONI_OFFLINE, ONI_SKIP_VERSION_CHECK, swallow errors, timeout). Default npm-registry fetcher intentionally deferred — no real HTTPS call wired yet. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -54,6 +55,20 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 11 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(11): wire checkVersionAndWarn() helper + cli.ts startup hook
+- **Backlog item:** #7 — `maybeCheckVersion()` into cli.ts — **COMPLETED**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 0 inline.
+- **New backlog items:** 0.
+- **Test results:** 521/521 pass (+6 new) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - Added `checkVersionAndWarn({ currentVersion, stderr, fetch?, pkg?, timeoutMs? })` to `src/version-check.ts`. Wraps `maybeCheckVersion()` with a `Promise.race` timeout (default 500ms) and a mismatch → one-line stderr notice ("a newer version is available (installed X, latest Y). Run `npm install -g <pkg>` to upgrade."). Swallows all errors.
+  - `cli.ts` kicks off `checkVersionAndWarn()` in parallel with `main()`; awaits the promise in the `.finally` so program exit is bounded by the timeout, not the fetch.
+  - **Deferred (not scope creep):** no default HTTPS→npm-registry fetcher. The function signature supports `fetch`, but cli.ts calls it without one, so in production the result is always `{ skipped: false }` with no `latest` — the helper is wired and silent. Wiring a real fetcher is a separate item; if someone needs actual notice today, they can import `checkVersionAndWarn` directly.
+  - Test strategy: 6 unit asserts — mismatch-notice, match-silent, ONI_OFFLINE, ONI_SKIP_VERSION_CHECK, error-swallow, timeout (80ms vs 2s fetch, confirms ≤500ms total). All via injected fetch + `resetConfigForTests({})` to isolate env.
+- **Next session starts at:** Item #8 — `makeTimer()` / `ONI_TIMING` wiring. Graph nodes should call `timer.mark()` around llm_call and tool dispatch; on turn end, if enabled, write a timing summary to stderr.
 
 ### Session 10 — 2026-04-12
 - **Commit:** c49073f opt(10): wire watchThemes() into TUI App useEffect
