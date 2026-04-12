@@ -176,6 +176,17 @@ export type Settings = {
   // devtools
   devtools_enabled: boolean;
   devtools_port: number;
+
+  // loop discipline (S01) — turn cap + divergence detector config
+  loop: {
+    max_turns_by_role: {
+      root: number;
+      subagent: number;
+      coordinator: number;
+    };
+    dedup_window: number;
+    read_only_tools: string[];
+  };
 };
 
 // ---------------------------------------------------------------------------
@@ -199,6 +210,7 @@ export type SessionEntryKind =
   | "model_change"
   | "thinking_level_change"
   | "label"
+  | "halt"
   | "custom";
 
 export type SessionEntry = {

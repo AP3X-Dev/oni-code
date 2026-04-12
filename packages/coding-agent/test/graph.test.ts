@@ -33,6 +33,14 @@ function stateOverrides(partial: Partial<CodingAgentState>): CodingAgentState {
     aborted: false,
     turn_index: 0,
     overflow_attempted: false,
+    model: "",
+    thinking_level: "",
+    agent_role: "root",
+    agent_id: "",
+    parent_agent_id: null,
+    turn_count: 0,
+    halt_reason: null,
+    halt_detail: null,
     ...partial,
   };
 }
@@ -56,17 +64,23 @@ describe("codingAgentChannels", () => {
     expect(keys).toEqual(
       [
         "aborted",
+        "agent_id",
+        "agent_role",
         "available_tools",
         "compact_needed",
         "compact_reason",
+        "halt_detail",
+        "halt_reason",
         "messages",
         "model",
         "overflow_attempted",
+        "parent_agent_id",
         "pending_tools",
         "settings",
         "skills",
         "system_prompt",
         "thinking_level",
+        "turn_count",
         "turn_index",
       ].sort(),
     );

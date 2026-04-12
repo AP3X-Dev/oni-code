@@ -84,5 +84,15 @@ export function defaultSettings(): Settings {
 
     devtools_enabled: false,
     devtools_port: 7823,
+
+    loop: {
+      max_turns_by_role: {
+        root: 100,
+        subagent: 40,
+        coordinator: 20,
+      },
+      dedup_window: 6,
+      read_only_tools: ["read_file", "grep", "glob", "find", "ls"],
+    },
   };
 }
