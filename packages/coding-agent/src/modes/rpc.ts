@@ -30,9 +30,33 @@ export type TurnHaltedEvent = {
   type: "turn_halted";
   agent_id: string;
   agent_role: string;
-  reason: "turn_cap" | "loop_detected";
+  reason: "turn_cap" | "loop_detected" | "unrecoverable_error";
   detail: Record<string, unknown>;
   turn_index: number;
+};
+
+/**
+ * S02 — per-file rollback event. Emitted once per restored path. Additive
+ * on the open RpcEvent union.
+ */
+export type ToolRolledBackEvent = {
+  type: "tool_rolled_back";
+  agent_id: string;
+  tool: string;
+  path: string;
+  reason: string;
+  over_cap?: boolean;
+};
+
+/**
+ * S02 — emitted per retry attempt on a `class:"transient"` handler return.
+ */
+export type ToolRetryEvent = {
+  type: "tool_retry";
+  agent_id: string;
+  tool: string;
+  attempt: number;
+  reason: string;
 };
 
 export type RpcContext = {
