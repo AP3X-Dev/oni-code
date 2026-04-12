@@ -15,8 +15,15 @@ export type LLMCallDeps = {
   thinkingLevel: ThinkingLevel;
   /** Optional — when provided, each assistant message persists as a session entry. */
   sessionStore?: SessionStore;
-  /** Optional thread-id override. When omitted, getConfig().threadId is used. */
+  /** Static thread-id for single-session callers (tests; CLI one-shot). */
   threadId?: string;
+  /**
+   * Read the active thread-id per invocation. RPC session-switch must move
+   * persistence to the new thread immediately, so this is a thunk rather
+   * than a frozen value. Takes precedence over `threadId` when both are
+   * supplied. Falls back to `getConfig().threadId` when neither is set.
+   */
+  getThreadId?: () => string | undefined;
   /**
    * Per-turn signal ref. The runtime writes a fresh `AbortSignal` into
    * `signalRef.signal` at the start of each turn; this node reads it at
@@ -152,7 +159,7 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
     // storage failures must not fail the turn. `parent_id` is the current
     // leaf, which is the user entry appended by the runtime before stream().
     if (deps.sessionStore) {
-      const threadId = deps.threadId ?? safeRuntimeThreadId();
+      const threadId = deps.getThreadId?.() ?? deps.threadId ?? safeRuntimeThreadId();
       if (threadId) {
         try {
           deps.sessionStore.appendEntry({

@@ -16,7 +16,9 @@ import { OutputGuard } from "./output-guard.js";
 import { defaultSkillDirs, loadSkills } from "./skills.js";
 import { SettingsManager } from "./settings.js";
 import { withRetry, type RetryEvent, type RetryOptions } from "./retry.js";
-import { resolveProviderAndKey, type SupportedProvider } from "./driver-resolver.js";
+// driver-resolver.ts kept for its closed-union SupportedProvider type, still
+// used by the legacy `oni login` / auth subcommands. The live-turn path now
+// uses `resolveForStartup` directly (registry-aware).
 import { AuthStorage, defaultAuthPath } from "./auth-storage.js";
 import { DispatchDriver, makeDefaultKeyResolver } from "./drivers/dispatch.js";
 import { makeTimer } from "./timing.js";
@@ -86,11 +88,30 @@ async function loadSessionContext(
 }
 
 /**
- * Resolve a `DispatchDriver` for the live turn. Settings must already be
- * loaded — `settings.default_provider` is used as the fallback when the CLI
- * didn't pass `--provider`. The returned driver can dispatch to *any*
- * provider in the merged registry on a per-turn basis, so RPC `set_model`
- * across providers actually switches drivers (Item #1 v3).
+ * Extract a provider name from a `provider/model-id` flag value. Returns
+ * undefined for bare model ids. Matches the dispatch driver's parsing
+ * rule, so `--model openai/gpt-4o` and the dispatch layer agree on which
+ * provider should be picked.
+ */
+function parseProviderFromModelFlag(model: string | undefined): string | undefined {
+  if (!model) return undefined;
+  const slash = model.indexOf("/");
+  if (slash <= 0) return undefined;
+  return model.slice(0, slash);
+}
+
+/**
+ * Resolve a `DispatchDriver` for the live turn. Settings + merged registry
+ * must already be loaded. Provider fallback priority (highest first):
+ *   1. `--model <provider>/<id>` prefix — user explicitly targets a provider
+ *   2. `--provider <name>` flag
+ *   3. `settings.default_provider`
+ *   4. first built-in (`anthropic`)
+ *
+ * Validates the picked provider exists in the MERGED registry (not just
+ * the three built-ins) so `models.json` providers work end-to-end. Keys
+ * are resolved via the same cascade DispatchDriver uses lazily for other
+ * providers: CLI flag > env > auth.json > registry `apiKey` field.
  *
  * Writes a one-line friendly error to stderr and returns undefined on
  * failure, so the caller exits 2.
@@ -102,37 +123,39 @@ async function resolveForStartup(
   mergedProviders: Record<string, import("./providers.js").ProviderRegistryEntry>,
   io: MainIO,
 ): Promise<
-  | { driver: LLMStreamDriver; defaultProvider: SupportedProvider }
+  | { driver: LLMStreamDriver; defaultProvider: string }
   | undefined
 > {
   const cfg = getConfig();
   const auth = new AuthStorage(defaultAuthPath(configRoot));
 
-  // Fallback chain for the default provider used by both the startup
-  // validation (does a key exist?) and `DispatchDriver.defaultProvider`
-  // (used when a model lacks a `provider/` prefix).
+  // Provider fallback chain (Item #2 v2).
   const providerArg =
+    parseProviderFromModelFlag(args.model) ??
     (typeof args.provider === "string" ? args.provider : undefined) ??
-    settings.default_provider;
-  const resolveInputs = {
-    args: {
-      ...(providerArg ? { provider: providerArg } : {}),
-      ...(typeof args.apiKey === "string" ? { apiKey: args.apiKey } : {}),
-    },
-    providerKeys: cfg.providerKeys,
-    auth,
-  };
-  const result = await resolveProviderAndKey(resolveInputs);
-  if (!result.ok) {
-    io.stderr.write(`oni: ${result.error}\n`);
+    settings.default_provider ??
+    "anthropic";
+
+  const entry = mergedProviders[providerArg];
+  if (!entry) {
+    const known = Object.keys(mergedProviders).join(", ") || "none";
+    io.stderr.write(
+      `oni: unknown provider "${providerArg}". Known providers: ${known}.\n`,
+    );
     return undefined;
   }
 
-  // Build a DispatchDriver whose default provider is the one we just
-  // validated credentials for. Other providers in the registry (including
-  // those from user models.json) are resolved lazily on first use via the
-  // default key resolver, which consults env + auth storage per provider.
-  const keyResolver = makeDefaultKeyResolver({
+  // Key-lookup cascade shared between startup pre-flight and DispatchDriver
+  // lazy resolution. `preferredKeys` seeds CLI `--api-key` for the picked
+  // provider; env/auth/registry fallbacks apply uniformly to all providers.
+  const preferredKeys: Record<string, string | undefined> = {
+    ...(cfg.providerKeys as Record<string, string | undefined>),
+  };
+  if (typeof args.apiKey === "string" && args.apiKey.length > 0) {
+    preferredKeys[providerArg] = args.apiKey;
+  }
+
+  const baseResolver = makeDefaultKeyResolver({
     providerKeys: cfg.providerKeys as Record<string, string | undefined>,
     authFetcher: async (providerName) => {
       const record = await auth.get(providerName).catch(() => undefined);
@@ -143,33 +166,31 @@ async function resolveForStartup(
     },
   });
 
-  // Special-case: if the user passed `--api-key` explicitly for the default
-  // provider, seed that as an override so the DispatchDriver's first call
-  // uses it without re-walking the env/auth cascade.
-  const preferredKeys: Record<string, string | undefined> = {
-    ...(cfg.providerKeys as Record<string, string | undefined>),
-  };
-  if (result.source === "flag") {
-    preferredKeys[result.provider] = result.apiKey;
-  } else {
-    preferredKeys[result.provider] = result.apiKey;
-  }
-
   const dispatchKeyResolver: import("./drivers/dispatch.js").ProviderKeyResolver = async (
     providerName,
-    entry,
+    entryForKey,
   ) => {
     const fromPreferred = preferredKeys[providerName];
     if (typeof fromPreferred === "string" && fromPreferred.length > 0) return fromPreferred;
-    return keyResolver(providerName, entry);
+    return baseResolver(providerName, entryForKey);
   };
+
+  // Pre-flight: fail fast if the picked provider has no credentials.
+  const preflight = await dispatchKeyResolver(providerArg, entry);
+  if (!preflight) {
+    const envVarName = `${providerArg.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+    io.stderr.write(
+      `oni: No API key configured for ${providerArg}. Run \`oni login ${providerArg}\` or set ${envVarName}.\n`,
+    );
+    return undefined;
+  }
 
   const driver = new DispatchDriver({
     providers: mergedProviders,
     resolveKey: dispatchKeyResolver,
-    defaultProvider: result.provider,
+    defaultProvider: providerArg,
   });
-  return { driver, defaultProvider: result.provider };
+  return { driver, defaultProvider: providerArg };
 }
 
 /**
@@ -443,6 +464,11 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
     const timer = makeTimer({ sink: io.stderr });
     const systemPromptCache = makeSystemPromptCache();
+    // Shared mutable holder for the active thread id. Both graph nodes
+    // (via `getThreadId` dep) and the runtime (via `setThreadId`) read/
+    // write it, so RPC `new_session` / `switch_session` / `fork` route
+    // persistence AND execution to the new thread (Item #1 v4).
+    const threadIdState = { current: threadId };
     // Context-window lookup: resolve the active model against the merged
     // registry and return its declared window (or undefined for unknowns).
     // Drives llm-call's pre-stream threshold compaction check (Item #4 v2).
@@ -467,6 +493,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       systemPromptCache,
       getAutoCompaction: () => ctx.autoCompaction,
       getContextWindow,
+      getThreadId: () => threadIdState.current,
     });
     try {
       const runtime = new AgentRuntime({
@@ -486,6 +513,9 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         // is a valid explicit state that the user picked via set_thinking_level.
         getThinking: () => ctx.currentThinking,
         onAbortBash: () => bashController.abortCurrent(),
+        onThreadIdChange: (nextThreadId) => {
+          threadIdState.current = nextThreadId;
+        },
         // Manual compaction (RPC `compact` — Item #4 v2). Reads the current
         // checkpoint, runs compact() directly over state.messages, persists a
         // compaction session entry, and writes the compacted messages back to
@@ -493,7 +523,11 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         // the raw (un-retry-wrapped) driver — the summarizer call has
         // different retry semantics than a user-facing turn.
         onCompact: async (customInstructions) => {
-          const cp = await checkpointer.get(threadId);
+          // Read the CURRENT thread id — after RPC `switch_session`/`fork`
+          // this differs from the compile-time `threadId`, and compacting
+          // the wrong thread silently corrupts history (Item #1 v4).
+          const activeThread = threadIdState.current;
+          const cp = await checkpointer.get(activeThread);
           if (!cp) {
             ctx.emitEvent?.({ type: "compaction_end", kept_tokens: 0, error: "no-checkpoint" });
             return;
@@ -512,8 +546,8 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
           });
           try {
             store.appendEntry({
-              thread_id: threadId,
-              parent_id: store.getLeaf(threadId),
+              thread_id: activeThread,
+              parent_id: store.getLeaf(activeThread),
               kind: "compaction",
               payload: {
                 trigger: result.trigger,
