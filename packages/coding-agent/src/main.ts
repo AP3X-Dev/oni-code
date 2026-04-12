@@ -16,8 +16,9 @@ import { OutputGuard } from "./output-guard.js";
 import { defaultSkillDirs, loadSkills } from "./skills.js";
 import { SettingsManager } from "./settings.js";
 import { withRetry, type RetryEvent, type RetryOptions } from "./retry.js";
-import { resolveDriver } from "./driver-resolver.js";
+import { resolveProviderAndKey, type SupportedProvider } from "./driver-resolver.js";
 import { AuthStorage, defaultAuthPath } from "./auth-storage.js";
+import { DispatchDriver, makeDefaultKeyResolver } from "./drivers/dispatch.js";
 import { makeTimer } from "./timing.js";
 import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import { compact as runCompaction, estimateTokens } from "./compaction.js";
@@ -85,32 +86,90 @@ async function loadSessionContext(
 }
 
 /**
- * Attempt to resolve a driver at startup when the caller didn't inject one
- * (Item #5). Writes a friendly one-line error to stderr on failure and
- * returns undefined so the caller exits 2. Supply `deps.driver` in tests to
- * bypass this entirely.
+ * Resolve a `DispatchDriver` for the live turn. Settings must already be
+ * loaded — `settings.default_provider` is used as the fallback when the CLI
+ * didn't pass `--provider`. The returned driver can dispatch to *any*
+ * provider in the merged registry on a per-turn basis, so RPC `set_model`
+ * across providers actually switches drivers (Item #1 v3).
+ *
+ * Writes a one-line friendly error to stderr and returns undefined on
+ * failure, so the caller exits 2.
  */
 async function resolveForStartup(
   args: ReturnType<typeof parseArgs>,
   configRoot: string,
+  settings: Settings,
+  mergedProviders: Record<string, import("./providers.js").ProviderRegistryEntry>,
   io: MainIO,
-): Promise<LLMStreamDriver | undefined> {
+): Promise<
+  | { driver: LLMStreamDriver; defaultProvider: SupportedProvider }
+  | undefined
+> {
   const cfg = getConfig();
   const auth = new AuthStorage(defaultAuthPath(configRoot));
+
+  // Fallback chain for the default provider used by both the startup
+  // validation (does a key exist?) and `DispatchDriver.defaultProvider`
+  // (used when a model lacks a `provider/` prefix).
+  const providerArg =
+    (typeof args.provider === "string" ? args.provider : undefined) ??
+    settings.default_provider;
   const resolveInputs = {
     args: {
-      ...(typeof args.provider === "string" ? { provider: args.provider } : {}),
+      ...(providerArg ? { provider: providerArg } : {}),
       ...(typeof args.apiKey === "string" ? { apiKey: args.apiKey } : {}),
     },
     providerKeys: cfg.providerKeys,
     auth,
   };
-  const result = await resolveDriver(resolveInputs);
+  const result = await resolveProviderAndKey(resolveInputs);
   if (!result.ok) {
     io.stderr.write(`oni: ${result.error}\n`);
     return undefined;
   }
-  return result.driver;
+
+  // Build a DispatchDriver whose default provider is the one we just
+  // validated credentials for. Other providers in the registry (including
+  // those from user models.json) are resolved lazily on first use via the
+  // default key resolver, which consults env + auth storage per provider.
+  const keyResolver = makeDefaultKeyResolver({
+    providerKeys: cfg.providerKeys as Record<string, string | undefined>,
+    authFetcher: async (providerName) => {
+      const record = await auth.get(providerName).catch(() => undefined);
+      if (record && record.type === "api_key" && typeof record.key === "string") {
+        return record.key;
+      }
+      return undefined;
+    },
+  });
+
+  // Special-case: if the user passed `--api-key` explicitly for the default
+  // provider, seed that as an override so the DispatchDriver's first call
+  // uses it without re-walking the env/auth cascade.
+  const preferredKeys: Record<string, string | undefined> = {
+    ...(cfg.providerKeys as Record<string, string | undefined>),
+  };
+  if (result.source === "flag") {
+    preferredKeys[result.provider] = result.apiKey;
+  } else {
+    preferredKeys[result.provider] = result.apiKey;
+  }
+
+  const dispatchKeyResolver: import("./drivers/dispatch.js").ProviderKeyResolver = async (
+    providerName,
+    entry,
+  ) => {
+    const fromPreferred = preferredKeys[providerName];
+    if (typeof fromPreferred === "string" && fromPreferred.length > 0) return fromPreferred;
+    return keyResolver(providerName, entry);
+  };
+
+  const driver = new DispatchDriver({
+    providers: mergedProviders,
+    resolveKey: dispatchKeyResolver,
+    defaultProvider: result.provider,
+  });
+  return { driver, defaultProvider: result.provider };
 }
 
 /**
@@ -212,18 +271,26 @@ async function runPrintTurn(
   const cwd = deps.cwd ?? process.cwd();
   const configRoot = deps.configRoot ?? getConfig().configRoot;
 
-  // Resolve driver when caller didn't inject one (test paths inject; CLI
-  // paths fall through). Prints a friendly "No API key configured" to
-  // stderr and exits 2 when nothing is available (Item #5).
-  const driver = deps.driver ?? (await resolveForStartup(args, configRoot, io));
-  if (!driver) return 2;
+  // Load settings + merged provider registry BEFORE driver resolution so
+  // settings.default_provider can drive the default, and models.json
+  // providers are reachable via DispatchDriver (Item #1 v3).
+  const ctx = await loadSessionContext(cwd, configRoot, io);
+  const mergedProviders = await loadMergedRegistry(configRoot);
+
+  let driver: LLMStreamDriver;
+  if (deps.driver) {
+    driver = deps.driver;
+  } else {
+    const resolved = await resolveForStartup(args, configRoot, ctx.settings, mergedProviders, io);
+    if (!resolved) return 2;
+    driver = resolved.driver;
+  }
   const toolHost = new ToolHost();
   const { bashController } = registerBuiltinTools(toolHost, { cwd });
 
   const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
   try {
-    const ctx = await loadSessionContext(cwd, configRoot, io);
     const initialModel = resolveInitialModel(args, ctx.settings);
     const modelName = formatModelName(initialModel) ?? "mock";
 
@@ -308,16 +375,25 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
   const cwd = deps.cwd ?? process.cwd();
   const configRoot = deps.configRoot ?? getConfig().configRoot;
 
-  const driver = deps.driver ?? (await resolveForStartup(args, configRoot, io));
-  if (!driver) return 2;
+  // Load settings + merged registry BEFORE driver resolution (Item #1 v3).
+  const sessionCtx = await loadSessionContext(cwd, configRoot, io);
+  const mergedProviders = await loadMergedRegistry(configRoot);
+
+  let driver: LLMStreamDriver;
+  if (deps.driver) {
+    driver = deps.driver;
+  } else {
+    const resolved = await resolveForStartup(args, configRoot, sessionCtx.settings, mergedProviders, io);
+    if (!resolved) return 2;
+    driver = resolved.driver;
+  }
 
   const toolHost = new ToolHost();
   const { bashController } = registerBuiltinTools(toolHost, { cwd });
 
-    const dbPath = join(configRoot, "sessions.db");
+  const dbPath = join(configRoot, "sessions.db");
   const store = new SessionStore(dbPath);
   try {
-    const sessionCtx = await loadSessionContext(cwd, configRoot, io);
     const initialModel = resolveInitialModel(args, sessionCtx.settings);
     const initialThinking =
       args.thinking ?? sessionCtx.settings.default_thinking_level ?? "off";
@@ -328,11 +404,6 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     });
     const threadId = deps.threadId ?? session.id;
 
-    // Merge built-in providers with user models.json (Item #5). Registry
-    // drives both --list-models (elsewhere) and RPC `get_available_models`/
-    // `set_model` validation — without this, custom providers declared in
-    // models.json can't be selected via set_model.
-    const mergedProviders = await loadMergedRegistry(configRoot);
     const flat = flattenRegistry(mergedProviders);
     // Seed ctx.currentModel from settings if available so the FIRST prompt
     // hits a real model instead of "mock". Providers validate by matching

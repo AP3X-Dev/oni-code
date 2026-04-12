@@ -34,6 +34,13 @@ export class AgentRuntime {
   private counter = 0;
   private abortController: AbortController | null = null;
   private inFlight = false;
+  /**
+   * Currently active thread id. Mutable so that RPC `new_session`,
+   * `switch_session`, and `fork` can rebind the runtime to a new Pregel
+   * thread without reconstructing the entire graph. Starts at
+   * `deps.threadId` and is updated via `setThreadId()`.
+   */
+  private activeThreadId: string;
 
   constructor(
     private readonly deps: {
@@ -98,7 +105,35 @@ export class AgentRuntime {
        */
       timer?: ReturnType<typeof makeTimer>;
     },
-  ) {}
+  ) {
+    this.activeThreadId = deps.threadId;
+  }
+
+  /**
+   * Current thread id. Read this instead of `deps.threadId` whenever a
+   * thread-bound operation is about to fire so RPC session switches take
+   * effect immediately.
+   */
+  get threadId(): string {
+    return this.activeThreadId;
+  }
+
+  /**
+   * Rebind the runtime to a new Pregel thread. Typically called from RPC
+   * `new_session` / `switch_session` / `fork`. Resets per-turn state
+   * (abort, queue, turn index) because those belong to the old thread's
+   * execution context. Safe to call between turns; throws if called
+   * mid-turn so callers don't silently lose state.
+   */
+  setThreadId(next: string): void {
+    if (this.inFlight) {
+      throw new Error("cannot switch threadId while a turn is in flight — abort() or wait for turn_end first");
+    }
+    this.activeThreadId = next;
+    this.steering = [];
+    this.followUp = [];
+    this.turnIndex = 0;
+  }
 
   private nextId(prefix: string): string {
     this.counter += 1;
@@ -147,7 +182,7 @@ export class AgentRuntime {
     // (saved as nextNodes=[]). Without this, the second turn yields no events.
     if (this.deps.checkpointer) {
       try {
-        await restartThreadForNextTurn(this.deps.checkpointer, this.deps.threadId);
+        await restartThreadForNextTurn(this.deps.checkpointer, this.activeThreadId);
       } catch {
         /* best-effort */
       }
@@ -159,8 +194,8 @@ export class AgentRuntime {
     if (this.deps.sessionStore) {
       try {
         this.deps.sessionStore.appendEntry({
-          thread_id: this.deps.threadId,
-          parent_id: this.deps.sessionStore.getLeaf(this.deps.threadId),
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
           kind: "message",
           payload: { role: "user", content: merged },
         });
@@ -180,7 +215,7 @@ export class AgentRuntime {
       if (typeof thinking === "string" && thinking.length > 0) input.thinking_level = thinking;
       for await (const raw of this.deps.compiled.stream(
         input,
-        { threadId: this.deps.threadId, streamMode: "custom" },
+        { threadId: this.activeThreadId, streamMode: "custom" },
       )) {
         if (this.abortController?.signal.aborted) break;
         const mapped = translateEvent(raw);
@@ -264,5 +299,8 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
   };
   ctx.onCompact = async (customInstructions) => {
     await runtime.compactNow(customInstructions);
+  };
+  ctx.onSessionChange = (newSessionId) => {
+    runtime.setThreadId(newSessionId);
   };
 }

@@ -135,10 +135,29 @@ export async function watchThemes(opts: WatchOptions): Promise<ThemeWatcher> {
   if (opts.cwd) dirs.push(join(opts.cwd, ".oni", "themes"));
   if (opts.configRoot) dirs.push(join(opts.configRoot, "themes"));
 
+  // `usePolling: true` keeps file-watch deterministic across Windows/macOS/
+  // Linux — chokidar's native-event backend can miss adds on Windows when
+  // the test (or user) writes a file within ~1s of calling watch(). Polling
+  // is slightly heavier (one stat call per interval) but the overhead is
+  // negligible for the theme directory and eliminates the flake.
+  // `usePolling: true` keeps file-watch deterministic across Windows/macOS/
+  // Linux — chokidar's native-event backend can miss adds on Windows when
+  // the test (or user) writes a file within ~1s of calling watch(). Polling
+  // is slightly heavier (one stat call per interval) but the overhead is
+  // negligible for the theme directory and eliminates the flake.
+  //
+  // `awaitWriteFinish` is intentionally omitted here: polling already gives
+  // us stability (stat-diff confirms write completion), and awaitWriteFinish
+  // introduces its own timing window that can swallow the first add event
+  // on some platforms.
   const watcher = chokidar.watch(dirs, {
     ignoreInitial: true,
-    awaitWriteFinish: { stabilityThreshold: opts.debounceMs ?? 150, pollInterval: 20 },
+    usePolling: true,
+    interval: 100,
   });
+  // debounceMs kept in the signature for backward compat; no longer tuning
+  // chokidar directly (polling interval is the new stability knob).
+  void (opts.debounceMs ?? 150);
 
   const trigger = async () => {
     const index = await loadThemes({
@@ -150,6 +169,29 @@ export async function watchThemes(opts: WatchOptions): Promise<ThemeWatcher> {
   watcher.on("add", () => void trigger());
   watcher.on("change", () => void trigger());
   watcher.on("unlink", () => void trigger());
+
+  // Await chokidar's initial scan before returning. With `usePolling: true`,
+  // `ready` is authoritative — it fires after the first poll cycle
+  // completes, so events are guaranteed to be delivered afterward. Without
+  // this await, tests that write a file immediately after calling
+  // watchThemes() race the initial scan and the add event is dropped.
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    watcher.once("ready", done);
+    watcher.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    // 5s fallback — polling with a 100ms interval scanning an empty or
+    // small theme dir is sub-second on every platform we care about.
+    setTimeout(done, 5000);
+  });
 
   return { async close() { await watcher.close(); } };
 }
