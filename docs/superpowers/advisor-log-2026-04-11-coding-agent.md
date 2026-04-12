@@ -116,4 +116,27 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 15: G10a deferred, skip to G11 this iteration
+**Skill:** autonomous-advisor (implementer)
+**Question:** G10a (persistent bash shell via marker-framed stdin) is next by plan order, but requires POSIX verification. Current loop host is Windows — can't run the acceptance test that would let the checkbox flip to `[x]`.
+**Advisor decided:** Mark G10a as blocked in the plan with a note ("requires POSIX execution env for acceptance test"), then skip to G11. When a POSIX CI becomes available (or the user requests it explicitly), a future iteration can unblock G10a.
+**Reasoning:** Writing the code without a way to run the acceptance test would violate prior #4 ("acceptance test must pass before [x]"). G11 is unblocked and advances the plan.
+**Applied in:** `clean-room/IMPLEMENTATION_PLAN.md` live-status line for G10a.
+
+### Decision 16: G11 scope — plumbing only; streaming drivers deferred to G12
+**Skill:** autonomous-advisor (implementer)
+**Question:** G11 covers "Providers + model resolver + auth storage". Actual Anthropic/OpenAI/OpenRouter streaming drivers are several hundred more lines and depend on node-wiring that G12 hasn't built. Keep G11 scope tight?
+**Advisor decided:** G11 lands: `model-resolver.ts` (full), `auth-storage.ts` (full), `providers.ts` with type definitions, `BUILTIN_PROVIDERS` table, `models.json` loader, `resolveConfigValue`, `pickApiKey` precedence. Streaming driver implementations (`.stream(messages)` per provider) come in G12 when `llm_call` node is wired to consume them. Three COVERAGE bullets (Anthropic/OpenAI/OpenRouter stream) stay `[ ]` with inline notes pointing to G12.
+**Reasoning:** Clean separation. The plumbing is ~300 lines and reviewable as a unit. Coupling the driver layer to the node layer prevents mocking seams when we write full-turn tests in G12.
+**Applied in:** `src/providers.ts`, `src/auth-storage.ts`, `src/model-resolver.ts`.
+
+### Decision 17: BUILTIN_PROVIDERS model list (G11)
+**Skill:** autonomous-advisor (implementer)
+**Question:** The builtin provider table needs concrete model ids. PRP doesn't hardcode them — only lists providers.
+**Advisor decided:** Seed with current Claude 4.6 family (opus, sonnet, haiku per claude-code env.sys-prompt notes) + GPT-4o + o3-mini. `isAlias: true` on undated ids; `reasoning: true/false` per family; `maxThinkingLevel` only set where explicitly constrained (o3-mini → medium). Users can override via `models.json`.
+**Reasoning:** A realistic starter set makes `oni --list-models` useful immediately; avoiding it would leave a surprisingly empty table that users have to fill before the tool is useful. Easy to adjust.
+**Applied in:** `packages/coding-agent/src/providers.ts BUILTIN_PROVIDERS`.
+
+---
+
 _Append new decisions below as they occur during loop iterations._
