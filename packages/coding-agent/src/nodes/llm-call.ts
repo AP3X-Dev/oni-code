@@ -7,6 +7,7 @@ import type { LLMStreamDriver, DriverEvent } from "../llm-driver.js";
 import type { SessionStore } from "../session-store.js";
 import type { makeTimer } from "../timing.js";
 import type { ThinkingLevel, ToolCall } from "../types.js";
+import { estimateTokens, shouldCompact } from "../compaction.js";
 
 export type LLMCallDeps = {
   driver: LLMStreamDriver;
@@ -25,6 +26,19 @@ export type LLMCallDeps = {
   signalRef?: { signal: AbortSignal | undefined };
   /** Optional per-turn timer (Item #8). */
   timer?: ReturnType<typeof makeTimer>;
+  /**
+   * Live read of RPC `set_auto_compaction` — when this returns false the
+   * pre-stream threshold check is skipped even if settings.compaction.enabled.
+   * Without this thunk, the RPC toggle has no consumer (Item #4 v2).
+   */
+  getAutoCompaction?: () => boolean;
+  /**
+   * Returns the active model's context window in tokens, or undefined when
+   * unknown (mock models, providers without metadata). Used to decide
+   * threshold-based compaction. Without this, only overflow-driven compaction
+   * fires (which is too late — the turn has already failed).
+   */
+  getContextWindow?: () => number | undefined;
 };
 
 function safeRuntimeThreadId(): string | undefined {
@@ -58,6 +72,34 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
     const effectiveModel = state.model !== "" ? state.model : deps.modelName;
     const effectiveThinking =
       state.thinking_level !== "" ? state.thinking_level : deps.thinkingLevel;
+
+    // Pre-stream threshold-based compaction (Item #4 v2). Gate three ways:
+    //   1. user-facing `settings.compaction.enabled` (static config)
+    //   2. RPC `set_auto_compaction` live toggle (defaults to true when thunk absent)
+    //   3. known context window (skip when model metadata isn't available)
+    // When all three align and the projected input overflows the reserve
+    // window, route to `compaction` first. `overflow_attempted` is NOT set
+    // here — this is a proactive, not retry-after-failure, path.
+    const autoCompactionOn = deps.getAutoCompaction ? deps.getAutoCompaction() : true;
+    if (state.settings.compaction.enabled && autoCompactionOn && deps.getContextWindow) {
+      const windowSize = deps.getContextWindow();
+      if (typeof windowSize === "number" && windowSize > 0) {
+        const tokens = estimateTokens(state.messages);
+        if (
+          shouldCompact({
+            contextTokens: tokens,
+            contextWindow: windowSize,
+            reserveTokens: state.settings.compaction.reserve_tokens,
+          })
+        ) {
+          stopTimer?.();
+          return {
+            compact_needed: true,
+            compact_reason: "threshold",
+          };
+        }
+      }
+    }
 
     const signal = deps.signalRef?.signal;
     const iter = deps.driver.stream({

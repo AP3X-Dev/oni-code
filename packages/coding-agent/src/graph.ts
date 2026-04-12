@@ -42,6 +42,17 @@ export type GraphDeps = {
    * mtime-based invalidation.
    */
   systemPromptCache?: SystemPromptCache;
+  /**
+   * Live read of the RPC `set_auto_compaction` toggle. When it returns false,
+   * the pre-stream threshold check in llm-call is skipped. Required for the
+   * toggle to have a downstream consumer (Item #4 v2).
+   */
+  getAutoCompaction?: () => boolean;
+  /**
+   * Returns the active model's context window in tokens, or undefined when
+   * unknown. Drives llm-call's proactive threshold-based compaction.
+   */
+  getContextWindow?: () => number | undefined;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -72,6 +83,8 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.threadId ? { threadId: deps.threadId } : {}),
     ...(deps.signalRef ? { signalRef: deps.signalRef } : {}),
     ...(deps.timer ? { timer: deps.timer } : {}),
+    ...(deps.getAutoCompaction ? { getAutoCompaction: deps.getAutoCompaction } : {}),
+    ...(deps.getContextWindow ? { getContextWindow: deps.getContextWindow } : {}),
   }));
   graph.addNode("tool_executor", makeToolExecutorNode({
     toolHost: deps.toolHost,

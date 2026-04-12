@@ -163,16 +163,21 @@ export async function loadSkills(dirs: readonly SkillDir[]): Promise<LoadedSkill
 /**
  * Default discovery locations for production use. Returns (in order):
  *   1. project `.oni/skills/` (from the caller-provided cwd)
- *   2. global `<configRoot>/skills/`
+ *   2. global `<configRoot>/skills/` (from the caller-provided configRoot, or
+ *      the global `ONIConfig.configRoot` when the caller doesn't supply one)
+ *
+ * The explicit configRoot parameter matters for embedders: the CLI and SDK
+ * each resolve their own configRoot at startup, and global skill discovery
+ * must use that same root, not whatever `getConfig()` returns.
  *
  * @oni.bot package-contributed skills are discovered by G19+ once the
  * extension / package loader is live; for now the returned list omits them.
  */
-export function defaultSkillDirs(cwd: string): SkillDir[] {
-  const configRoot = getConfig().configRoot;
+export function defaultSkillDirs(cwd: string, configRoot?: string): SkillDir[] {
+  const root = configRoot ?? getConfig().configRoot;
   return [
     { dir: join(cwd, ".oni", "skills"), source: "project" },
-    { dir: join(configRoot, "skills"), source: "global" },
+    { dir: join(root, "skills"), source: "global" },
   ];
 }
 
