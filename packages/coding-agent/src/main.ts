@@ -24,6 +24,7 @@ import { DispatchDriver, makeDefaultKeyResolver } from "./drivers/dispatch.js";
 import { makeTimer } from "./timing.js";
 import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import { compact as runCompaction, estimateTokens } from "./compaction.js";
+import { createLoopDetector } from "./loop-detector.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
 import type { CodingAgentState } from "./state.js";
@@ -342,6 +343,14 @@ async function runPrintTurn(
     // System-prompt cache (Item #9). Single-turn print mode won't benefit,
     // but wiring is uniform; the cache just stays at 1 miss + 0 hits.
     const systemPromptCache = makeSystemPromptCache();
+    // S01 — per-runtime divergence detector. Lives on the runtime (and is
+    // shared with the graph), so subagent runtimes (S12) get their own
+    // window and can't cross-contaminate the parent's.
+    const loopDetector = createLoopDetector({
+      windowSize: ctx.settings.loop.dedup_window,
+      repeatThreshold: 3,
+      readOnlyTools: new Set(ctx.settings.loop.read_only_tools),
+    });
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
@@ -355,6 +364,7 @@ async function runPrintTurn(
       signalRef,
       timer,
       systemPromptCache,
+      loopDetector,
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -379,6 +389,7 @@ async function runPrintTurn(
         onAbortBash: () => bashController.abortCurrent(),
         signalRef,
         timer,
+        loopDetector,
       });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
@@ -478,6 +489,12 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       const m = entry?.models.find((mm) => mm.id === ctx.currentModel?.id);
       return m?.contextWindow;
     };
+    // S01 — per-runtime divergence detector. See print-mode wiring above.
+    const loopDetector = createLoopDetector({
+      windowSize: sessionCtx.settings.loop.dedup_window,
+      repeatThreshold: 3,
+      readOnlyTools: new Set(sessionCtx.settings.loop.read_only_tools),
+    });
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
@@ -494,6 +511,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       getAutoCompaction: () => ctx.autoCompaction,
       getContextWindow,
       getThreadId: () => threadIdState.current,
+      loopDetector,
     });
     try {
       const runtime = new AgentRuntime({
@@ -516,6 +534,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         onThreadIdChange: (nextThreadId) => {
           threadIdState.current = nextThreadId;
         },
+        loopDetector,
         // Manual compaction (RPC `compact` — Item #4 v2). Reads the current
         // checkpoint, runs compact() directly over state.messages, persists a
         // compaction session entry, and writes the compacted messages back to

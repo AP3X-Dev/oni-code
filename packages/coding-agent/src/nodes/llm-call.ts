@@ -7,6 +7,7 @@ import type { LLMStreamDriver, DriverEvent } from "../llm-driver.js";
 import type { SessionStore } from "../session-store.js";
 import type { makeTimer } from "../timing.js";
 import type { ThinkingLevel, ToolCall } from "../types.js";
+import type { LoopDetector } from "../loop-detector.js";
 import { estimateTokens, shouldCompact } from "../compaction.js";
 
 export type LLMCallDeps = {
@@ -46,6 +47,12 @@ export type LLMCallDeps = {
    * fires (which is too late — the turn has already failed).
    */
   getContextWindow?: () => number | undefined;
+  /**
+   * S01 — optional divergence detector. Reset at turn-start so each llm-call
+   * observes a fresh sliding window. Not owned by this node; the runtime
+   * passes a shared instance through the graph deps.
+   */
+  loopDetector?: LoopDetector;
 };
 
 function safeRuntimeThreadId(): string | undefined {
@@ -65,6 +72,35 @@ function safeRuntimeThreadId(): string | undefined {
 export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
   return async (state) => {
     const stopTimer = deps.timer?.start("llm_call");
+
+    // S01 — turn-cap pre-check. Resolve the role-scoped max; fall back to
+    // `root` when `agent_role` is an unrecognized string. `turn_count` is
+    // incremented on this successful entry too, so the halt payload reports
+    // the count that just crossed the cap.
+    const maxByRole = state.settings.loop?.max_turns_by_role;
+    const role = state.agent_role ?? "root";
+    const max =
+      (maxByRole ? maxByRole[role] : undefined) ??
+      maxByRole?.root ??
+      Number.POSITIVE_INFINITY;
+    const nextCount = state.turn_count + 1;
+    if (nextCount > max) {
+      stopTimer?.();
+      return {
+        turn_count: nextCount,
+        halt_reason: "turn_cap",
+        halt_detail: { max, role, agent_id: state.agent_id },
+        aborted: true,
+      };
+    }
+
+    // S01 — NOTE: we intentionally do NOT reset the loop detector here.
+    // A single prompt-level "turn" can span many llm_call invocations (each
+    // tool result triggers another llm_call). Resetting on every entry
+    // would blind the detector to inner-loop divergence. The detector is
+    // reset by the runtime at prompt-start and on thread rebind — those
+    // are the points at which "a new agent task has begun."
+
     const writer = getStreamWriter();
     const aiId = randomUUID();
     let text = "";
@@ -184,6 +220,11 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
       messages: [assistant],
       pending_tools: pending,
       turn_index: state.turn_index + 1,
+      // S01 — persist the incremented turn_count; clear any stale halt_reason
+      // from a prior turn so the graph doesn't route to loop_halt on entry.
+      turn_count: nextCount,
+      halt_reason: null,
+      halt_detail: null,
     };
     if (overflow) {
       patch.compact_needed = true;

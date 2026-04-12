@@ -5,6 +5,7 @@ import type { CodingAgentState } from "../state.js";
 import type { ToolHost } from "../tool-host.js";
 import type { SessionStore } from "../session-store.js";
 import type { makeTimer } from "../timing.js";
+import type { LoopDetector } from "../loop-detector.js";
 
 export type ToolExecutorDeps = {
   toolHost: ToolHost;
@@ -23,6 +24,13 @@ export type ToolExecutorDeps = {
   getThreadId?: () => string | undefined;
   /** Optional per-turn timer (Item #8). Phase name: `tool:<name>`. */
   timer?: ReturnType<typeof makeTimer>;
+  /**
+   * S01 — optional divergence detector. When present, the executor hashes
+   * the pending tool call before dispatching; a repeated hash halts the
+   * turn instead of executing (halt_reason="loop_detected"). Read-only
+   * tools are exempt via the detector's internal exemption list.
+   */
+  loopDetector?: LoopDetector;
 };
 
 function safeRuntimeThreadId(): string | undefined {
@@ -44,6 +52,21 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
   return async (state) => {
     const [head, ...rest] = state.pending_tools;
     if (!head) return {};
+
+    // S01 — divergence check runs BEFORE dispatch so a repeated destructive
+    // tool is never executed (auto-rollback is S02). Read-only tools are
+    // exempt inside the detector; we never need a second check here.
+    if (deps.loopDetector) {
+      const obs = deps.loopDetector.observe(head.name, head.args);
+      if (obs.repeated) {
+        return {
+          halt_reason: "loop_detected",
+          halt_detail: { tool: head.name, hash: obs.hash },
+          aborted: true,
+          pending_tools: [],
+        };
+      }
+    }
 
     const stopTimer = deps.timer?.start(`tool:${head.name}`);
     const writer = getStreamWriter();

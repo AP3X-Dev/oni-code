@@ -84,5 +84,19 @@ export function defaultSettings(): Settings {
 
     devtools_enabled: false,
     devtools_port: 7823,
+
+    loop: {
+      max_turns_by_role: {
+        root: 100,
+        subagent: 40,
+        coordinator: 20,
+      },
+      dedup_window: 6,
+      // Tool names here MUST match the registered names in tools/index.ts
+      // (registerBuiltinTools). PRP proposed a generic set; we resolve the
+      // open question by using our real tool names so the exemption
+      // actually triggers at runtime.
+      read_only_tools: ["read_file", "grep_files", "find_files", "list_dir"],
+    },
   };
 }

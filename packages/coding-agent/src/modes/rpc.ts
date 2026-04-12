@@ -20,6 +20,21 @@ export type RpcResponse = {
 
 export type RpcEvent = { type: string } & Record<string, unknown>;
 
+/**
+ * S01 — structured payload shape for the `turn_halted` event. Fired once
+ * per halted turn, immediately before the trailing `turn_end` event (whose
+ * `stop_reason` becomes `"halted"`). This is additive on the open RpcEvent
+ * union — existing consumers keep working; they can discriminate on `type`.
+ */
+export type TurnHaltedEvent = {
+  type: "turn_halted";
+  agent_id: string;
+  agent_role: string;
+  reason: "turn_cap" | "loop_detected";
+  detail: Record<string, unknown>;
+  turn_index: number;
+};
+
 export type RpcContext = {
   sessionStore: SessionStore;
   currentSessionId: string | null;

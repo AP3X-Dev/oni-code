@@ -1,5 +1,6 @@
 import type { ONICheckpointer } from "@oni.bot/core";
 import { humanMessage } from "@oni.bot/core/messages";
+import { randomUUID } from "node:crypto";
 import type { CodingAgentState } from "./state.js";
 import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
@@ -7,6 +8,9 @@ import type { SessionStore } from "./session-store.js";
 import { restartThreadForNextTurn } from "./thread-ops.js";
 import type { makeTimer } from "./timing.js";
 import type { Settings, Skill, ThinkingLevel } from "./types.js";
+import type { LoopDetector } from "./loop-detector.js";
+
+export type AgentRole = "root" | "subagent" | "coordinator";
 
 /**
  * Minimal shape of a compiled graph we need from outside the graph module.
@@ -41,6 +45,16 @@ export class AgentRuntime {
    * `deps.threadId` and is updated via `setThreadId()`.
    */
   private activeThreadId: string;
+  /**
+   * Stable identifier for this runtime. Generated at construction via
+   * `crypto.randomUUID()` unless a deterministic `agentIdProvider` is
+   * injected. Stable across `setThreadId()` calls — thread id and agent id
+   * are distinct concerns (thread = persistence key, agent = execution
+   * identity).
+   */
+  private readonly _agentId: string;
+  private readonly _agentRole: AgentRole;
+  private readonly _parentAgentId: string | null;
 
   constructor(
     private readonly deps: {
@@ -111,9 +125,48 @@ export class AgentRuntime {
        * marks share the sink/enabled state.
        */
       timer?: ReturnType<typeof makeTimer>;
+      /**
+       * S01 — role of this runtime. Defaults to "root". Subagent runtimes
+       * set "subagent" at construction (S12); coordinators set "coordinator".
+       */
+      agentRole?: AgentRole;
+      /**
+       * S01 — lineage link. `null` for root agents. Set by subagent runtimes
+       * in S12 to the parent's `agent_id`; threaded through state channels
+       * from day one so S12 needs no schema change.
+       */
+      parentAgentId?: string | null;
+      /**
+       * S01 — deterministic id generator for tests. When omitted, the
+       * runtime calls `crypto.randomUUID()`.
+       */
+      agentIdProvider?: () => string;
+      /**
+       * S01 — divergence detector instance. One per runtime; the runtime
+       * calls `reset()` on `setThreadId()` (new thread = new window).
+       */
+      loopDetector?: LoopDetector;
     },
   ) {
     this.activeThreadId = deps.threadId;
+    this._agentId = deps.agentIdProvider?.() ?? randomUUID();
+    this._agentRole = deps.agentRole ?? "root";
+    this._parentAgentId = deps.parentAgentId ?? null;
+  }
+
+  /** S01 — stable agent id (generated at construction). */
+  get agentId(): string {
+    return this._agentId;
+  }
+
+  /** S01 — agent role for this runtime ("root" | "subagent" | "coordinator"). */
+  get agentRole(): AgentRole {
+    return this._agentRole;
+  }
+
+  /** S01 — parent agent's id (null for root runtimes). */
+  get parentAgentId(): string | null {
+    return this._parentAgentId;
   }
 
   /**
@@ -140,6 +193,9 @@ export class AgentRuntime {
     this.steering = [];
     this.followUp = [];
     this.turnIndex = 0;
+    // S01 — divergence detection is per-thread. A thread rebind is a fresh
+    // execution context, so the sliding window must clear.
+    this.deps.loopDetector?.reset();
     // Propagate so graph nodes (reading via `getThreadId`) and any shared
     // refs (e.g. main.ts's `threadIdState`) stay in sync with execution.
     this.deps.onThreadIdChange?.(next);
@@ -179,6 +235,11 @@ export class AgentRuntime {
     this.inFlight = true;
     this.abortController = new AbortController();
     const stopTurnTimer = this.deps.timer?.start("turn");
+    // S01 — reset divergence window at the start of every user-facing turn.
+    // A turn may iterate through many llm_call / tool_executor cycles; the
+    // detector must span the whole turn so inner-loop divergence is caught,
+    // but a fresh user prompt is a fresh task and gets a clean window.
+    this.deps.loopDetector?.reset();
     // Publish the per-turn signal so llm-call can thread it into driver.stream()
     // (Item #4c). The ref is cleared in the finally block below.
     if (this.deps.signalRef) this.deps.signalRef.signal = this.abortController.signal;
@@ -215,8 +276,19 @@ export class AgentRuntime {
     }
 
     let stopReason = "end_turn";
+    // S01 — track whether the turn ended via the halt path. Sticky so the
+    // trailing turn_end event reports stop_reason="halted".
+    let halted = false;
     try {
-      const input: Partial<CodingAgentState> = { messages: [humanMessage(merged)] };
+      const input: Partial<CodingAgentState> = {
+        messages: [humanMessage(merged)],
+        // S01 — inject swarm state channels every turn. Stable across
+        // threads/turns but written every prompt so late-bound subagent
+        // runtimes (S12) don't need graph recompilation.
+        agent_id: this._agentId,
+        agent_role: this._agentRole,
+        parent_agent_id: this._parentAgentId,
+      };
       if (this.deps.settings !== undefined) input.settings = this.deps.settings;
       if (this.deps.skills !== undefined) input.skills = [...this.deps.skills];
       const model = this.deps.getModel?.();
@@ -233,6 +305,7 @@ export class AgentRuntime {
         if (mapped.type === "message_end" && typeof mapped.stop_reason === "string") {
           stopReason = mapped.stop_reason;
         }
+        if (mapped.type === "turn_halted") halted = true;
         this.deps.emit(mapped as RpcEvent);
       }
     } finally {
@@ -240,7 +313,14 @@ export class AgentRuntime {
       this.abortController = null;
       if (this.deps.signalRef) this.deps.signalRef.signal = undefined;
       stopTurnTimer?.();
-      this.deps.emit({ type: "turn_end", turn_index: this.turnIndex, stop_reason: stopReason });
+      // S01 — halt_reason on the final turn_end event takes precedence over
+      // the driver-reported stop_reason so external consumers can
+      // distinguish "model finished naturally" from "runtime aborted the turn".
+      this.deps.emit({
+        type: "turn_end",
+        turn_index: this.turnIndex,
+        stop_reason: halted ? "halted" : stopReason,
+      });
     }
   }
 

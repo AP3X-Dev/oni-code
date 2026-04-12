@@ -12,6 +12,8 @@ import { makeLLMCallNode } from "./nodes/llm-call.js";
 import { makeToolExecutorNode } from "./nodes/tool-executor.js";
 import { makeHITLNode } from "./nodes/hitl.js";
 import { makeCompactionNode } from "./nodes/compaction.js";
+import { makeLoopHaltNode } from "./nodes/loop-halt.js";
+import type { LoopDetector } from "./loop-detector.js";
 
 export type GraphDeps = {
   toolHost: ToolHost;
@@ -64,14 +66,33 @@ export type GraphDeps = {
    * unknown. Drives llm-call's proactive threshold-based compaction.
    */
   getContextWindow?: () => number | undefined;
+  /**
+   * S01 — optional divergence detector. Forwarded to llm-call (for
+   * per-turn reset) and tool-executor (for the observe-before-dispatch
+   * check). Per-AgentRuntime instance; do not share across runtimes.
+   */
+  loopDetector?: LoopDetector;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
+  // S01 — halt path wins over every other route. Set by llm-call's turn-cap
+  // check (before streaming) or by tool-executor's divergence observer
+  // (after a tool was about to dispatch). In both cases `aborted` is also
+  // true, but we route to loop_halt first so the structured event + session
+  // entry fire before END.
+  if (state.halt_reason) return "halted";
   if (state.aborted) return "aborted";
   if (state.compact_needed) return "compact";
   if (state.pending_tools.length > 0) return "tool";
   if (state.settings.hitl_mode) return "hitl";
   return "done";
+}
+
+export function routeAfterToolExecutor(state: CodingAgentState): string {
+  // S01 — the tool-executor's divergence check writes halt_reason before
+  // returning. Route to loop_halt so the halt is observable; otherwise
+  // continue the normal tool → llm-call loop.
+  return state.halt_reason ? "halted" : "continue";
 }
 
 export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentState> {
@@ -105,12 +126,14 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.timer ? { timer: deps.timer } : {}),
     ...(deps.getAutoCompaction ? { getAutoCompaction: deps.getAutoCompaction } : {}),
     ...(deps.getContextWindow ? { getContextWindow: deps.getContextWindow } : {}),
+    ...(deps.loopDetector ? { loopDetector: deps.loopDetector } : {}),
   }));
   graph.addNode("tool_executor", makeToolExecutorNode({
     toolHost: deps.toolHost,
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
     ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
     ...(deps.timer ? { timer: deps.timer } : {}),
+    ...(deps.loopDetector ? { loopDetector: deps.loopDetector } : {}),
   }));
   graph.addNode("hitl", makeHITLNode());
   graph.addNode("compaction", makeCompactionNode({
@@ -120,11 +143,18 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
     ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
   }));
+  // S01 — halt node. Emits structured turn_halted event + halt session entry,
+  // then the graph routes to END.
+  graph.addNode("loop_halt", makeLoopHaltNode({
+    ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+    ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
+  }));
 
   graph.addEdge(START, "system_prompt_builder");
   graph.addEdge("system_prompt_builder", "llm_call");
 
   graph.addConditionalEdges("llm_call", routeAfterLLM, {
+    halted: "loop_halt",
     aborted: END,
     compact: "compaction",
     tool: "tool_executor",
@@ -132,9 +162,15 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     done: END,
   });
 
-  graph.addEdge("tool_executor", "llm_call");
+  // S01 — tool-executor may set halt_reason if divergence was detected on
+  // the head pending tool. Route to loop_halt in that case.
+  graph.addConditionalEdges("tool_executor", routeAfterToolExecutor, {
+    halted: "loop_halt",
+    continue: "llm_call",
+  });
   graph.addEdge("compaction", "llm_call");
   graph.addEdge("hitl", "llm_call");
+  graph.addEdge("loop_halt", END);
 
   return graph;
 }
