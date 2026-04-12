@@ -18,6 +18,12 @@ export type BashControllerOptions = {
   env?: NodeJS.ProcessEnv;
   shellPath?: string;
   shellCommandPrefix?: string;
+  /**
+   * When true, keep a single long-lived shell across exec() calls so that
+   * `cd`, `export`, and aliases persist. Off by default (per-call spawn).
+   * Requires a bash-compatible shell (git-bash works on Windows).
+   */
+  persistent?: boolean;
 };
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -81,25 +87,53 @@ function treeKill(child: ChildProcess): void {
 }
 
 /**
- * BashController holds cwd/env state across exec() calls. Aliases and shell
- * vars do NOT carry across calls in this v1 implementation — that requires a
- * long-lived interactive shell with frame markers on stdin/stdout, which is
- * scheduled for G10a. See advisor-log Decision 13.
+ * BashController holds cwd/env state across exec() calls.
+ *
+ * Two modes:
+ *   - Per-call (default): each exec spawns a fresh shell. cwd/env overrides
+ *     carry via the spawned env, but `cd`/`export`/aliases do NOT persist.
+ *   - Persistent (`persistent: true`): keeps a long-lived bash with
+ *     marker-framed stdin/stdout so `cd`, `export`, and aliases DO persist
+ *     across exec() calls. Requires a bash-compatible shell (git-bash works
+ *     on Windows). Calls serialize via an internal async queue.
  */
 export class BashController {
   cwd: string;
   env: NodeJS.ProcessEnv;
   shellPath?: string;
   shellCommandPrefix?: string;
+  readonly persistent: boolean;
+
+  private persistentShell: ChildProcess | null = null;
+  private persistentQueue: Promise<unknown> = Promise.resolve();
 
   constructor(opts: BashControllerOptions = {}) {
     this.cwd = opts.cwd ?? process.cwd();
     this.env = opts.env ?? getProcessEnvSnapshot();
+    this.persistent = Boolean(opts.persistent);
     if (opts.shellPath !== undefined) this.shellPath = opts.shellPath;
     if (opts.shellCommandPrefix !== undefined) this.shellCommandPrefix = opts.shellCommandPrefix;
   }
 
+  /** Terminate the long-lived shell (if any). Safe to call multiple times. */
+  close(): void {
+    if (this.persistentShell && !this.persistentShell.killed) {
+      try {
+        treeKill(this.persistentShell);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.persistentShell = null;
+  }
+
   async exec(args: BashArgs): Promise<CoreToolResult> {
+    if (this.persistent) return this.execPersistent(args);
+    return this.execFresh(args);
+  }
+
+  /** Original per-call spawn path (unchanged behavior from G10). */
+  private async execFresh(args: BashArgs): Promise<CoreToolResult> {
     const { command, timeout_ms = DEFAULT_TIMEOUT_MS, onUpdate, signal } = args;
     if (typeof command !== "string" || command.length === 0) return err('"command" is required', "EBADARG");
 
@@ -209,6 +243,147 @@ export class BashController {
             : {}),
         });
       });
+    });
+  }
+
+  // ---------------------------------------------------------------- persistent --
+
+  private ensurePersistentShell(): ChildProcess {
+    if (this.persistentShell && !this.persistentShell.killed && this.persistentShell.exitCode === null) {
+      return this.persistentShell;
+    }
+    const shellPath = this.shellPath ?? (IS_WINDOWS ? "bash" : "/bin/bash");
+    const child = spawn(shellPath, ["--noprofile", "--norc"], {
+      cwd: this.cwd,
+      env: this.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this.persistentShell = child;
+    child.on("exit", () => {
+      if (this.persistentShell === child) this.persistentShell = null;
+    });
+    // Run shellCommandPrefix once on shell start, if provided.
+    if (this.shellCommandPrefix && child.stdin) {
+      child.stdin.write(this.shellCommandPrefix + "\n");
+    }
+    return child;
+  }
+
+  private execPersistent(args: BashArgs): Promise<CoreToolResult> {
+    const next = this.persistentQueue.then(() => this.runOnePersistent(args));
+    this.persistentQueue = next.catch(() => undefined);
+    return next;
+  }
+
+  private runOnePersistent(args: BashArgs): Promise<CoreToolResult> {
+    const { command, timeout_ms = DEFAULT_TIMEOUT_MS, onUpdate, signal } = args;
+    if (typeof command !== "string" || command.length === 0) {
+      return Promise.resolve(err('"command" is required', "EBADARG"));
+    }
+    const child = this.ensurePersistentShell();
+    const marker = "__ONI_" + randomBytes(6).toString("hex") + "__";
+    const stdoutEnd = new RegExp(`\n${marker}:(-?\\d+)\n`);
+    const stderrEnd = new RegExp(`\n${marker}\n`);
+
+    return new Promise<CoreToolResult>((resolve) => {
+      let stdoutBuf = "";
+      let stderrBuf = "";
+      let exitCode: number | null = null;
+      let stdoutDone = false;
+      let stderrDone = false;
+      let cancelled = false;
+      let timedOut = false;
+      let finalized = false;
+
+      const finalize = () => {
+        if (finalized) return;
+        finalized = true;
+        child.stdout?.off("data", onOut);
+        child.stderr?.off("data", onErr);
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+
+        if (cancelled || timedOut) {
+          // The shell state is corrupt mid-command; kill so next exec respawns.
+          this.close();
+        }
+
+        const result = {
+          stdout: sanitizeShellOutput(stdoutBuf),
+          stderr: sanitizeShellOutput(stderrBuf),
+          exit_code: exitCode,
+          cancelled: cancelled || timedOut,
+          truncated: false,
+          ...(timedOut ? { timed_out: true as const } : {}),
+        };
+        resolve({
+          tool_name: "bash",
+          success: !cancelled && !timedOut && exitCode === 0,
+          output: JSON.stringify(result),
+          ...(cancelled || timedOut || exitCode !== 0
+            ? { error: timedOut ? `timed out after ${timeout_ms}ms` : cancelled ? "cancelled" : `exit ${exitCode}` }
+            : {}),
+        });
+      };
+
+      const checkDone = () => {
+        if (stdoutDone && stderrDone) finalize();
+      };
+
+      const onOut = (b: Buffer) => {
+        const chunk = b.toString("utf8");
+        stdoutBuf += chunk;
+        onUpdate?.(sanitizeShellOutput(chunk));
+        const m = stdoutBuf.match(stdoutEnd);
+        if (m) {
+          exitCode = Number(m[1]);
+          stdoutBuf = stdoutBuf.slice(0, m.index ?? 0);
+          stdoutDone = true;
+          checkDone();
+        }
+      };
+      const onErr = (b: Buffer) => {
+        const chunk = b.toString("utf8");
+        stderrBuf += chunk;
+        const m = stderrBuf.match(stderrEnd);
+        if (m) {
+          stderrBuf = stderrBuf.slice(0, m.index ?? 0);
+          stderrDone = true;
+          checkDone();
+        }
+      };
+
+      child.stdout?.on("data", onOut);
+      child.stderr?.on("data", onErr);
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        finalize();
+      }, timeout_ms);
+
+      const onAbort = () => {
+        cancelled = true;
+        finalize();
+      };
+      if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }
+
+      // Frame: run the command then print an end marker with exit code on stdout and a plain end marker on stderr.
+      // Each `printf` on its own line ensures atomicity even if the user's command writes trailing output without a newline.
+      const frame =
+        `{ ${command}; } ; __ONI_CODE=$?\n` +
+        `printf '\\n%s:%s\\n' "${marker}" "$__ONI_CODE"\n` +
+        `printf '\\n%s\\n' "${marker}" 1>&2\n`;
+      try {
+        child.stdin?.write(frame);
+      } catch (e) {
+        // Shell died between ensure and write — restart next call.
+        this.close();
+        resolve(err(`persistent shell write failed: ${(e as Error).message}`, "ESHELL_WRITE"));
+      }
     });
   }
 }

@@ -272,4 +272,14 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 30: G10a unblocked via git-bash on Windows (2026-04-12)
+**Skill:** autonomous-advisor (implementer)
+**Question:** G10a was marked blocked on POSIX execution env. But git-bash's `bash` is on PATH here (`/usr/bin/bash`, GNU bash 5.2). Can we implement persistent-shell via `shellPath: "bash"` and test it in this Windows sandbox?
+**Advisor decided:** Yes. Added `persistent: boolean` to `BashControllerOptions`. When enabled, keeps a long-lived `bash --noprofile --norc` with stdio pipes and frames each `exec()` with a per-call random marker on stdout (`\n<marker>:<exit>\n`) and stderr (`\n<marker>\n`). Listeners buffer until both markers arrive, strip them, and resolve. Calls serialize via an internal queue. Timeout/abort kill the shell; next exec respawns.
+Explicit `exit N` inside user commands terminates the persistent shell (same as any REPL); users use `false` / `( exit N )` to signal non-zero without killing. Tests cover cd/export/alias persistence, the exit-N teardown-respawn, timeout recovery, and concurrent serialization.
+**Reasoning:** PRP's acceptance criterion demanded the behavior work, not a specific host. git-bash on Windows runs real bash; that satisfies the criterion on the toughest host combination.
+**Applied in:** `src/tools/bash.ts` (+ `BashController.close()`, persistent-mode branch), `test/tools/bash-persistent.test.ts`. COVERAGE "Persistent shell session" row flipped `[!]` → `[x]`.
+
+---
+
 _Append new decisions below as they occur during loop iterations._
