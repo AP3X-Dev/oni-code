@@ -9,8 +9,10 @@ import type { makeTimer } from "../timing.js";
 import type { LoopDetector } from "../loop-detector.js";
 import type { RollbackLedger } from "../rollback-ledger.js";
 import type { BashController } from "../tools/bash.js";
-import type { ToolResultClass } from "../types.js";
+import type { ToolResultClass, EvaluationContext, PermissionDecision } from "../types.js";
+import type { PermissionManager } from "../permissions/manager.js";
 import { classifyException, normalizeClass } from "../tool-classification.js";
+import { randomUUID } from "node:crypto";
 
 export type ToolExecutorDeps = {
   toolHost: ToolHost;
@@ -55,7 +57,74 @@ export type ToolExecutorDeps = {
    * is null. Typically `runtime.cwd`.
    */
   defaultCwd?: string;
+  /**
+   * S05 — permission manager. When present, every tool dispatch is gated
+   * through `evaluate` before the handler runs. `deny` short-circuits to
+   * `policy_blocked`; `prompt` awaits `awaitPrompt` via the provided
+   * runtime-like prompt dep. When absent (legacy tests), all dispatches
+   * proceed unchanged.
+   */
+  permissionManager?: PermissionManager;
+  /**
+   * S05 — prompt-suspension dep. Typically `runtime.awaitPrompt.bind(runtime)`.
+   * Invoked only when evaluate returns `prompt`. Fails closed to deny on
+   * timeout (enforced by the impl itself).
+   */
+  awaitPrompt?: (
+    promptId: string,
+    ctx: EvaluationContext,
+    timeoutMs: number,
+  ) => Promise<PermissionDecision>;
 };
+
+// S05 — write a permission_decision session entry (best-effort).
+function writePermissionAudit(
+  deps: ToolExecutorDeps,
+  state: CodingAgentState,
+  ctx: EvaluationContext,
+  decision: PermissionDecision,
+  effect: "allow" | "deny",
+): void {
+  if (!deps.sessionStore) return;
+  const threadId = deps.getThreadId?.() ?? deps.threadId;
+  if (!threadId) return;
+  try {
+    deps.sessionStore.appendEntry({
+      thread_id: threadId,
+      parent_id: deps.sessionStore.getLeaf(threadId),
+      kind: "permission_decision",
+      payload: {
+        agent_id: state.agent_id,
+        agent_role: state.agent_role,
+        thread_id: threadId,
+        tool: ctx.tool,
+        args_summary: summarizeArgs(ctx.args),
+        effect,
+        reason: decision.reason,
+        ...(decision.matched_rule ? { matched_rule: decision.matched_rule } : {}),
+        ...(decision.source ? { source: decision.source } : {}),
+        ...(decision.sensitive_hits ? { sensitive_hits: decision.sensitive_hits } : {}),
+      },
+    });
+  } catch {
+    /* best-effort */
+  }
+}
+
+// S05 — compact args preview for permission events (no large payloads).
+function summarizeArgs(args: unknown): Record<string, unknown> {
+  if (typeof args !== "object" || args === null) return {};
+  const a = args as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of ["path", "file_path", "file", "target", "cwd"]) {
+    if (typeof a[k] === "string") out[k] = a[k];
+  }
+  if (typeof a.command === "string") {
+    const cmd = a.command as string;
+    out.cmd_preview = cmd.length > 200 ? cmd.slice(0, 200) + "..." : cmd;
+  }
+  return out;
+}
 
 function safeRuntimeThreadId(): string | undefined {
   try {
@@ -115,6 +184,113 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
     const stopTimer = deps.timer?.start(`tool:${head.name}`);
     const writer = getStreamWriter();
     const handler = deps.toolHost.getHandler(head.name);
+
+    // --------------------------------------------------------------- S05 gate
+    // Permission check BEFORE tool_start emit so a denied tool produces zero
+    // tool_start / tool_end events — only permission_* events + the short-
+    // circuit ToolResult. Audit writes happen here too.
+    if (deps.permissionManager) {
+      const settings = state.settings;
+      const evalCtx: EvaluationContext = {
+        agent_id: state.agent_id,
+        agent_role: state.agent_role,
+        parent_agent_id: state.parent_agent_id,
+        cwd: deps.defaultCwd ?? process.cwd(),
+        tool: head.name,
+        args: head.args,
+        ...(deps.getThreadId?.() ? { thread_id: deps.getThreadId!()! } : {}),
+      };
+      let decision = await deps.permissionManager.evaluate(head.name, head.args, evalCtx);
+
+      if (decision.effect === "prompt") {
+        const promptId = randomUUID();
+        writer?.emit?.("permission_prompt", {
+          prompt_id: promptId,
+          agent_id: state.agent_id,
+          agent_role: state.agent_role,
+          tool: head.name,
+          args_summary: summarizeArgs(head.args),
+          cwd: evalCtx.cwd,
+          ...(decision.sensitive_hits ? { sensitive_hits: decision.sensitive_hits } : {}),
+        });
+        const timeoutMs = settings.permissions?.prompt_timeout_ms ?? 60000;
+        let resolved: PermissionDecision;
+        if (deps.awaitPrompt) {
+          resolved = await deps.awaitPrompt(promptId, evalCtx, timeoutMs);
+        } else {
+          // No prompt transport → fail closed.
+          resolved = {
+            effect: "deny",
+            reason: "no_prompt_transport",
+            source: "prompt",
+          };
+        }
+        // always_allow: persist a sticky local rule before treating as allow.
+        if (
+          resolved.effect === "allow" &&
+          (resolved.reason === "always_allow" || resolved.reason?.startsWith("always_allow"))
+        ) {
+          try {
+            const stickyRule: { tool: string; effect: "allow"; sticky: true; reason: string; path?: string; args_match?: Record<string, string> } = {
+              tool: head.name,
+              effect: "allow",
+              sticky: true,
+              reason: "user_always_allow",
+            };
+            // Pin the allow to the path argument when present so sticky rules
+            // don't accidentally whitelist every call to the tool.
+            const p =
+              typeof head.args === "object" && head.args !== null
+                ? (head.args as Record<string, unknown>).path ??
+                  (head.args as Record<string, unknown>).file_path ??
+                  (head.args as Record<string, unknown>).file
+                : undefined;
+            if (typeof p === "string") stickyRule.path = p;
+            await deps.permissionManager.addRule(stickyRule, "local");
+          } catch {
+            /* best-effort */
+          }
+        }
+        decision = resolved;
+      }
+
+      // Audit settings live in state.settings — re-read after potential prompt.
+      const auditMode = settings.permissions?.audit ?? "deny_only";
+      if (decision.effect === "deny") {
+        writer?.emit?.("permission_denied", {
+          agent_id: state.agent_id,
+          tool: head.name,
+          reason: decision.reason,
+          ...(decision.matched_rule ? { matched_rule: decision.matched_rule } : {}),
+          ...(decision.source ? { source: decision.source } : {}),
+        });
+        if (auditMode !== "off") {
+          writePermissionAudit(deps, state, evalCtx, decision, "deny");
+        }
+        stopTimer?.();
+        return {
+          messages: [
+            toolMessage(
+              JSON.stringify({ error: decision.reason, error_code: "EPOLICY" }),
+              head.id,
+            ),
+          ],
+          pending_tools: rest,
+        };
+      }
+      // Allow path (or allow-after-prompt).
+      if (auditMode === "all") {
+        writer?.emit?.("permission_granted", {
+          agent_id: state.agent_id,
+          tool: head.name,
+          reason: decision.reason,
+          ...(decision.matched_rule ? { matched_rule: decision.matched_rule } : {}),
+          ...(decision.source ? { source: decision.source } : {}),
+        });
+        writePermissionAudit(deps, state, evalCtx, decision, "allow");
+      }
+    }
+
     writer?.emit?.("tool_start", { id: head.id, name: head.name, args: head.args });
 
     // ---------------------------------------------------------- invoke + retry --

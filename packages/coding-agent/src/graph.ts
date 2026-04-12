@@ -16,6 +16,8 @@ import { makeLoopHaltNode } from "./nodes/loop-halt.js";
 import type { LoopDetector } from "./loop-detector.js";
 import type { RollbackLedger } from "./rollback-ledger.js";
 import type { BashController } from "./tools/bash.js";
+import type { PermissionManager } from "./permissions/manager.js";
+import type { EvaluationContext, PermissionDecision } from "./types.js";
 
 export type GraphDeps = {
   toolHost: ToolHost;
@@ -85,6 +87,17 @@ export type GraphDeps = {
    * the `bash` tool, so its cwd/env stay consistent.
    */
   bashController?: BashController;
+  /**
+   * S05 — permission manager + prompt transport. When both are present, the
+   * tool-executor gates every dispatch through the manager and parks on
+   * prompt decisions via `awaitPrompt` (typically `runtime.awaitPrompt`).
+   */
+  permissionManager?: PermissionManager;
+  awaitPrompt?: (
+    promptId: string,
+    ctx: EvaluationContext,
+    timeoutMs: number,
+  ) => Promise<PermissionDecision>;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -149,6 +162,8 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.loopDetector ? { loopDetector: deps.loopDetector } : {}),
     ...(deps.rollbackLedger ? { rollbackLedger: deps.rollbackLedger } : {}),
     ...(deps.bashController ? { bashController: deps.bashController } : {}),
+    ...(deps.permissionManager ? { permissionManager: deps.permissionManager } : {}),
+    ...(deps.awaitPrompt ? { awaitPrompt: deps.awaitPrompt } : {}),
     defaultCwd: deps.cwd,
   }));
   graph.addNode("hitl", makeHITLNode());

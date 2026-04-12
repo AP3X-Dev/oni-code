@@ -1,6 +1,6 @@
 import { OutputGuard, type StdoutLike } from "../output-guard.js";
 import type { SessionStore } from "../session-store.js";
-import type { ThinkingLevel } from "../types.js";
+import type { ThinkingLevel, PermissionMode, Rule, RuleSource } from "../types.js";
 import type { ModelRecord } from "../model-resolver.js";
 
 export type RpcCommandEnvelope = {
@@ -104,6 +104,31 @@ export type RpcContext = {
     task_id: string;
     signal?: "SIGTERM" | "SIGKILL";
   }) => Promise<{ killed: boolean; reason?: string }>;
+  /**
+   * S05 — permission manager hooks. Runtime wiring delegates to the
+   * per-session `PermissionManager`. The `permission_decide` hook
+   * delegates to the runtime's in-memory prompt registry
+   * (`runtime.resolvePermissionPrompt`).
+   */
+  onSetPermissionMode?: (args: {
+    mode: PermissionMode;
+  }) => Promise<{ previous_mode: PermissionMode; mode: PermissionMode }>;
+  onSetPermissionRule?: (args: {
+    rule: Omit<Rule, "id" | "source"> & { id?: string };
+    scope?: "local";
+  }) => Promise<{ rule_id: string; source: RuleSource }>;
+  onDeletePermissionRule?: (args: {
+    rule_id: string;
+    scope?: "local";
+  }) => Promise<{ deleted: boolean }>;
+  onListPermissionRules?: (args: {
+    scope?: RuleSource;
+  }) => Promise<{ rules: Rule[] }>;
+  onPermissionDecide?: (args: {
+    prompt_id: string;
+    effect: "allow" | "deny" | "always_allow";
+    reason?: string;
+  }) => Promise<{ ack: boolean }>;
   /**
    * Called after a session-mutation command (`new_session`, `switch_session`,
    * `fork`) changed `currentSessionId`. The caller wires this to
@@ -315,6 +340,59 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const payload: { task_id: string; signal?: "SIGTERM" | "SIGKILL" } = { task_id };
       if (args.signal === "SIGTERM" || args.signal === "SIGKILL") payload.signal = args.signal;
       return ctx.onBashTaskKill(payload);
+    },
+
+    // ---------------------------------------------------- S05 — permissions
+    async set_permission_mode(args, ctx) {
+      requireGraphHook(ctx.onSetPermissionMode, "set_permission_mode");
+      const mode = args.mode;
+      const allowed: PermissionMode[] = ["auto", "interactive", "plan", "deny", "allow"];
+      if (typeof mode !== "string" || !(allowed as string[]).includes(mode)) {
+        throw new Error(`invalid permission mode: ${String(mode)}`);
+      }
+      return ctx.onSetPermissionMode({ mode: mode as PermissionMode });
+    },
+    async set_permission_rule(args, ctx) {
+      requireGraphHook(ctx.onSetPermissionRule, "set_permission_rule");
+      if (typeof args.rule !== "object" || args.rule === null) {
+        throw new Error('"rule" is required (object)');
+      }
+      const scope = args.scope === "local" ? "local" : "local";
+      return ctx.onSetPermissionRule({
+        rule: args.rule as Omit<Rule, "id" | "source"> & { id?: string },
+        scope,
+      });
+    },
+    async delete_permission_rule(args, ctx) {
+      requireGraphHook(ctx.onDeletePermissionRule, "delete_permission_rule");
+      const rule_id = typeof args.rule_id === "string" ? args.rule_id : "";
+      if (!rule_id) throw new Error('"rule_id" is required');
+      const scope = args.scope === "local" ? "local" : "local";
+      return ctx.onDeletePermissionRule({ rule_id, scope });
+    },
+    async list_permission_rules(args, ctx) {
+      requireGraphHook(ctx.onListPermissionRules, "list_permission_rules");
+      const scope =
+        args.scope === "cli" || args.scope === "local" || args.scope === "project" ||
+        args.scope === "user" || args.scope === "managed" || args.scope === "builtin"
+          ? (args.scope as RuleSource)
+          : undefined;
+      return ctx.onListPermissionRules(scope !== undefined ? { scope } : {});
+    },
+    async permission_decide(args, ctx) {
+      requireGraphHook(ctx.onPermissionDecide, "permission_decide");
+      const prompt_id = typeof args.prompt_id === "string" ? args.prompt_id : "";
+      if (!prompt_id) throw new Error('"prompt_id" is required');
+      const effect = args.effect;
+      if (effect !== "allow" && effect !== "deny" && effect !== "always_allow") {
+        throw new Error(`invalid effect: ${String(effect)}`);
+      }
+      const payload: { prompt_id: string; effect: "allow" | "deny" | "always_allow"; reason?: string } = {
+        prompt_id,
+        effect,
+      };
+      if (typeof args.reason === "string") payload.reason = args.reason;
+      return ctx.onPermissionDecide(payload);
     },
   };
 }
