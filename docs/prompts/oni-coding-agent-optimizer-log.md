@@ -36,7 +36,7 @@
 | 1 | Wire skills into live turn via SDK + AgentRuntime + main.ts | 2026-04-12 | 1 | 1b6a18a | Scoped to skills-path only; settings-path split out as #1a |
 | 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | 1c92487 | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
 | 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | 4de82e4 | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
-| 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | _pending_ | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
+| 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | 4c66446 | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -48,7 +48,7 @@
 ## Session History
 
 ### Session 4 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(4): restart Pregel execution pointer between turns
+- **Commit:** 4c66446 opt(4): restart Pregel execution pointer between turns
 - **Backlog item:** #2a — Multi-turn Pregel restart — **COMPLETED**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 0 inline.
