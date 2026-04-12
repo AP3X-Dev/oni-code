@@ -50,4 +50,13 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 8: leaf_entry_id column on sessions table (G5)
+**Skill:** autonomous-advisor (implementer)
+**Question:** PRP §5.3 prescribes `sessions(id, name, cwd, model, message_count, created_at, updated_at)` but §5.4 requires `navigate_tree(thread_id, target_entry_id)` to "set leaf". Where does the current-leaf pointer live?
+**Advisor decided:** Add a nullable `leaf_entry_id TEXT` column to `sessions`. Alternatives considered: (a) derive leaf from max(created_at) on entries — breaks after a navigateTree rewind; (b) store leaf in a separate pointer table — same data, more joins. Nothing in the PRP forbids an extra column, and "leaf" is a session-level concept, so colocating it on the session row is the cleanest shape.
+**Reasoning:** PRP §19 preservation list doesn't mention the schema, and §5.4 explicitly demands a leaf concept. A dedicated column removes a whole class of reconstruction bugs.
+**Applied in:** `packages/coding-agent/src/session-store.ts` (schema migration + `getLeaf`/`navigateTree`/`branch` write the column).
+
+---
+
 _Append new decisions below as they occur during loop iterations._
