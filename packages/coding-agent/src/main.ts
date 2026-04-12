@@ -7,6 +7,13 @@ import { runSubcommand } from "./subcommands/index.js";
 import { SessionStore } from "./session-store.js";
 import { getConfig } from "./config.js";
 import { BUILTIN_PROVIDERS, flattenRegistry } from "./providers.js";
+import { ToolHost } from "./tool-host.js";
+import { registerBuiltinTools } from "./tools/index.js";
+import { compileCodingAgentGraph } from "./graph.js";
+import { AgentRuntime, wireRpcContext } from "./runtime.js";
+import { createRpcHandlers, runRpcServer, type RpcContext, type RpcEvent } from "./modes/rpc.js";
+import { OutputGuard } from "./output-guard.js";
+import type { LLMStreamDriver } from "./llm-driver.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_JSON_PATH = join(HERE, "..", "package.json");
@@ -50,11 +57,163 @@ function defaultIO(): MainIO {
   };
 }
 
+export type RunDeps = {
+  /** Optional driver override (tests pass a MockDriver here; production resolves from auth). */
+  driver?: LLMStreamDriver;
+  /** Optional stdin stream for rpc mode (tests provide a mock async iterable). */
+  stdinLines?: AsyncIterable<string>;
+  /** Optional override for cwd + configRoot (tests set to tmp dirs). */
+  cwd?: string;
+  configRoot?: string;
+  /** Optional thread id for the turn; defaults to a random uuid. */
+  threadId?: string;
+};
+
+async function runPrintTurn(
+  args: ReturnType<typeof parseArgs>,
+  io: MainIO,
+  deps: RunDeps,
+  format: "text" | "json",
+): Promise<ExitCode> {
+  const prompt = args.initialMessage ?? "";
+  if (!prompt) {
+    io.stderr.write("oni: print mode requires a prompt (e.g. `oni -p \"hello\"`)\n");
+    return 1;
+  }
+  if (!deps.driver) {
+    io.stderr.write(
+      "oni: no provider driver resolved. Supply an API key via --api-key / ANTHROPIC_API_KEY / OPENAI_API_KEY or `oni login`.\n",
+    );
+    return 2;
+  }
+  const cwd = deps.cwd ?? process.cwd();
+  const configRoot = deps.configRoot ?? getConfig().configRoot;
+  const toolHost = new ToolHost();
+  registerBuiltinTools(toolHost, { cwd });
+
+  const dbPath = join(configRoot, "sessions.db");
+  const store = new SessionStore(dbPath);
+  try {
+    const session = store.create({ cwd, model: args.model ?? "mock", firstUserMessage: prompt });
+    const threadId = deps.threadId ?? session.id;
+
+    const { compiled, checkpointer } = await compileCodingAgentGraph({
+      toolHost,
+      driver: deps.driver,
+      cwd,
+      configRoot,
+      modelName: args.model ?? "mock",
+      thinkingLevel: args.thinking ?? "off",
+      sessionStore: store,
+      threadId,
+      dbPath,
+    });
+    try {
+      const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
+      if (format === "json") guard.emit({ type: "message_start" });
+      const runtime = new AgentRuntime({
+        compiled: compiled as unknown as import("./runtime.js").CompiledGraphLike,
+        threadId,
+        emit: (event: RpcEvent) => {
+          if (format === "text") {
+            if (event.type === "text_delta" && typeof event.text === "string") {
+              io.stdout.write(event.text);
+            }
+            return;
+          }
+          guard.emit(event);
+        },
+      });
+      await runtime.prompt({ text: prompt });
+      if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
+      guard.close();
+    } finally {
+      checkpointer.close();
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: RunDeps): Promise<ExitCode> {
+  void args;
+  if (!deps.driver) {
+    io.stderr.write("oni: rpc mode requires a provider driver — supply --api-key or a provider env var.\n");
+    return 2;
+  }
+  const cwd = deps.cwd ?? process.cwd();
+  const configRoot = deps.configRoot ?? getConfig().configRoot;
+  const toolHost = new ToolHost();
+  registerBuiltinTools(toolHost, { cwd });
+
+  const dbPath = join(configRoot, "sessions.db");
+  const store = new SessionStore(dbPath);
+  try {
+    const session = store.create({ cwd, model: "mock" });
+    const threadId = deps.threadId ?? session.id;
+
+    const { compiled, checkpointer } = await compileCodingAgentGraph({
+      toolHost,
+      driver: deps.driver,
+      cwd,
+      configRoot,
+      modelName: "mock",
+      thinkingLevel: "off",
+      sessionStore: store,
+      threadId,
+      dbPath,
+    });
+    try {
+      const flat = flattenRegistry(BUILTIN_PROVIDERS);
+      const ctx: RpcContext = {
+        sessionStore: store,
+        currentSessionId: session.id,
+        modelRegistry: flat,
+        autoCompaction: true,
+        autoRetry: true,
+        currentModel: null,
+        currentThinking: "off",
+      };
+      const runtime = new AgentRuntime({
+        compiled: compiled as unknown as import("./runtime.js").CompiledGraphLike,
+        threadId,
+        emit: (event: RpcEvent) => ctx.emitEvent?.(event),
+      });
+      wireRpcContext(ctx, runtime);
+
+      await runRpcServer({
+        stdin: deps.stdinLines ?? readProcessStdinLines(),
+        stdout: io.stdout,
+        ctx,
+        handlers: createRpcHandlers(),
+      });
+    } finally {
+      checkpointer.close();
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function* readProcessStdinLines(): AsyncIterable<string> {
+  const rl = await import("node:readline");
+  const iface = rl.createInterface({ input: process.stdin });
+  for await (const line of iface) {
+    yield line;
+  }
+}
+
 /**
  * Pure entry point — returns the intended exit code instead of calling
  * process.exit, so tests can drive it directly.
  */
-export async function run(argv: string[], io: MainIO = defaultIO()): Promise<ExitCode> {
+export async function run(
+  argv: string[],
+  io: MainIO = defaultIO(),
+  deps: RunDeps = {},
+): Promise<ExitCode> {
   const args = parseArgs(argv);
 
   // Emit any deferred-flag warnings to stderr immediately.
@@ -151,8 +310,20 @@ export async function run(argv: string[], io: MainIO = defaultIO()): Promise<Exi
   }
 
   const decision = decideMode({ args, stdoutIsTTY: io.stdoutIsTTY });
+
+  if (decision.mode === "print") {
+    return runPrintTurn(args, io, deps, decision.printFormat ?? "text");
+  }
+  if (decision.mode === "rpc") {
+    return runRpcTurn(args, io, deps);
+  }
+
+  // Interactive mode still routes to the G22 Ink component layer, which
+  // requires a live TTY + keyboard harness we can't drive headlessly. When a
+  // driver is provided we can at least print a stub; without one, keep the
+  // legacy "not yet implemented" error.
   io.stderr.write(
-    `oni: mode "${decision.mode}"${decision.printFormat ? `/${decision.printFormat}` : ""} is not yet implemented (tracked in IMPLEMENTATION_PLAN.md)\n`,
+    `oni: mode "${decision.mode}" needs a TTY session — use -p for one-shot or --mode rpc for protocol mode.\n`,
   );
   return 2;
 }

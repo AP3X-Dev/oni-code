@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { run, type MainIO } from "../src/main.js";
+import { MockDriver } from "../src/llm-driver.js";
 
 function captureIO(tty = false): { io: MainIO; stdout: () => string; stderr: () => string } {
   let out = "";
@@ -78,25 +82,34 @@ describe("run (exit-code semantics)", () => {
     expect(cap.stdout()).not.toContain("gpt-4o");
   });
 
-  it("print mode → 2 (not yet implemented stub)", async () => {
+  it("print mode without a driver → 2 with guidance", async () => {
     const cap = captureIO();
     const code = await run(["-p", "hello"], cap.io);
     expect(code).toBe(2);
-    expect(cap.stderr()).toMatch(/mode "print"/);
+    expect(cap.stderr()).toMatch(/no provider driver/);
   });
 
-  it("rpc mode → 2 (not yet implemented stub)", async () => {
+  it("print mode with no prompt text → 1", async () => {
+    const cap = captureIO();
+    const code = await run(["-p"], cap.io, {
+      driver: new MockDriver([[{ type: "stop", reason: "end_turn" }]]),
+    });
+    expect(code).toBe(1);
+    expect(cap.stderr()).toMatch(/requires a prompt/);
+  });
+
+  it("rpc mode without a driver → 2", async () => {
     const cap = captureIO();
     const code = await run(["--mode", "rpc"], cap.io);
     expect(code).toBe(2);
-    expect(cap.stderr()).toMatch(/mode "rpc"/);
+    expect(cap.stderr()).toMatch(/rpc mode requires a provider driver/);
   });
 
-  it("interactive (TTY) → 2 (not yet implemented stub)", async () => {
+  it("interactive (TTY) still refuses without wiring → 2", async () => {
     const cap = captureIO(true);
     const code = await run(["hello"], cap.io);
     expect(code).toBe(2);
-    expect(cap.stderr()).toMatch(/mode "interactive"/);
+    expect(cap.stderr()).toMatch(/TTY session/);
   });
 
   it("--export emits a warning to stderr", async () => {
