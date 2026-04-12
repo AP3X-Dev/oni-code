@@ -52,11 +52,30 @@ describe("run (exit-code semantics)", () => {
     expect(code).toBe(1);
   });
 
-  it("subcommand → 2 (not yet implemented stub)", async () => {
+  it("subcommand sessions → 0 with output (real dispatch)", async () => {
     const cap = captureIO();
     const code = await run(["sessions"], cap.io);
-    expect(code).toBe(2);
-    expect(cap.stderr()).toContain("sessions");
+    // Either 0 (no sessions message) or 0 (table). The real check is that we
+    // stopped stubbing.
+    expect(code).toBe(0);
+    // stdout carries the sessions listing ("no sessions" is the empty default).
+    expect(cap.stdout().length).toBeGreaterThan(0);
+  });
+
+  it("--list-models → 0 and lists built-in providers", async () => {
+    const cap = captureIO();
+    const code = await run(["--list-models"], cap.io);
+    expect(code).toBe(0);
+    expect(cap.stdout()).toContain("anthropic/");
+    expect(cap.stdout()).toContain("openai/");
+  });
+
+  it("--list-models sonnet filters", async () => {
+    const cap = captureIO();
+    const code = await run(["--list-models", "sonnet"], cap.io);
+    expect(code).toBe(0);
+    expect(cap.stdout()).toContain("sonnet");
+    expect(cap.stdout()).not.toContain("gpt-4o");
   });
 
   it("print mode → 2 (not yet implemented stub)", async () => {

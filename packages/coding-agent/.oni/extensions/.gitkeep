@@ -1,0 +1,2 @@
+Drop extension files here. Each .ts/.js module exports `default function setup(api: ExtensionAPI)`.
+See src/extensions/api.ts and src/types.ts ExtensionAPI for the surface.

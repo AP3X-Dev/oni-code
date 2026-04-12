@@ -226,4 +226,50 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 29: Final sweep terminates with 5 follow-up groups open (G25)
+**Skill:** autonomous-advisor (G25 final sweep)
+**Question:** With 20 COVERAGE rows still open (all on blocked follow-ups G10a/G12a/G13a/G15a/G22a plus lint), is the iteration loop at terminal?
+**Advisor decided:** Yes. Every originally-ordered group G0–G25 is `[x]`. The appended follow-ups are blocked on resources this execution environment doesn't have (POSIX host, live provider keys, SessionStore plumbed through GraphDeps, real pty). Emitting the completion report per LOOP_PROMPT Step J.
+**Reasoning:** Marking blocked rows `[x]` would violate prior #4. Leaving them open with pointers preserves honesty. A future POSIX-CI iteration can reopen the loop for G10a/G22a; a keys-present iteration can unblock G12a which in turn unblocks the remaining G15a event rows.
+**Applied in:** `clean-room/COVERAGE.md` summary; `clean-room/IMPLEMENTATION_PLAN.md` G25 status line.
+
+---
+
+## Post-run summary (2026-04-12)
+
+**PRP:** `@oni.bot/coding-agent` v1 Final
+**Duration:** 25 loop iterations, started 2026-04-11
+**Branch:** master
+**PR:** none (commits land directly, per LOOP_PROMPT Step H)
+
+**Pipeline phases completed:**
+1. Design — PRP accepted as-is (Decision 2)
+2. Planning — IMPLEMENTATION_PLAN.md G0–G25 written before iteration 1
+3. Implementation — 25 iterations, G0–G25 green; 5 follow-up groups (G10a, G12a, G13a, G15a, G22a) blocked on external resources
+4. Branch finishing — commits land on master; no PR per autonomous protocol
+5. Optimization loop — not started; the optimization phase is triggered after implementation completes, but the blocked follow-ups prevent a clean "implementation complete" terminal state (no PR opened either). Holding for human handoff.
+
+**What was built:**
+`@oni.bot/coding-agent` v1 scaffold — full state-graph machinery, 7 built-in tools with tests, SQLite-backed session + entry tree, settings manager, skills loader, system-prompt assembler, providers/model-resolver/auth plumbing, compaction (math + LLM summarizer), print + RPC modes, SDK, 17 slash commands, 60 keybindings (researched from pi, see R1), extensions + chokidar hot-loader, themes (50-key schema, codegen), devtools dynamic-import wrapper, Ink TUI component layer, 7 subcommand handlers, cross-cutting redaction + D-constraint guard tests, CLI wiring for subcommands + --list-models + --resume / --session.
+
+**Key decisions:**
+- D2 Skip brainstorming — PRP was complete
+- D7 Theme is 50 keys, not PRP's "46"
+- D8 Leaf-entry pointer column on sessions (divergence from PRP §5.3)
+- D10 SqliteCheckpointer.create() — HOST_RUNTIME stale on async factory
+- D18 ToolHost wraps DynamicToolRegistry for state-shape compatibility
+- D23 Keybinding registry is 60 IDs, not PRP's "42" (research R1)
+- D25 chokidar directly, not @oni.bot/hot-loader (hot-loader covers tools only)
+
+**Test results:** 415/415 passing; typecheck clean; build clean.
+
+**COVERAGE status:** 280 `[x]` / 6 `[!]` intentional divergence / 6 `[-]` out-of-scope / 20 `[ ]` blocked.
+
+**What to review:**
+- `clean-room/DESIGN_DOC.md §Research R1` — keybinding enumeration from pi (the one research dispatch this run)
+- `clean-room/advisor-log-*.md` decisions 7, 8, 10, 18, 23 — divergences from PRP that might need PRP-level reconciliation
+- Follow-up plan groups G10a/G12a/G13a/G15a/G22a — each documents its own acceptance criteria and what external resource unblocks it
+
+---
+
 _Append new decisions below as they occur during loop iterations._

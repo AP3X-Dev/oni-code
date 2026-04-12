@@ -1,0 +1,3 @@
+Drop skill .md files here, or subdirectories containing SKILL.md.
+Frontmatter: name (lowercase-hyphen, <=64 chars, matches dir/filename),
+description (required, <=1024 chars), disable-model-invocation (optional bool).
