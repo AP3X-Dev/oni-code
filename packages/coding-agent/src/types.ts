@@ -236,6 +236,17 @@ export type Settings = {
      * Values > 0 are reserved for a future "undo history" slice.
      */
     preserve_ledger_turns: number;
+    // S03 — freshness + exact-match + verify
+    /** Freshness guard mode for `edit_file`: `"strict"` rejects stale edits, `"warn"` emits an event and proceeds, `"off"` skips the guard. */
+    freshness_mode: "strict" | "warn" | "off";
+    /** TTL (ms) after which a freshness entry is treated as missing. `0` = never expires. */
+    freshness_ttl_ms: number;
+    /** Two-layer fuzzy opt-in — when `true`, per-call `allow_fuzzy: true` can fall back to normalized matching. Default `false`: exact match only. */
+    allow_fuzzy: boolean;
+    /** When `true`, post-write hash-compare mismatches classify as `"unrecoverable"` and halt the turn. Default `false` = `"recoverable"`. */
+    verify_fatal: boolean;
+    /** Files above this byte cap skip sha256 capture at freshness time; strict mode falls back to mtime-only for them. */
+    max_freshness_file_bytes: number;
   };
 };
 
