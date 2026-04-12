@@ -77,4 +77,27 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 11: edit_file fuzzy-match normalization classes (G9)
+**Skill:** autonomous-advisor (implementer)
+**Question:** PRP §4.3 says fuzzy match on "trailing-whitespace strip + smart-quote/dash/unicode-space normalization" but doesn't enumerate the exact character sets.
+**Advisor decided:** Conservative ASCII-folding set (see `src/tools/edit.ts normalize()`):
+- Smart single quote family → ' (U+2018 2019 201A 201B 2039 203A 2032)
+- Smart double quote family → " (U+201C 201D 201E 201F 00AB 00BB 2033)
+- Dash variants → - (U+2010 2011 2012 2013 2014 2015 2043 2212 2E3A 2E3B)
+- Unicode space separators → ASCII space (U+00A0 1680 2000-200A 202F 205F 3000)
+- Trailing whitespace stripped per line (but newlines preserved)
+**Reasoning:** Covers the most common paste-from-document cases (Word/Google Docs curly quotes, em/en-dashes, nbsp) without destroying information. Left-brace/right-brace, arrows, and multiplication signs intentionally NOT normalized — they're semantically distinct from ASCII.
+**Applied in:** `packages/coding-agent/src/tools/edit.ts`.
+
+### Decision 12: grep/find degrade gracefully when rg/fd are absent (G9)
+**Skill:** autonomous-advisor (implementer)
+**Question:** CI host may lack ripgrep/fd. How should the tools behave?
+**Advisor decided:**
+- `grep_files`: rg missing → structured `ERG_NOT_FOUND` error with install URL (PRP §4.5 mandated "fail with install hint").
+- `find_files`: try fd first; ENOENT or non-zero exit → fall through silently to the JS minimatch walk. Both paths tested; fd detection failure should not surface to the LLM.
+**Reasoning:** grep has no sensible JS fallback within v1 scope (would require a regex engine matching rg's pattern semantics); find has a simple, adequate JS walk.
+**Applied in:** `src/tools/grep.ts`, `src/tools/find.ts`.
+
+---
+
 _Append new decisions below as they occur during loop iterations._

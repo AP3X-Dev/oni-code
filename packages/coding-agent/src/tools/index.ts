@@ -2,6 +2,9 @@ import { DynamicToolRegistry } from "@oni.bot/core/registry";
 import { readFile } from "./read.js";
 import { writeFile } from "./write.js";
 import { listDir } from "./ls.js";
+import { editFile } from "./edit.js";
+import { grepFiles } from "./grep.js";
+import { findFiles } from "./find.js";
 
 const READ_PARAMETERS = {
   type: "object",
@@ -30,6 +33,54 @@ const LS_PARAMETERS = {
     path: { type: "string", description: "Directory to list (default: cwd)" },
     limit: { type: "integer", description: "Max entries returned (default 500)", minimum: 1 },
   },
+  additionalProperties: false,
+};
+
+const EDIT_PARAMETERS = {
+  type: "object",
+  properties: {
+    path: { type: "string", description: "File to edit" },
+    edits: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          old_text: { type: "string" },
+          new_text: { type: "string" },
+        },
+        required: ["old_text", "new_text"],
+        additionalProperties: false,
+      },
+      minItems: 1,
+    },
+  },
+  required: ["path", "edits"],
+  additionalProperties: false,
+};
+
+const GREP_PARAMETERS = {
+  type: "object",
+  properties: {
+    pattern: { type: "string", description: "Regex (or literal if literal=true) to match" },
+    path: { type: "string", description: "Root path (default cwd)" },
+    glob: { type: "string", description: "Glob filter, e.g. *.ts" },
+    ignore_case: { type: "boolean" },
+    literal: { type: "boolean", description: "Treat pattern as a literal string" },
+    context: { type: "integer", description: "Lines of context before/after", minimum: 0 },
+    limit: { type: "integer", description: "Max matching lines (default 100)", minimum: 1 },
+  },
+  required: ["pattern"],
+  additionalProperties: false,
+};
+
+const FIND_PARAMETERS = {
+  type: "object",
+  properties: {
+    pattern: { type: "string", description: "Glob pattern (minimatch) to match file paths" },
+    path: { type: "string", description: "Root path (default cwd)" },
+    limit: { type: "integer", description: "Max results (default 1000)", minimum: 1 },
+  },
+  required: ["pattern"],
   additionalProperties: false,
 };
 
@@ -65,7 +116,31 @@ export function registerBuiltinTools(
     { description: "List the entries in a directory, directories suffixed with /", parameters: LS_PARAMETERS },
   );
 
+  registry.register(
+    "edit_file",
+    async (args) =>
+      editFile({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof editFile>[0]),
+    {
+      description: "Apply one or more text replacements to a file (exact match; fuzzy fallback for whitespace/quotes/dashes)",
+      parameters: EDIT_PARAMETERS,
+    },
+  );
+
+  registry.register(
+    "grep_files",
+    async (args) =>
+      grepFiles({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof grepFiles>[0]),
+    { description: "Search file contents with ripgrep", parameters: GREP_PARAMETERS },
+  );
+
+  registry.register(
+    "find_files",
+    async (args) =>
+      findFiles({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof findFiles>[0]),
+    { description: "Find files matching a glob pattern", parameters: FIND_PARAMETERS },
+  );
+
   return registry;
 }
 
-export { readFile, writeFile, listDir };
+export { readFile, writeFile, listDir, editFile, grepFiles, findFiles };

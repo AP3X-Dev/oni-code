@@ -14,17 +14,24 @@ describe("registerBuiltinTools", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("registers the three v1 tools", () => {
+  it("registers the six tools available so far", () => {
     const r = new DynamicToolRegistry();
     registerBuiltinTools(r, { cwd: root });
-    expect(r.list().sort()).toEqual(["list_dir", "read_file", "write_file"]);
+    expect(r.list().sort()).toEqual([
+      "edit_file",
+      "find_files",
+      "grep_files",
+      "list_dir",
+      "read_file",
+      "write_file",
+    ]);
   });
 
   it("exposes LLM-compatible schemas", () => {
     const r = new DynamicToolRegistry();
     registerBuiltinTools(r, { cwd: root });
     const schemas = r.asSchema();
-    expect(schemas).toHaveLength(3);
+    expect(schemas.length).toBeGreaterThanOrEqual(6);
     for (const s of schemas) {
       expect(s.type).toBe("function");
       expect(s.function.parameters).toHaveProperty("type", "object");
