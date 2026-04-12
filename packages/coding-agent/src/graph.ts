@@ -5,6 +5,8 @@ import type { ToolHost } from "./tool-host.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { ThinkingLevel } from "./types.js";
 import type { SessionStore } from "./session-store.js";
+import type { makeTimer } from "./timing.js";
+import type { SystemPromptCache } from "./system-prompt-cache.js";
 import { makeSystemPromptBuilderNode } from "./nodes/system-prompt-builder.js";
 import { makeLLMCallNode } from "./nodes/llm-call.js";
 import { makeToolExecutorNode } from "./nodes/tool-executor.js";
@@ -23,6 +25,23 @@ export type GraphDeps = {
   sessionStore?: SessionStore;
   /** Optional threadId override; defaults to the runtime's ONIConfig.threadId. */
   threadId?: string;
+  /**
+   * Shared signal ref written by the runtime at prompt start. llm-call reads
+   * it so `runtime.abort()` cancels upstream driver calls (Item #4c).
+   */
+  signalRef?: { signal: AbortSignal | undefined };
+  /**
+   * Optional timer (from `makeTimer()`). When provided, each node wraps its
+   * main body in `timer.start(phase)` / stop so `ONI_TIMING=1` produces a
+   * per-phase log (Item #8).
+   */
+  timer?: ReturnType<typeof makeTimer>;
+  /**
+   * Optional per-session system-prompt cache (Item #9). When provided, the
+   * system-prompt-builder node reuses the cached result across turns with
+   * mtime-based invalidation.
+   */
+  systemPromptCache?: SystemPromptCache;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -43,13 +62,23 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     modelName: deps.modelName,
     thinkingLevel: deps.thinkingLevel,
     ...(deps.cliFlags ? { cliFlags: deps.cliFlags } : {}),
+    ...(deps.systemPromptCache ? { cache: deps.systemPromptCache } : {}),
   }));
   graph.addNode("llm_call", makeLLMCallNode({
     driver: deps.driver,
     modelName: deps.modelName,
     thinkingLevel: deps.thinkingLevel,
+    ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+    ...(deps.threadId ? { threadId: deps.threadId } : {}),
+    ...(deps.signalRef ? { signalRef: deps.signalRef } : {}),
+    ...(deps.timer ? { timer: deps.timer } : {}),
   }));
-  graph.addNode("tool_executor", makeToolExecutorNode({ toolHost: deps.toolHost }));
+  graph.addNode("tool_executor", makeToolExecutorNode({
+    toolHost: deps.toolHost,
+    ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
+    ...(deps.threadId ? { threadId: deps.threadId } : {}),
+    ...(deps.timer ? { timer: deps.timer } : {}),
+  }));
   graph.addNode("hitl", makeHITLNode());
   graph.addNode("compaction", makeCompactionNode({
     driver: deps.driver,

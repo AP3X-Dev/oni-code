@@ -283,3 +283,40 @@ Explicit `exit N` inside user commands terminates the persistent shell (same as 
 ---
 
 _Append new decisions below as they occur during loop iterations._
+
+---
+
+## Decision 31 — `settings.system_prompt.{override,append}` is a PRP-extension Settings field
+
+**Context:** Optimizer session 2 (Item #1a) needed a real `Settings` field for `buildSystemPrompt` to consume so the settings-path wiring established in Item #1 could be asserted via a live-path test. Pi-mono's precedent (IMPROVEMENTS.md A13) exposes system-prompt override + append via CLI flags only (`--system-prompt` / `--append-system-prompt`) — there is no equivalent Settings field in pi.
+
+**Decision:** Introduce `system_prompt?: { override?: string; append?: string }` on `Settings`.
+
+**Why:** (1) Settings is the right home for per-project overrides stored in `.oni/settings.json`; the CLI-flag-only surface is inadequate for project defaults. (2) Keeping settings + flags + file-based APPEND_SYSTEM as three distinct layers yields a clean precedence chain: `flags > settings > files > default`. (3) The field is optional and snake_case, consistent with the rest of `Settings`.
+
+**Precedence as implemented:**
+- Base: `flags.systemPrompt` > `settings.system_prompt.override` > `<configRoot>/SYSTEM.md` > `.oni/SYSTEM.md` > `DEFAULT_SYSTEM_PROMPT`
+- Append chain: global `APPEND_SYSTEM.md` → project `APPEND_SYSTEM.md` → `settings.system_prompt.append` → `flags.appendSystemPrompt` (flag always trumps settings)
+
+**Applied in:** `src/types.ts` (Settings type), `src/defaults.ts` (default undefined), `src/system-prompt.ts:116` (builder consumes both fields), `test/system-prompt.test.ts` (3 unit precedence tests), `test/integration/session-context.test.ts` (3 live-path asserts).
+
+---
+
+## Decision 32 — `restartThreadForNextTurn()`: reset Pregel `nextNodes` between chat turns
+
+**Context:** Optimizer session 3 (Item #2) wrote the originally-planned 2-turn integration test first and it failed — the second `session.prompt()` yielded only `turn_start`/`turn_end` with no LLM call. Session 4 (Item #2a) traced the root cause and landed a fix.
+
+**Root cause (from `node_modules/@oni.bot/core/dist/pregel/streaming.js:39-59`):** after a turn, the Pregel runner saves a checkpoint with `nextNodes: ["__end__"]`. On the next `compiled.stream()` call with the same `threadId`, `streamSupersteps()` loads the checkpoint: `state = applyUpdate(channels, cp.state, input)` merges the new user message via the messagesChannel reducer, BUT `pendingNodes = cp.nextNodes = ["__end__"]`. The main superstep loop exits immediately because there's no executable work — the user's new message is silently dropped.
+
+**Decision:** Add a small helper `restartThreadForNextTurn()` in `src/thread-ops.ts` that, when called before each `stream()`, checks if the current checkpoint's `nextNodes` is terminal (empty or `["__end__"]`) and rewrites it to `["system_prompt_builder"]` (the graph's entry-successor). State is preserved as-is — message history accumulates across turns via the messagesChannel reducer.
+
+**Why this over alternatives:**
+- **Delete checkpoint + inject full history each turn:** loses the "resume crash recovery" benefit; fights the checkpointer's design.
+- **Fresh threadId per turn:** breaks session continuity for SessionStore, checkpointer history, HITL resume, and the `threadId`-keyed entry tree.
+- **Recompile per turn:** wasteful; `SqliteCheckpointer.create()` is async and holds DB connections.
+- **Add END→START loopback edge in the graph:** requires a decision node that can distinguish "done" from "new input arrived" at graph-build time; conflicts with the clean `routeAfterLLM` contract.
+- **Reset `nextNodes` in-place:** cheapest (O(1) DB write), preserves all other semantics, leaves the checkpointer/state/channels untouched.
+
+**Implication:** The entry node name (`"system_prompt_builder"`) is now hardcoded in `thread-ops.ts` as `GRAPH_ENTRY_NODE`. Any graph-topology refactor that changes the START→successor edge must update this constant. The `graph.ts addEdge(START, "system_prompt_builder")` line and `GRAPH_ENTRY_NODE` are logically coupled.
+
+**Applied in:** `src/thread-ops.ts` (new), `src/runtime.ts` (AgentRuntime accepts checkpointer dep, calls helper pre-stream), `src/sdk.ts` (promptStream accepts checkpointer, calls helper pre-stream), `src/main.ts` (wires checkpointer into AgentRuntime for both print + rpc modes), `test/integration/session-tree.test.ts` (multi-turn assertion restored).

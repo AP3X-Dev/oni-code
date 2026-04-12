@@ -2,6 +2,7 @@ import type { NodeFn } from "@oni.bot/core";
 import { buildSystemPrompt } from "../system-prompt.js";
 import type { CodingAgentState } from "../state.js";
 import type { ToolHost } from "../tool-host.js";
+import type { SystemPromptCache } from "../system-prompt-cache.js";
 import type { ThinkingLevel } from "../types.js";
 
 export type SystemPromptBuilderDeps = {
@@ -11,6 +12,11 @@ export type SystemPromptBuilderDeps = {
   modelName: string;
   thinkingLevel: ThinkingLevel;
   cliFlags?: { systemPrompt?: string; appendSystemPrompt?: string };
+  /**
+   * Per-session system-prompt cache (Item #9). When provided, repeated turns
+   * with identical file contents skip the disk walk.
+   */
+  cache?: SystemPromptCache;
 };
 
 /**
@@ -33,7 +39,7 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
       },
     }));
 
-    const system = await buildSystemPrompt({
+    const buildInput = {
       cwd: deps.cwd,
       configRoot: deps.configRoot,
       settings: state.settings,
@@ -42,7 +48,10 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
       flags: deps.cliFlags ?? {},
       modelName: deps.modelName,
       thinkingLevel: deps.thinkingLevel,
-    });
+    };
+    const system = deps.cache
+      ? await deps.cache.get(buildInput, buildSystemPrompt)
+      : await buildSystemPrompt(buildInput);
 
     return {
       system_prompt: system,

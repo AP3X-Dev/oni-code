@@ -106,6 +106,13 @@ export class BashController {
 
   private persistentShell: ChildProcess | null = null;
   private persistentQueue: Promise<unknown> = Promise.resolve();
+  /**
+   * Fresh AbortController per in-flight `exec()`. Composed with the caller's
+   * `args.signal` via AbortSignal.any() — either source triggers child kill.
+   * `abortCurrent()` fires this controller for external cancellation (e.g.
+   * the RPC `abort_bash` hook — Item #4a).
+   */
+  private _currentAborter: AbortController | null = null;
 
   constructor(opts: BashControllerOptions = {}) {
     this.cwd = opts.cwd ?? process.cwd();
@@ -113,6 +120,15 @@ export class BashController {
     this.persistent = Boolean(opts.persistent);
     if (opts.shellPath !== undefined) this.shellPath = opts.shellPath;
     if (opts.shellCommandPrefix !== undefined) this.shellCommandPrefix = opts.shellCommandPrefix;
+  }
+
+  /**
+   * Cancel the currently in-flight `exec()` call, if any. No-op otherwise.
+   * Wired by the RPC `abort_bash` command so users can kill a long-running
+   * shell command without aborting the entire turn (Item #4a).
+   */
+  abortCurrent(): void {
+    this._currentAborter?.abort();
   }
 
   /** Terminate the long-lived shell (if any). Safe to call multiple times. */
@@ -128,8 +144,21 @@ export class BashController {
   }
 
   async exec(args: BashArgs): Promise<CoreToolResult> {
-    if (this.persistent) return this.execPersistent(args);
-    return this.execFresh(args);
+    // Chain an internal AbortController with the caller's signal so
+    // `abortCurrent()` can cancel even when no external signal was passed.
+    const internal = new AbortController();
+    this._currentAborter = internal;
+    const composed =
+      args.signal !== undefined
+        ? AbortSignal.any([args.signal, internal.signal])
+        : internal.signal;
+    const withSignal: BashArgs = { ...args, signal: composed };
+    try {
+      if (this.persistent) return await this.execPersistent(withSignal);
+      return await this.execFresh(withSignal);
+    } finally {
+      if (this._currentAborter === internal) this._currentAborter = null;
+    }
   }
 
   /** Original per-call spawn path (unchanged behavior from G10). */

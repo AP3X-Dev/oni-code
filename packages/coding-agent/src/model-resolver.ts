@@ -62,11 +62,6 @@ function modelsAreEqual(a: ModelRecord, b: ModelRecord): boolean {
   return a.provider === b.provider && a.id === b.id;
 }
 
-function looksLikeAlias(id: string): boolean {
-  // Dated snapshots look like `-YYYYMMDD` or `-YYYY-MM-DD`.
-  return !/-\d{6,8}$/.test(id) && !/\d{4}-\d{2}-\d{2}/.test(id);
-}
-
 function matchesPattern(pattern: string, candidate: string): boolean {
   if (pattern === candidate) return true;
   if (pattern.includes("*") || pattern.includes("?") || pattern.includes("[")) {

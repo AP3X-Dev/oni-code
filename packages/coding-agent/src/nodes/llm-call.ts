@@ -1,16 +1,39 @@
 import type { NodeFn } from "@oni.bot/core";
-import { emitToken, getStreamWriter } from "@oni.bot/core";
+import { emitToken, getStreamWriter, getConfig as getRuntimeConfig } from "@oni.bot/core";
 import { aiMessage, type Message } from "@oni.bot/core/messages";
 import { randomUUID } from "node:crypto";
 import type { CodingAgentState } from "../state.js";
 import type { LLMStreamDriver, DriverEvent } from "../llm-driver.js";
+import type { SessionStore } from "../session-store.js";
+import type { makeTimer } from "../timing.js";
 import type { ThinkingLevel, ToolCall } from "../types.js";
 
 export type LLMCallDeps = {
   driver: LLMStreamDriver;
   modelName: string;
   thinkingLevel: ThinkingLevel;
+  /** Optional — when provided, each assistant message persists as a session entry. */
+  sessionStore?: SessionStore;
+  /** Optional thread-id override. When omitted, getConfig().threadId is used. */
+  threadId?: string;
+  /**
+   * Per-turn signal ref. The runtime writes a fresh `AbortSignal` into
+   * `signalRef.signal` at the start of each turn; this node reads it at
+   * stream setup so `runtime.abort()` cancels the upstream driver call
+   * (Item #4c).
+   */
+  signalRef?: { signal: AbortSignal | undefined };
+  /** Optional per-turn timer (Item #8). */
+  timer?: ReturnType<typeof makeTimer>;
 };
+
+function safeRuntimeThreadId(): string | undefined {
+  try {
+    return getRuntimeConfig()?.threadId;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Drain the driver stream into a single assistant message + pending tool
@@ -20,6 +43,7 @@ export type LLMCallDeps = {
  */
 export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
   return async (state) => {
+    const stopTimer = deps.timer?.start("llm_call");
     const writer = getStreamWriter();
     const aiId = randomUUID();
     let text = "";
@@ -27,12 +51,22 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
     let overflow = false;
     let stopReason: DriverEvent & { type: "stop" } | undefined;
 
+    // State-first: the runtime injects state.model/state.thinking_level per
+    // turn so RPC `set_model` / `set_thinking_level` commands take effect
+    // without recompiling the graph (Item #3). Fall back to compile-time
+    // deps when the runtime didn't inject (CLI one-shot, tests).
+    const effectiveModel = state.model !== "" ? state.model : deps.modelName;
+    const effectiveThinking =
+      state.thinking_level !== "" ? state.thinking_level : deps.thinkingLevel;
+
+    const signal = deps.signalRef?.signal;
     const iter = deps.driver.stream({
       system: state.system_prompt,
       messages: state.messages,
       tools: state.available_tools,
-      model: deps.modelName,
-      thinking: deps.thinkingLevel,
+      model: effectiveModel,
+      thinking: effectiveThinking,
+      ...(signal !== undefined ? { signal } : {}),
     });
 
     writer?.emit?.("message_start", { role: "assistant" });
@@ -72,6 +106,31 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
       }));
     }
 
+    // Persist an assistant message entry to the session tree. Best-effort:
+    // storage failures must not fail the turn. `parent_id` is the current
+    // leaf, which is the user entry appended by the runtime before stream().
+    if (deps.sessionStore) {
+      const threadId = deps.threadId ?? safeRuntimeThreadId();
+      if (threadId) {
+        try {
+          deps.sessionStore.appendEntry({
+            thread_id: threadId,
+            parent_id: deps.sessionStore.getLeaf(threadId),
+            kind: "message",
+            payload: {
+              role: "assistant",
+              content: text,
+              ...(pending.length > 0
+                ? { tool_calls: pending.map((t) => ({ id: t.id, name: t.name, args: t.args })) }
+                : {}),
+            },
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
+    }
+
     const patch: Partial<CodingAgentState> = {
       messages: [assistant],
       pending_tools: pending,
@@ -85,6 +144,7 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
       // treated as the first-in-turn, not a retry.
       patch.overflow_attempted = false;
     }
+    stopTimer?.();
     return patch;
   };
 }

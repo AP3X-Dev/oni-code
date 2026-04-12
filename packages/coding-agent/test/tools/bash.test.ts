@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { mkdtemp, rm, readFile as rfFs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

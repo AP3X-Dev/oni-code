@@ -110,7 +110,7 @@ async function pathExists(path: string): Promise<boolean> {
  * subdirectory containing a `SKILL.md` (the subdirectory name is the
  * expected name).
  */
-async function enumerateDir(dir: string, source: SkillSource): Promise<Array<{ path: string; name: string }>> {
+async function enumerateDir(dir: string, _source: SkillSource): Promise<Array<{ path: string; name: string }>> {
   const out: Array<{ path: string; name: string }> = [];
   let entries;
   try {

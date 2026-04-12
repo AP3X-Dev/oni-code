@@ -74,24 +74,34 @@ export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<Coding
       return { compact_needed: false, compact_reason: null };
     }
 
+    // Prefer state-level model/thinking (injected per-turn by the runtime so
+    // RPC set_model takes effect without recompiling — Item #3). Fallback
+    // to compile-time deps preserves existing test paths.
+    const effectiveModel =
+      state.model !== "" ? state.model : (deps.modelName ?? "summarizer");
+    const effectiveThinking =
+      state.thinking_level !== "" ? state.thinking_level : (deps.thinkingLevel ?? "off");
+
     const result = await compact({
       messages: [...state.messages],
       trigger,
       settings: state.settings,
       driver: deps.driver,
-      modelName: deps.modelName ?? "summarizer",
-      thinkingLevel: deps.thinkingLevel ?? "off",
+      modelName: effectiveModel,
+      thinkingLevel: effectiveThinking,
       ...(deps.customInstructions ? { customInstructions: deps.customInstructions } : {}),
     });
 
     // Persist a CompactionEntry to the session tree when a store is wired.
+    // Parent is the current leaf — a compaction is a child of the last
+    // pre-compaction entry, NOT a root (fixed in Item #2).
     if (deps.sessionStore) {
       const threadId = deps.threadId ?? resolveThreadId();
       if (threadId) {
         try {
           deps.sessionStore.appendEntry({
             thread_id: threadId,
-            parent_id: null,
+            parent_id: deps.sessionStore.getLeaf(threadId),
             kind: "compaction",
             payload: {
               trigger: result.trigger,

@@ -150,7 +150,7 @@ export function registerBuiltinSlashes(registry: SlashRegistry): SlashRegistry {
       name: "help",
       description: "List available slash commands",
       aliases: ["hotkeys"],
-      handler: (_args, ctx: BuiltinSlashContext) => {
+      handler: (_args, _ctx: BuiltinSlashContext) => {
         // ctx.registry would be circular; instead render from the registry closed over below.
         const lines = registry
           .visible()

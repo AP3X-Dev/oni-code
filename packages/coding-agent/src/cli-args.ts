@@ -63,7 +63,6 @@ export type ParsedArgs = {
 };
 
 const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
-const MODES: Mode[] = ["interactive", "print", "rpc"];
 const SUBCOMMANDS: SubcommandKind[] = [
   "install",
   "remove",

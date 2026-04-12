@@ -4,15 +4,24 @@ import { SessionStore } from "./session-store.js";
 import { ToolHost } from "./tool-host.js";
 import { registerBuiltinTools } from "./tools/index.js";
 import { compileCodingAgentGraph } from "./graph.js";
-import { MockDriver, type LLMStreamDriver } from "./llm-driver.js";
+import type { LLMStreamDriver } from "./llm-driver.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import { getConfig } from "./config.js";
 import { defaultSettings } from "./defaults.js";
-import type { AgentEvent, SessionMeta, Settings, ThinkingLevel } from "./types.js";
+import { defaultSkillDirs, loadSkills } from "./skills.js";
+import { restartThreadForNextTurn } from "./thread-ops.js";
+import { makeSystemPromptCache } from "./system-prompt-cache.js";
+import type { AgentEvent, SessionMeta, Settings, Skill, ThinkingLevel } from "./types.js";
 
 export type CreateAgentSessionOptions = {
   session_id?: string;
   settings?: Partial<Settings>;
+  /**
+   * Explicit skill list. When omitted, the SDK loads skills from
+   * `defaultSkillDirs(cwd)` (project `.oni/skills/` + global `<configRoot>/skills/`).
+   * Pass `[]` to opt out of disk loading entirely.
+   */
+  skills?: Skill[];
   extensions_dir?: string;
   config_root?: string;
   cwd?: string;
@@ -27,10 +36,30 @@ export type CreateAgentSessionOptions = {
   driver?: LLMStreamDriver;
   /** Optional pre-opened session store (used by fork() to avoid re-opening the DB). */
   _store?: SessionStore;
+  /**
+   * Receives one-line diagnostic warnings from the SDK (e.g. when a
+   * `PromptOptions` field is declared but not yet implemented). Defaults to
+   * writing to `process.stderr` with an `oni-sdk:` prefix. Pass `() => {}` to
+   * silence entirely.
+   */
+  onWarning?: (msg: string) => void;
 };
 
+/**
+ * Options on each `session.prompt()` call. Fields marked as "not implemented"
+ * are declared so that callers' type-checks don't break, but the runtime
+ * logs a warning (once per session) when they're passed — they have NO
+ * effect yet. Wiring is a follow-up (Item #10 triage).
+ */
 export type PromptOptions = {
+  /** NOT IMPLEMENTED (v0.1.1). Vision input is deferred (PRP C1/C12–C13). */
   images?: unknown[];
+  /**
+   * NOT IMPLEMENTED (v0.1.1). Selects how mid-turn prompts are integrated:
+   * `steer` (prepend to next turn) vs `follow_up` (queue for after current).
+   * Today the SDK always treats a prompt during an in-flight turn as a
+   * follow-up via `queue`. Item #10 documents the gap.
+   */
   streaming_behavior?: "steer" | "follow_up";
 };
 
@@ -87,13 +116,62 @@ async function* promptStream(
   threadId: string,
   initial: Message[],
   abortSignal: AbortSignal,
+  sessionContext: {
+    settings: Settings;
+    skills: readonly Skill[];
+    /** Session store (when provided) lets the SDK persist the user entry pre-stream. */
+    store?: SessionStore;
+    /** The raw user text to persist (may differ from initial[0].content if queued items are prepended). */
+    userText?: string;
+    /**
+     * Optional checkpointer used to reset execution pointer between turns.
+     * Without this, second `prompt()` calls on the same thread yield no events
+     * (the Pregel checkpoint has nextNodes=[] after END — Item #2a).
+     */
+    checkpointer?: Awaited<ReturnType<typeof compileCodingAgentGraph>>["checkpointer"];
+    /** Shared ref cleared by this generator's finally so stale signals don't linger (Item #4c). */
+    signalRef?: { signal: AbortSignal | undefined };
+  },
 ): AsyncGenerator<AgentEvent> {
   yield { type: "agent_start", session_id: threadId };
   yield { type: "turn_start", turn_index: 0 };
+
+  // Between turns, the Pregel checkpointer holds nextNodes=[] (END reached).
+  // Reset the execution pointer so `compiled.stream()` re-enters the graph.
+  // Best-effort — a checkpointer failure must not kill the turn.
+  if (sessionContext.checkpointer) {
+    try {
+      await restartThreadForNextTurn(
+        sessionContext.checkpointer as unknown as import("@oni.bot/core").ONICheckpointer<import("./state.js").CodingAgentState>,
+        threadId,
+      );
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  // Persist the user message entry before streaming so downstream nodes (and
+  // llm-call's assistant append) can use it as parent. Best-effort.
+  if (sessionContext.store && typeof sessionContext.userText === "string") {
+    try {
+      sessionContext.store.appendEntry({
+        thread_id: threadId,
+        parent_id: sessionContext.store.getLeaf(threadId),
+        kind: "message",
+        payload: { role: "user", content: sessionContext.userText },
+      });
+    } catch {
+      /* best-effort */
+    }
+  }
   let stopReason = "end_turn";
   try {
     for await (const raw of compiled.stream(
-      { messages: initial } as Partial<import("./state.js").CodingAgentState>,
+      {
+        messages: initial,
+        settings: sessionContext.settings,
+        skills: [...sessionContext.skills],
+      } as Partial<import("./state.js").CodingAgentState>,
       { threadId, streamMode: "custom" },
     )) {
       if (abortSignal.aborted) break;
@@ -105,6 +183,7 @@ async function* promptStream(
       yield mapped as AgentEvent;
     }
   } finally {
+    if (sessionContext.signalRef) sessionContext.signalRef.signal = undefined;
     yield { type: "turn_end", turn_index: 0, stop_reason: stopReason };
     yield { type: "agent_end", session_id: threadId };
   }
@@ -128,8 +207,24 @@ export async function createAgentSession(
   const thinkingLevel: ThinkingLevel = options.thinking ?? "off";
 
   const settings = { ...defaultSettings(), ...(options.settings ?? {}) } as Settings;
-  void settings; // settings merge lands fully when node consumers read it.
 
+  // Skills: explicit option wins; otherwise auto-load from project + global dirs.
+  // Pass [] to opt out entirely. Disk-load warnings are swallowed here — the CLI
+  // logger surfaces them separately.
+  let skills: Skill[];
+  if (options.skills !== undefined) {
+    skills = options.skills;
+  } else {
+    const loaded = await loadSkills(defaultSkillDirs(cwd));
+    skills = loaded.skills;
+  }
+
+  const existing = options.session_id ? store.get(options.session_id) : null;
+  const meta = existing ?? store.create({ cwd, model: modelName });
+  const sessionId = meta.id;
+
+  const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
+  const systemPromptCache = makeSystemPromptCache();
   const { compiled, checkpointer } = await compileCodingAgentGraph({
     toolHost,
     driver,
@@ -138,23 +233,50 @@ export async function createAgentSession(
     modelName,
     thinkingLevel,
     dbPath,
+    sessionStore: store,
+    threadId: sessionId,
+    signalRef,
+    systemPromptCache,
   });
-
-  const existing = options.session_id ? store.get(options.session_id) : null;
-  const meta = existing ?? store.create({ cwd, model: modelName });
-  const sessionId = meta.id;
 
   const queue = new Queue();
   let abortController = new AbortController();
 
+  // Once-per-session warning sinks for NOT IMPLEMENTED PromptOptions fields.
+  // Default sink writes to process.stderr with an `oni-sdk:` prefix; callers
+  // can pass `onWarning: () => {}` to silence, or capture for testing.
+  const warn = options.onWarning ?? ((msg: string) => process.stderr.write(`oni-sdk: ${msg}\n`));
+  const warnedFields = new Set<string>();
+  const warnOnce = (field: keyof PromptOptions) => {
+    if (warnedFields.has(field)) return;
+    warnedFields.add(field);
+    warn(
+      `PromptOptions.${field} is declared but not implemented in v0.1.1 — the value is ignored. (tracked as Item #10 follow-up)`,
+    );
+  };
+
   return {
     id: sessionId,
 
-    prompt(text: string, _opts?: PromptOptions): AsyncIterable<AgentEvent> {
+    prompt(text: string, opts?: PromptOptions): AsyncIterable<AgentEvent> {
+      // NOT IMPLEMENTED — Item #10 triage. Silent drop would hide the gap;
+      // instead warn once per field per session so callers notice.
+      if (opts?.images !== undefined) warnOnce("images");
+      if (opts?.streaming_behavior !== undefined) warnOnce("streaming_behavior");
+
       abortController = new AbortController();
+      // Publish to the shared signalRef so llm-call threads it into driver.stream()
+      // (Item #4c). Cleared in promptStream's finally block.
+      signalRef.signal = abortController.signal;
       const queued = queue.drain();
       const merged = queued.length > 0 ? `${queued.join("\n")}\n${text}` : text;
-      return promptStream(compiled, sessionId, [humanMessage(merged)], abortController.signal);
+      return promptStream(
+        compiled,
+        sessionId,
+        [humanMessage(merged)],
+        abortController.signal,
+        { settings, skills, store, userText: merged, checkpointer, signalRef },
+      );
     },
 
     steer(text: string): void {

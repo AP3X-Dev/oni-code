@@ -1,7 +1,12 @@
+import type { ONICheckpointer } from "@oni.bot/core";
 import { humanMessage } from "@oni.bot/core/messages";
 import type { CodingAgentState } from "./state.js";
 import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
+import type { SessionStore } from "./session-store.js";
+import { restartThreadForNextTurn } from "./thread-ops.js";
+import type { makeTimer } from "./timing.js";
+import type { Settings, Skill, ThinkingLevel } from "./types.js";
 
 /**
  * Minimal shape of a compiled graph we need from outside the graph module.
@@ -35,6 +40,56 @@ export class AgentRuntime {
       compiled: CompiledGraphLike;
       threadId: string;
       emit: (event: RpcEvent) => void;
+      /**
+       * Per-session settings + skills injected into graph state on every turn.
+       * Without these, state channels fall back to defaults and the live turn
+       * cannot observe user-configured skills or settings.
+       */
+      settings?: Settings;
+      skills?: readonly Skill[];
+      /**
+       * Optional session store. When provided together with a thread id, the
+       * runtime persists a user-message entry before each turn so llm-call's
+       * assistant-entry append has a valid parent. Without this, only
+       * compaction writes entries and the tree has no user/assistant chain.
+       */
+      sessionStore?: SessionStore;
+      /**
+       * Optional checkpointer for resetting the Pregel execution pointer
+       * between turns. Without this, a second `prompt()` on the same thread
+       * yields no events because the saved checkpoint has nextNodes=[] (Item #2a).
+       */
+      checkpointer?: ONICheckpointer<CodingAgentState>;
+      /**
+       * Per-turn model override. Called at every `prompt()` — returning a
+       * non-empty string injects `state.model` so llm-call/compaction route
+       * to the current model. Used by RPC `set_model` (Item #3).
+       */
+      getModel?: () => string | undefined;
+      /**
+       * Per-turn thinking-level override. Same pattern as `getModel` — used
+       * by RPC `set_thinking_level` (Item #3).
+       */
+      getThinking?: () => ThinkingLevel | undefined;
+      /**
+       * Called by `AgentRuntime.abortBash()` — typically wired to
+       * `BashController.abortCurrent()` so the RPC `abort_bash` command
+       * cancels the in-flight shell without aborting the whole turn (Item #4a).
+       */
+      onAbortBash?: () => void;
+      /**
+       * Shared signal ref. At each `prompt()`, the runtime writes its
+       * abort controller's signal here; the graph's llm-call node reads it
+       * and threads it into `driver.stream({ signal })` so
+       * `runtime.abort()` cancels the upstream model call (Item #4c).
+       */
+      signalRef?: { signal: AbortSignal | undefined };
+      /**
+       * Optional per-turn timer (Item #8). The runtime instruments the
+       * outer `turn` phase; node deps get the same instance so per-phase
+       * marks share the sink/enabled state.
+       */
+      timer?: ReturnType<typeof makeTimer>;
     },
   ) {}
 
@@ -71,16 +126,53 @@ export class AgentRuntime {
     }
     this.inFlight = true;
     this.abortController = new AbortController();
+    const stopTurnTimer = this.deps.timer?.start("turn");
+    // Publish the per-turn signal so llm-call can thread it into driver.stream()
+    // (Item #4c). The ref is cleared in the finally block below.
+    if (this.deps.signalRef) this.deps.signalRef.signal = this.abortController.signal;
     const { prefix } = this.drainQueues();
     const merged = prefix + args.text;
 
     this.turnIndex += 1;
     this.deps.emit({ type: "turn_start", turn_index: this.turnIndex });
 
+    // Reset the Pregel execution pointer if the prior turn already reached END
+    // (saved as nextNodes=[]). Without this, the second turn yields no events.
+    if (this.deps.checkpointer) {
+      try {
+        await restartThreadForNextTurn(this.deps.checkpointer, this.deps.threadId);
+      } catch {
+        /* best-effort */
+      }
+    }
+
+    // Persist the user message as a session entry — parent is the current
+    // leaf (null for the first turn, the last assistant entry otherwise).
+    // Best-effort; storage failures must not fail the turn.
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.deps.threadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.deps.threadId),
+          kind: "message",
+          payload: { role: "user", content: merged },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+
     let stopReason = "end_turn";
     try {
+      const input: Partial<CodingAgentState> = { messages: [humanMessage(merged)] };
+      if (this.deps.settings !== undefined) input.settings = this.deps.settings;
+      if (this.deps.skills !== undefined) input.skills = [...this.deps.skills];
+      const model = this.deps.getModel?.();
+      if (typeof model === "string" && model.length > 0) input.model = model;
+      const thinking = this.deps.getThinking?.();
+      if (typeof thinking === "string" && thinking.length > 0) input.thinking_level = thinking;
       for await (const raw of this.deps.compiled.stream(
-        { messages: [humanMessage(merged)] } as Partial<CodingAgentState>,
+        input,
         { threadId: this.deps.threadId, streamMode: "custom" },
       )) {
         if (this.abortController?.signal.aborted) break;
@@ -94,6 +186,8 @@ export class AgentRuntime {
     } finally {
       this.inFlight = false;
       this.abortController = null;
+      if (this.deps.signalRef) this.deps.signalRef.signal = undefined;
+      stopTurnTimer?.();
       this.deps.emit({ type: "turn_end", turn_index: this.turnIndex, stop_reason: stopReason });
     }
   }
@@ -112,6 +206,15 @@ export class AgentRuntime {
     if (this.abortController && !this.abortController.signal.aborted) {
       this.abortController.abort();
     }
+  }
+
+  /**
+   * Cancel the currently-running bash command (if any). Does NOT abort the
+   * turn — only kills the shell child. Wired from the RPC `abort_bash`
+   * command (Item #4a).
+   */
+  abortBash(): void {
+    this.deps.onAbortBash?.();
   }
 
   get queueSnapshot(): { steering: QueuedItem[]; follow_up: QueuedItem[] } {
@@ -135,5 +238,8 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
   };
   ctx.onAbort = async () => {
     runtime.abort();
+  };
+  ctx.onAbortBash = async () => {
+    runtime.abortBash();
   };
 }

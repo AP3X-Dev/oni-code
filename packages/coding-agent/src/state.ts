@@ -1,6 +1,6 @@
 import { lastValue } from "@oni.bot/core";
 import { messagesChannel, type Message } from "@oni.bot/core/messages";
-import type { Settings, Skill, ToolCall, ToolSchema } from "./types.js";
+import type { Settings, Skill, ThinkingLevel, ToolCall, ToolSchema } from "./types.js";
 import { defaultSettings } from "./defaults.js";
 
 /**
@@ -24,6 +24,16 @@ export type CodingAgentState = {
    * overflow so the graph can abort instead of looping indefinitely.
    */
   overflow_attempted: boolean;
+  /**
+   * Active model name for the turn. When empty, nodes fall back to their
+   * compile-time `modelName` dep. Set on every turn by the runtime from the
+   * RPC `set_model` handler (or CLI / SDK config).
+   */
+  model: string;
+  /**
+   * Active thinking level for the turn. Same fallback semantics as `model`.
+   */
+  thinking_level: ThinkingLevel | "";
 };
 
 /**
@@ -42,4 +52,6 @@ export const codingAgentChannels = {
   aborted: lastValue<boolean>(() => false),
   turn_index: lastValue<number>(() => 0),
   overflow_attempted: lastValue<boolean>(() => false),
+  model: lastValue<string>(() => ""),
+  thinking_level: lastValue<ThinkingLevel | "">(() => ""),
 };

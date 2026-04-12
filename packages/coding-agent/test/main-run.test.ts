@@ -1,7 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { run, type MainIO } from "../src/main.js";
 import { MockDriver } from "../src/llm-driver.js";
 
@@ -84,9 +81,23 @@ describe("run (exit-code semantics)", () => {
 
   it("print mode without a driver → 2 with guidance", async () => {
     const cap = captureIO();
-    const code = await run(["-p", "hello"], cap.io);
-    expect(code).toBe(2);
-    expect(cap.stderr()).toMatch(/no provider driver/);
+    // Isolate configRoot so a user's real auth.json doesn't accidentally
+    // resolve a driver on this machine; reset the config cache so the env
+    // snapshot doesn't carry ANTHROPIC_API_KEY from the dev shell.
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { resetConfigForTests } = await import("../src/config.js");
+    const cfgRoot = await mkdtemp(join(tmpdir(), "oni-main-run-no-key-"));
+    resetConfigForTests({});
+    try {
+      const code = await run(["-p", "hello"], cap.io, { configRoot: cfgRoot });
+      expect(code).toBe(2);
+      expect(cap.stderr()).toMatch(/No API key configured/);
+    } finally {
+      resetConfigForTests();
+      await rm(cfgRoot, { recursive: true, force: true });
+    }
   });
 
   it("print mode with no prompt text → 1", async () => {
@@ -100,9 +111,20 @@ describe("run (exit-code semantics)", () => {
 
   it("rpc mode without a driver → 2", async () => {
     const cap = captureIO();
-    const code = await run(["--mode", "rpc"], cap.io);
-    expect(code).toBe(2);
-    expect(cap.stderr()).toMatch(/rpc mode requires a provider driver/);
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { resetConfigForTests } = await import("../src/config.js");
+    const cfgRoot = await mkdtemp(join(tmpdir(), "oni-main-run-rpc-no-key-"));
+    resetConfigForTests({});
+    try {
+      const code = await run(["--mode", "rpc"], cap.io, { configRoot: cfgRoot });
+      expect(code).toBe(2);
+      expect(cap.stderr()).toMatch(/No API key configured/);
+    } finally {
+      resetConfigForTests();
+      await rm(cfgRoot, { recursive: true, force: true });
+    }
   });
 
   it("interactive (TTY) still refuses without wiring → 2", async () => {

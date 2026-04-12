@@ -1,13 +1,29 @@
 import type { NodeFn } from "@oni.bot/core";
-import { getStreamWriter } from "@oni.bot/core";
+import { getStreamWriter, getConfig as getRuntimeConfig } from "@oni.bot/core";
 import { toolMessage } from "@oni.bot/core/messages";
 import type { CodingAgentState } from "../state.js";
 import type { ToolHost } from "../tool-host.js";
+import type { SessionStore } from "../session-store.js";
+import type { makeTimer } from "../timing.js";
 
 export type ToolExecutorDeps = {
   toolHost: ToolHost;
   signal?: AbortSignal;
+  /** Optional — when provided, each tool result persists as a session entry. */
+  sessionStore?: SessionStore;
+  /** Optional thread-id override. When omitted, getConfig().threadId is used. */
+  threadId?: string;
+  /** Optional per-turn timer (Item #8). Phase name: `tool:<name>`. */
+  timer?: ReturnType<typeof makeTimer>;
 };
+
+function safeRuntimeThreadId(): string | undefined {
+  try {
+    return getRuntimeConfig()?.threadId;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Pop pending_tools[0], dispatch it via the ToolHost's handler map, and
@@ -21,6 +37,7 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
     const [head, ...rest] = state.pending_tools;
     if (!head) return {};
 
+    const stopTimer = deps.timer?.start(`tool:${head.name}`);
     const writer = getStreamWriter();
     const handler = deps.toolHost.getHandler(head.name);
     writer?.emit?.("tool_start", { id: head.id, name: head.name, args: head.args });
@@ -43,6 +60,31 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
 
     writer?.emit?.("tool_end", { id: head.id, name: head.name, is_error: isError, result: resultContent });
 
+    // Persist the tool result as a session entry — parent is the current leaf
+    // (the assistant message that requested the tool). Best-effort.
+    if (deps.sessionStore) {
+      const threadId = deps.threadId ?? safeRuntimeThreadId();
+      if (threadId) {
+        try {
+          deps.sessionStore.appendEntry({
+            thread_id: threadId,
+            parent_id: deps.sessionStore.getLeaf(threadId),
+            kind: "message",
+            payload: {
+              role: "tool",
+              content: resultContent,
+              tool_call_id: head.id,
+              tool_name: head.name,
+              is_error: isError,
+            },
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
+    }
+
+    stopTimer?.();
     return {
       messages: [toolMessage(resultContent, head.id)],
       pending_tools: rest,
