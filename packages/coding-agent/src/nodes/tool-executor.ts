@@ -11,8 +11,16 @@ export type ToolExecutorDeps = {
   signal?: AbortSignal;
   /** Optional — when provided, each tool result persists as a session entry. */
   sessionStore?: SessionStore;
-  /** Optional thread-id override. When omitted, getConfig().threadId is used. */
+  /** Static thread-id for single-session callers (tests; CLI one-shot). */
   threadId?: string;
+  /**
+   * Read the active thread-id. Called per-invocation so RPC session switches
+   * (via `AgentRuntime.setThreadId`) take effect without rebuilding the
+   * graph — otherwise persistence lags behind execution after a switch.
+   * Takes precedence over `threadId` when both are set; falls back to
+   * `getConfig().threadId` when neither is supplied.
+   */
+  getThreadId?: () => string | undefined;
   /** Optional per-turn timer (Item #8). Phase name: `tool:<name>`. */
   timer?: ReturnType<typeof makeTimer>;
 };
@@ -63,7 +71,7 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
     // Persist the tool result as a session entry — parent is the current leaf
     // (the assistant message that requested the tool). Best-effort.
     if (deps.sessionStore) {
-      const threadId = deps.threadId ?? safeRuntimeThreadId();
+      const threadId = deps.getThreadId?.() ?? deps.threadId ?? safeRuntimeThreadId();
       if (threadId) {
         try {
           deps.sessionStore.appendEntry({

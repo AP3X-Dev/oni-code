@@ -92,6 +92,13 @@ export class AgentRuntime {
        */
       onCompact?: (customInstructions?: string) => Promise<void>;
       /**
+       * Fires from `setThreadId()` so external state can follow the runtime
+       * — most importantly, the shared `threadIdState` holder that graph
+       * nodes read through `getThreadId` deps. Without this, execution
+       * switches threads but persistence stays on the original.
+       */
+      onThreadIdChange?: (newThreadId: string) => void;
+      /**
        * Shared signal ref. At each `prompt()`, the runtime writes its
        * abort controller's signal here; the graph's llm-call node reads it
        * and threads it into `driver.stream({ signal })` so
@@ -133,6 +140,9 @@ export class AgentRuntime {
     this.steering = [];
     this.followUp = [];
     this.turnIndex = 0;
+    // Propagate so graph nodes (reading via `getThreadId`) and any shared
+    // refs (e.g. main.ts's `threadIdState`) stay in sync with execution.
+    this.deps.onThreadIdChange?.(next);
   }
 
   private nextId(prefix: string): string {

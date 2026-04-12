@@ -38,8 +38,15 @@ export type CompactionNodeDeps = {
   customInstructions?: string;
   /** Optional SessionStore for CompactionEntry persistence (G13a). */
   sessionStore?: SessionStore;
-  /** Optional thread-id override. When omitted, getConfig().threadId is used. */
+  /** Static thread-id for single-session callers (tests; CLI one-shot). */
   threadId?: string;
+  /**
+   * Read the active thread-id per invocation. Mirrors llm-call / tool-executor
+   * for session-switch safety — compaction entries must land on the current
+   * thread, not the one the graph was compiled with. Takes precedence over
+   * `threadId` when both are supplied.
+   */
+  getThreadId?: () => string | undefined;
 };
 
 /**
@@ -96,7 +103,7 @@ export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<Coding
     // Parent is the current leaf — a compaction is a child of the last
     // pre-compaction entry, NOT a root (fixed in Item #2).
     if (deps.sessionStore) {
-      const threadId = deps.threadId ?? resolveThreadId();
+      const threadId = deps.getThreadId?.() ?? deps.threadId ?? resolveThreadId();
       if (threadId) {
         try {
           deps.sessionStore.appendEntry({

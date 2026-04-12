@@ -23,8 +23,19 @@ export type GraphDeps = {
   cliFlags?: { systemPrompt?: string; appendSystemPrompt?: string };
   /** Optional — when provided, compaction persists entries to the session tree (G13a). */
   sessionStore?: SessionStore;
-  /** Optional threadId override; defaults to the runtime's ONIConfig.threadId. */
+  /**
+   * Initial thread id used when compiling — persists as a fallback for
+   * nodes that don't receive `getThreadId`. See `getThreadId` below for
+   * why nodes must read live rather than compile-bound.
+   */
   threadId?: string;
+  /**
+   * Live reader for the active thread-id. Forwarded to node deps so RPC
+   * session switches (`new_session`, `switch_session`, `fork`) take effect
+   * on persistence and compaction without recompiling the graph. When
+   * present, overrides `threadId`. Typically wired as `() => runtime.threadId`.
+   */
+  getThreadId?: () => string | undefined;
   /**
    * Shared signal ref written by the runtime at prompt start. llm-call reads
    * it so `runtime.abort()` cancels upstream driver calls (Item #4c).
@@ -75,12 +86,21 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.cliFlags ? { cliFlags: deps.cliFlags } : {}),
     ...(deps.systemPromptCache ? { cache: deps.systemPromptCache } : {}),
   }));
+  // Thread-id resolver forwarded to every persistence-touching node. Prefer
+  // the live `getThreadId` thunk; otherwise pin the compile-time id so
+  // existing tests (which pass only `threadId`) keep working.
+  const threadIdReader: (() => string | undefined) | undefined = deps.getThreadId
+    ? deps.getThreadId
+    : deps.threadId !== undefined
+      ? () => deps.threadId
+      : undefined;
+
   graph.addNode("llm_call", makeLLMCallNode({
     driver: deps.driver,
     modelName: deps.modelName,
     thinkingLevel: deps.thinkingLevel,
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
-    ...(deps.threadId ? { threadId: deps.threadId } : {}),
+    ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
     ...(deps.signalRef ? { signalRef: deps.signalRef } : {}),
     ...(deps.timer ? { timer: deps.timer } : {}),
     ...(deps.getAutoCompaction ? { getAutoCompaction: deps.getAutoCompaction } : {}),
@@ -89,7 +109,7 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
   graph.addNode("tool_executor", makeToolExecutorNode({
     toolHost: deps.toolHost,
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
-    ...(deps.threadId ? { threadId: deps.threadId } : {}),
+    ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
     ...(deps.timer ? { timer: deps.timer } : {}),
   }));
   graph.addNode("hitl", makeHITLNode());
@@ -98,7 +118,7 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     modelName: deps.modelName,
     thinkingLevel: deps.thinkingLevel,
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore } : {}),
-    ...(deps.threadId ? { threadId: deps.threadId } : {}),
+    ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
   }));
 
   graph.addEdge(START, "system_prompt_builder");
