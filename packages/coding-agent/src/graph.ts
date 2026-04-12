@@ -6,6 +6,7 @@ import type { LLMStreamDriver } from "./llm-driver.js";
 import type { ThinkingLevel } from "./types.js";
 import type { SessionStore } from "./session-store.js";
 import type { makeTimer } from "./timing.js";
+import type { SystemPromptCache } from "./system-prompt-cache.js";
 import { makeSystemPromptBuilderNode } from "./nodes/system-prompt-builder.js";
 import { makeLLMCallNode } from "./nodes/llm-call.js";
 import { makeToolExecutorNode } from "./nodes/tool-executor.js";
@@ -35,6 +36,12 @@ export type GraphDeps = {
    * per-phase log (Item #8).
    */
   timer?: ReturnType<typeof makeTimer>;
+  /**
+   * Optional per-session system-prompt cache (Item #9). When provided, the
+   * system-prompt-builder node reuses the cached result across turns with
+   * mtime-based invalidation.
+   */
+  systemPromptCache?: SystemPromptCache;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -55,6 +62,7 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     modelName: deps.modelName,
     thinkingLevel: deps.thinkingLevel,
     ...(deps.cliFlags ? { cliFlags: deps.cliFlags } : {}),
+    ...(deps.systemPromptCache ? { cache: deps.systemPromptCache } : {}),
   }));
   graph.addNode("llm_call", makeLLMCallNode({
     driver: deps.driver,

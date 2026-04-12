@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 16
-- **Completed:** 12 (Block 0 full + #6 themes · #7 version-check · #8 timing instrumentation)
+- **Completed:** 13 (Block 0 full + #6 · #7 · #8 · #9 system-prompt cache)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#9 — Perf: cache system-prompt inputs (AGENTS.md / CLAUDE.md / APPEND_SYSTEM.md) with chokidar-invalidated cache. Every turn currently walks cwd→fs-root reading these files; noticeable latency on deep repos.**
-- **Baseline:** 523/523 tests passing (+2 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Next item:** **#10 — Audit + triage unfinished public API surfaces. CLI/SDK/slashes/extension-hooks should either work or surface a clear "not implemented in v0.1.1" warning. Known candidates: SDK `images` + `streaming_behavior` options; slash commands that only exist in registry; extension hooks that aren't fired.**
+- **Baseline:** 528/528 tests passing (+5 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -26,7 +26,7 @@
 | 6 | 1 Wiring | Wire `watchThemes()` into TUI App | Medium | DONE (session 10) |
 | 7 | 1 Wiring | Wire `maybeCheckVersion()` into `cli.ts` | Medium | DONE (session 11) |
 | 8 | 1 Wiring | Wire `makeTimer()` / `ONI_TIMING` | Medium | DONE (session 12) |
-| 9 | 2 Perf | Cache system-prompt inputs with watcher invalidation | Medium | Best after #1 |
+| 9 | 2 Perf | Cache system-prompt inputs with watcher invalidation | Medium | DONE (session 13, mtime-based; chokidar upgrade deferred) |
 | 10 | 3 API triage | Remove/hide unfinished public surfaces | Medium | After #1–#5 |
 | 11 | 4 Cleanup | Resolve 5 ESLint unused-var warnings | Low | Pending |
 | 12 | 4 Docs | ADRs for 5 `[!]` intentional divergences | Low | Pending |
@@ -47,6 +47,7 @@
 | 6 | `watchThemes()` wired into App.tsx useEffect; live-reload ready | 2026-04-12 | 10 | c49073f | App gains `configRoot`/`themeWatchEnabled`/`onThemesChanged`/`watchFn` props. useEffect mounts watcher per cwd+configRoot, returns close() as cleanup. Cancellation-safe against async mount. 3 unit tests (mount, disabled gate, unmount cleanup) via injected stub per Decision 28. |
 | 7 | `checkVersionAndWarn()` helper + cli.ts startup hook; non-blocking, fetcher-agnostic | 2026-04-12 | 11 | 6dbb549 | New helper wraps `maybeCheckVersion()` with a Promise.race timeout (default 500ms) and a mismatch→stderr notice. cli.ts kicks off in parallel with main(), awaits in finally so bounded. 6 unit tests (notice on mismatch, silent on match, ONI_OFFLINE, ONI_SKIP_VERSION_CHECK, swallow errors, timeout). Default npm-registry fetcher intentionally deferred — no real HTTPS call wired yet. |
 | 8 | `makeTimer()` / ONI_TIMING wired through runtime + llm-call + tool-executor | 2026-04-12 | 12 | 71cbac5 | GraphDeps/LLMCallDeps/ToolExecutorDeps/AgentRuntime gained optional `timer` field. AgentRuntime instruments outer `turn` phase; llm-call instruments `llm_call`; tool-executor instruments `tool:<name>`. main.ts creates one timer via `makeTimer({ sink: io.stderr })` and threads to both compile + runtime. 2 integration tests (enabled → timing lines; disabled → silent). |
+| 9 | System-prompt cache with mtime invalidation | 2026-04-12 | 13 | _pending_ | New `src/system-prompt-cache.ts` exports `makeSystemPromptCache()`. Fingerprint = cwd/configRoot/flags/model/thinking/skills-sig/tools-sig/systemPrompt-override-append. Stat fan-out over candidate paths (SYSTEM.md + APPEND_SYSTEM.md + AGENTS.md/CLAUDE.md walk) detects adds/removes/mtime shifts. Wired into system-prompt-builder node + main.ts + sdk. 5 integration tests (hit, mtime-invalidate, new-file-invalidate, input-change-invalidate, explicit-invalidate). Chokidar upgrade deferred — fs.stat fan-out is <1ms on local disk. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -56,6 +57,22 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 13 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(13): system-prompt mtime cache for live turns
+- **Backlog item:** #9 — Cache system-prompt inputs — **COMPLETED (mtime scope; chokidar upgrade deferred)**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 0 inline.
+- **New backlog items:** 0.
+- **Test results:** 528/528 pass (+5 new) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - `SystemPromptCache` is per-session — `main.ts runPrintTurn`, `runRpcTurn`, and SDK `createAgentSession` each create one via `makeSystemPromptCache()` and pass to `compileCodingAgentGraph({ systemPromptCache })`. The `system_prompt_builder` node's deps accept an optional `cache`.
+  - Fingerprint excludes `now` (date footer) — advancing the clock must not force rebuild; the date only changes on day-boundary, which is so rare that accepting a ~stale footer in between is fine.
+  - Validity check: Promise.all stat over all candidate paths (SYSTEM.md × 2, APPEND_SYSTEM.md × 2, AGENTS.md + CLAUDE.md walked cwd → root). Maps previous mtime or null (missing). mapsEqual → cache hit. New file appearing flips null → number → miss. Mtime advancing → miss.
+  - Chokidar-backed invalidation is a future refinement; stat fan-out is <1ms on local disk and avoids persistent watcher cost. Documented as such in `src/system-prompt-cache.ts`.
+  - settings.system_prompt.override/append are included in the fingerprint — Item #1a's settings-path field now properly busts the cache when changed.
+  - One-shot print mode still gets a cache, just unused (1 miss, 0 hits). Negligible overhead (~1 map allocation).
+- **Next session starts at:** Item #10 — API-surface triage. CLI `--api-key` now works end-to-end (Item #5); SDK's `images` / `streaming_behavior` fields in `createAgentSession()` may be advertised but not wired. Slash commands: grep registry vs handlers. Extension hooks: document which actually fire after Item #5 vs which are declared-but-deferred.
 
 ### Session 12 — 2026-04-12
 - **Commit:** 71cbac5 opt(12): wire makeTimer() / ONI_TIMING through runtime + nodes

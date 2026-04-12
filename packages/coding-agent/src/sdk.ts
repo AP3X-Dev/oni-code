@@ -10,6 +10,7 @@ import { getConfig } from "./config.js";
 import { defaultSettings } from "./defaults.js";
 import { defaultSkillDirs, loadSkills } from "./skills.js";
 import { restartThreadForNextTurn } from "./thread-ops.js";
+import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import type { AgentEvent, SessionMeta, Settings, Skill, ThinkingLevel } from "./types.js";
 
 export type CreateAgentSessionOptions = {
@@ -203,6 +204,7 @@ export async function createAgentSession(
   const sessionId = meta.id;
 
   const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
+  const systemPromptCache = makeSystemPromptCache();
   const { compiled, checkpointer } = await compileCodingAgentGraph({
     toolHost,
     driver,
@@ -214,6 +216,7 @@ export async function createAgentSession(
     sessionStore: store,
     threadId: sessionId,
     signalRef,
+    systemPromptCache,
   });
 
   const queue = new Queue();

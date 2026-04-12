@@ -19,6 +19,7 @@ import { withRetry, type RetryEvent, type RetryOptions } from "./retry.js";
 import { resolveDriver } from "./driver-resolver.js";
 import { AuthStorage, defaultAuthPath } from "./auth-storage.js";
 import { makeTimer } from "./timing.js";
+import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
 
@@ -202,6 +203,9 @@ async function runPrintTurn(
     // Timer (Item #8). Always instantiated; `enabled` reads ONI_TIMING via
     // getConfig(), so no-op when the env var isn't set.
     const timer = makeTimer({ sink: io.stderr });
+    // System-prompt cache (Item #9). Single-turn print mode won't benefit,
+    // but wiring is uniform; the cache just stays at 1 miss + 0 hits.
+    const systemPromptCache = makeSystemPromptCache();
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
@@ -214,6 +218,7 @@ async function runPrintTurn(
       dbPath,
       signalRef,
       timer,
+      systemPromptCache,
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -294,6 +299,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
 
     const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
     const timer = makeTimer({ sink: io.stderr });
+    const systemPromptCache = makeSystemPromptCache();
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
@@ -306,6 +312,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       dbPath,
       signalRef,
       timer,
+      systemPromptCache,
     });
     try {
       const runtime = new AgentRuntime({
