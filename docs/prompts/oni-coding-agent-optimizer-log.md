@@ -40,7 +40,7 @@
 | 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | 4de82e4 | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
 | 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | 4c66446 | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
 | 3 | RPC model/thinking controls: state channels + node state-first reads + runtime thunks | 2026-04-12 | 5 | d0efceb | Added `model` + `thinking_level` channels. llm-call + compaction prefer state over deps. AgentRuntime takes `getModel`/`getThinking` thunks; `main.ts runRpcTurn` wires them from `ctx.currentModel`/`currentThinking`. auto_retry defers to Item #4. |
-| 4a | `abort_bash` RPC command actually kills in-flight shell | 2026-04-12 | 6 | _pending_ | BashController.abortCurrent() + internal AbortController composed with caller signal via AbortSignal.any(). registerBuiltinTools returns {bashController}. AgentRuntime.abortBash() + wireRpcContext plumbs it. main.ts wires for both print+rpc. 3 integration tests. |
+| 4a | `abort_bash` RPC command actually kills in-flight shell | 2026-04-12 | 6 | 97afb13 | BashController.abortCurrent() + internal AbortController composed with caller signal via AbortSignal.any(). registerBuiltinTools returns {bashController}. AgentRuntime.abortBash() + wireRpcContext plumbs it. main.ts wires for both print+rpc. 3 integration tests. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -52,7 +52,7 @@
 ## Session History
 
 ### Session 6 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(6): abort_bash actually kills the in-flight shell
+- **Commit:** 97afb13 opt(6): abort_bash actually kills the in-flight shell
 - **Backlog item:** #4a (split from #4) — abort_bash RPC command wired end-to-end — **COMPLETED**
 - **Mode B discoveries:** 0 new backlog items. Split Item #4 into #4a (done) + #4b (wire withRetry) + #4c (thread AbortSignal into LLM/tools) so each gets a proper session.
 - **Discovery fixes:** 0 inline.
