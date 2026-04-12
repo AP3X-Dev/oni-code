@@ -62,11 +62,12 @@ export type CodingAgentState = {
    */
   turn_count: number;
   /**
-   * Structured halt reason written by llm-call (on turn-cap) or
-   * tool-executor (on divergence). The graph routes to `loop_halt` when
-   * this is non-null. Extensible — S02 will add error-class halt reasons.
+   * Structured halt reason written by llm-call (on turn-cap),
+   * tool-executor (on divergence or unrecoverable tool error), or future
+   * slices (permissions, subagents). Graph routes to `loop_halt` when
+   * non-null. Additive — S02 adds `"unrecoverable_error"`.
    */
-  halt_reason: "turn_cap" | "loop_detected" | null;
+  halt_reason: "turn_cap" | "loop_detected" | "unrecoverable_error" | null;
   /**
    * Optional structured payload describing the halt — e.g.
    * `{tool, hash}` for `loop_detected` or `{max, role}` for `turn_cap`.

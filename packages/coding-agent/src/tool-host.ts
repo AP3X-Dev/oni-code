@@ -1,10 +1,16 @@
 import { DynamicToolRegistry, type ToolHandler } from "@oni.bot/core/registry";
+import type { ToolResultClass } from "./types.js";
 
 export type CoreToolResult = {
   tool_name: string;
   success: boolean;
   output: string;
   error?: string;
+  /**
+   * S02 — optional classification; see `src/types.ts` `ToolResultClass`.
+   * Absent = executor defaults (`ok` on success, `recoverable` on failure).
+   */
+  class?: ToolResultClass;
 };
 
 /**

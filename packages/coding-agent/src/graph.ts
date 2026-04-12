@@ -14,6 +14,8 @@ import { makeHITLNode } from "./nodes/hitl.js";
 import { makeCompactionNode } from "./nodes/compaction.js";
 import { makeLoopHaltNode } from "./nodes/loop-halt.js";
 import type { LoopDetector } from "./loop-detector.js";
+import type { RollbackLedger } from "./rollback-ledger.js";
+import type { BashController } from "./tools/bash.js";
 
 export type GraphDeps = {
   toolHost: ToolHost;
@@ -72,6 +74,17 @@ export type GraphDeps = {
    * check). Per-AgentRuntime instance; do not share across runtimes.
    */
   loopDetector?: LoopDetector;
+  /**
+   * S02 — rollback ledger. Forwarded to tool-executor for auto-rollback
+   * replay on test_command failure.
+   */
+  rollbackLedger?: RollbackLedger;
+  /**
+   * S02 — BashController used by tool-executor to run
+   * `settings.edit.test_command`. Usually the same controller that powers
+   * the `bash` tool, so its cwd/env stay consistent.
+   */
+  bashController?: BashController;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -134,6 +147,9 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
     ...(deps.timer ? { timer: deps.timer } : {}),
     ...(deps.loopDetector ? { loopDetector: deps.loopDetector } : {}),
+    ...(deps.rollbackLedger ? { rollbackLedger: deps.rollbackLedger } : {}),
+    ...(deps.bashController ? { bashController: deps.bashController } : {}),
+    defaultCwd: deps.cwd,
   }));
   graph.addNode("hitl", makeHITLNode());
   graph.addNode("compaction", makeCompactionNode({

@@ -9,6 +9,7 @@ import { restartThreadForNextTurn } from "./thread-ops.js";
 import type { makeTimer } from "./timing.js";
 import type { Settings, Skill, ThinkingLevel } from "./types.js";
 import type { LoopDetector } from "./loop-detector.js";
+import { createRollbackLedger, type RollbackLedger } from "./rollback-ledger.js";
 
 export type AgentRole = "root" | "subagent" | "coordinator";
 
@@ -146,12 +147,52 @@ export class AgentRuntime {
        * calls `reset()` on `setThreadId()` (new thread = new window).
        */
       loopDetector?: LoopDetector;
+      /**
+       * S02 — rollback ledger. When omitted, a default-constructed ledger
+       * is created using `settings.edit.max_ledger_bytes_per_file`.
+       * Per-runtime instance; ledger entries are keyed by `agent_id` so
+       * multiple AgentRuntimes never cross-contaminate.
+       */
+      rollbackLedger?: RollbackLedger;
+      /**
+       * S02 — project-root / default cwd for `test_command` execution when
+       * `settings.edit.test_cwd` is null. Also forwarded into `runtime.cwd`
+       * for consumers (rollback + test-command exec).
+       */
+      cwd?: string;
     },
   ) {
     this.activeThreadId = deps.threadId;
     this._agentId = deps.agentIdProvider?.() ?? randomUUID();
     this._agentRole = deps.agentRole ?? "root";
     this._parentAgentId = deps.parentAgentId ?? null;
+    this._rollbackLedger =
+      deps.rollbackLedger ??
+      createRollbackLedger({
+        maxBytesPerFile: deps.settings?.edit?.max_ledger_bytes_per_file,
+      });
+  }
+
+  /** S02 — rollback ledger owned by this runtime. */
+  private readonly _rollbackLedger: RollbackLedger;
+
+  get rollbackLedger(): RollbackLedger {
+    return this._rollbackLedger;
+  }
+
+  /** S02 — working directory; default used by test_command when settings.edit.test_cwd is null. */
+  get cwd(): string {
+    return this.deps.cwd ?? process.cwd();
+  }
+
+  /** S02 — true while a turn is streaming. Queried by RPC rollback_turn. */
+  get isInFlight(): boolean {
+    return this.inFlight;
+  }
+
+  /** S02 — last completed (or currently-running) turn index. */
+  get turnCount(): number {
+    return this.turnIndex;
   }
 
   /** S01 — stable agent id (generated at construction). */
@@ -201,6 +242,74 @@ export class AgentRuntime {
     this.deps.onThreadIdChange?.(next);
   }
 
+  /**
+   * S02 — explicit rollback. Defaults to `(this.agentId, this.turnIndex)`.
+   * Throws if called mid-turn — the ledger is still under construction and
+   * partial rollback is unsafe (PRP §Open Question 5). Emits one
+   * `tool_rolled_back` event per restored file, persists one `rollback`
+   * session entry.
+   */
+  async rollbackTurn(args: { agent_id?: string; turn_index?: number; reason?: string } = {}): Promise<{
+    rolled_back_files: string[];
+  }> {
+    if (this.inFlight) {
+      throw new Error(
+        "rollback_turn: cannot run while a turn is in flight (abort() or wait for turn_end first)",
+      );
+    }
+    const agentId = args.agent_id ?? this._agentId;
+    const turnIndex = args.turn_index ?? this.turnIndex;
+    const reason = args.reason ?? "explicit";
+
+    const entries = this._rollbackLedger.entriesFor(agentId, turnIndex);
+    const overCap = entries.filter((e) => e.over_cap);
+    const restored = await this._rollbackLedger.replay(agentId, turnIndex);
+
+    for (const path of restored) {
+      this.deps.emit({
+        type: "tool_rolled_back",
+        agent_id: agentId,
+        tool: "edit_file",
+        path,
+        reason,
+      });
+    }
+    for (const e of overCap) {
+      this.deps.emit({
+        type: "tool_rolled_back",
+        agent_id: agentId,
+        tool: e.tool,
+        path: e.path,
+        reason,
+        over_cap: true,
+      });
+    }
+
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "rollback",
+          payload: {
+            agent_id: agentId,
+            turn_index: turnIndex,
+            reason,
+            files: restored,
+            ledger_size: entries.length,
+          },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+
+    // Consume the entries — rollback is not replayable.
+    this._rollbackLedger.clear(agentId, turnIndex);
+
+    return { rolled_back_files: restored };
+  }
+
   private nextId(prefix: string): string {
     this.counter += 1;
     return `${prefix}-${this.counter}`;
@@ -235,6 +344,12 @@ export class AgentRuntime {
     this.inFlight = true;
     this.abortController = new AbortController();
     const stopTurnTimer = this.deps.timer?.start("turn");
+    // S02 — clear the previous turn's ledger unless the user opted in to
+    // retain it. Default `preserve_ledger_turns === 0` = clear on next turn.
+    const preserve = this.deps.settings?.edit?.preserve_ledger_turns ?? 0;
+    if (preserve === 0 && this.turnIndex > 0) {
+      this._rollbackLedger.clear(this._agentId, this.turnIndex);
+    }
     // S01 — reset divergence window at the start of every user-facing turn.
     // A turn may iterate through many llm_call / tool_executor cycles; the
     // detector must span the whole turn so inner-loop divergence is caught,
@@ -279,6 +394,10 @@ export class AgentRuntime {
     // S01 — track whether the turn ended via the halt path. Sticky so the
     // trailing turn_end event reports stop_reason="halted".
     let halted = false;
+    // S02 — capture the halt reason so unrecoverable_error gets its own
+    // turn_end.stop_reason value (existing S01 mapping stays for turn_cap /
+    // loop_detected).
+    let haltReason: string | null = null;
     try {
       const input: Partial<CodingAgentState> = {
         messages: [humanMessage(merged)],
@@ -305,7 +424,10 @@ export class AgentRuntime {
         if (mapped.type === "message_end" && typeof mapped.stop_reason === "string") {
           stopReason = mapped.stop_reason;
         }
-        if (mapped.type === "turn_halted") halted = true;
+        if (mapped.type === "turn_halted") {
+          halted = true;
+          if (typeof mapped.reason === "string") haltReason = mapped.reason;
+        }
         this.deps.emit(mapped as RpcEvent);
       }
     } finally {
@@ -316,10 +438,17 @@ export class AgentRuntime {
       // S01 — halt_reason on the final turn_end event takes precedence over
       // the driver-reported stop_reason so external consumers can
       // distinguish "model finished naturally" from "runtime aborted the turn".
+      // S02 — unrecoverable_error gets its own stop_reason so consumers can
+      // distinguish "loop / cap halt" (S01) from "tool taxonomy halt" (S02).
+      const finalStopReason = halted
+        ? haltReason === "unrecoverable_error"
+          ? "unrecoverable_error"
+          : "halted"
+        : stopReason;
       this.deps.emit({
         type: "turn_end",
         turn_index: this.turnIndex,
-        stop_reason: halted ? "halted" : stopReason,
+        stop_reason: finalStopReason,
       });
     }
   }
@@ -393,4 +522,5 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
   ctx.onSessionChange = (newSessionId) => {
     runtime.setThreadId(newSessionId);
   };
+  ctx.onRollbackTurn = async (args) => runtime.rollbackTurn(args);
 }

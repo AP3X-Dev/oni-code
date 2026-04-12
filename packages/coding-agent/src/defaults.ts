@@ -98,5 +98,29 @@ export function defaultSettings(): Settings {
       // actually triggers at runtime.
       read_only_tools: ["read_file", "grep_files", "find_files", "list_dir"],
     },
+
+    // S02 — tool-level retry + error classification
+    tools: {
+      transient_retries: 3,
+      // Conservative patterns: only genuinely-fatal conditions go to
+      // "unrecoverable". Anything ambiguous defaults to "recoverable" so
+      // the model sees the error text and decides next action.
+      unrecoverable_error_patterns: [
+        "^EACCES:.*directory",
+        "^EMFILE:",
+        "^ENFILE:",
+        "^spawn ENOENT",
+      ],
+    },
+
+    // S02 — edit + auto-rollback policy
+    edit: {
+      auto_rollback_on_test_fail: false,
+      test_command: null,
+      test_timeout_ms: 60000,
+      test_cwd: null,
+      max_ledger_bytes_per_file: 10 * 1024 * 1024,
+      preserve_ledger_turns: 0,
+    },
   };
 }

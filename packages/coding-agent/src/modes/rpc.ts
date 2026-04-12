@@ -30,9 +30,33 @@ export type TurnHaltedEvent = {
   type: "turn_halted";
   agent_id: string;
   agent_role: string;
-  reason: "turn_cap" | "loop_detected";
+  reason: "turn_cap" | "loop_detected" | "unrecoverable_error";
   detail: Record<string, unknown>;
   turn_index: number;
+};
+
+/**
+ * S02 — per-file rollback event. Emitted once per restored path. Additive
+ * on the open RpcEvent union.
+ */
+export type ToolRolledBackEvent = {
+  type: "tool_rolled_back";
+  agent_id: string;
+  tool: string;
+  path: string;
+  reason: string;
+  over_cap?: boolean;
+};
+
+/**
+ * S02 — emitted per retry attempt on a `class:"transient"` handler return.
+ */
+export type ToolRetryEvent = {
+  type: "tool_retry";
+  agent_id: string;
+  tool: string;
+  attempt: number;
+  reason: string;
 };
 
 export type RpcContext = {
@@ -55,6 +79,16 @@ export type RpcContext = {
   onAbort?: () => Promise<void>;
   onAbortBash?: () => Promise<void>;
   onCompact?: (customInstructions?: string) => Promise<void>;
+  /**
+   * S02 — called by the `rollback_turn` command. Runtime implementation
+   * must call its own ledger.replay() path and return the restored file
+   * list. Throws if invoked mid-turn.
+   */
+  onRollbackTurn?: (args: {
+    agent_id?: string;
+    turn_index?: number;
+    reason?: string;
+  }) => Promise<{ rolled_back_files: string[] }>;
   /**
    * Called after a session-mutation command (`new_session`, `switch_session`,
    * `fork`) changed `currentSessionId`. The caller wires this to
@@ -235,6 +269,15 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const custom = typeof args.custom_instructions === "string" ? args.custom_instructions : undefined;
       await ctx.onCompact(custom);
       return { compacted: true };
+    },
+    // S02 — explicit rollback of the current (or named) turn's ledger.
+    async rollback_turn(args, ctx) {
+      requireGraphHook(ctx.onRollbackTurn, "rollback_turn");
+      const payload: { agent_id?: string; turn_index?: number; reason?: string } = {};
+      if (typeof args.agent_id === "string") payload.agent_id = args.agent_id;
+      if (typeof args.turn_index === "number") payload.turn_index = args.turn_index;
+      if (typeof args.reason === "string") payload.reason = args.reason;
+      return ctx.onRollbackTurn(payload);
     },
   };
 }

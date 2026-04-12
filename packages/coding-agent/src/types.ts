@@ -40,9 +40,28 @@ export type ToolCall = {
   args: Record<string, unknown>;
 };
 
+/**
+ * S02 — classification emitted alongside every tool result. The tool-executor
+ * is the single classification authority: handlers declare what happened
+ * (via `class` on their return or by throwing), the executor decides retry /
+ * halt / rollback / emit. All eight values are declared; only the first four
+ * are emitted by S02 code. The others are reserved for S05 (permissions),
+ * S12 (subagents / worktrees), and S13/S14 (coordinators) — declaring them
+ * now means those slices do not need to change this union.
+ */
+export type ToolResultClass =
+  | "ok"
+  | "transient"
+  | "recoverable"
+  | "unrecoverable"
+  | "policy_blocked"
+  | "subagent_failed"
+  | "coordinator_aborted"
+  | "worktree_conflict";
+
 export type ToolResult =
-  | { tool_name: string; success: true; output: string; details?: Record<string, unknown> }
-  | { tool_name: string; success: false; error: string; error_code?: string };
+  | { tool_name: string; success: true; output: string; details?: Record<string, unknown>; class?: ToolResultClass }
+  | { tool_name: string; success: false; error: string; error_code?: string; class?: ToolResultClass };
 
 /** LLM-compatible tool schema. Shape mirrors JSON-Schema so TypeBox outputs pass straight through. */
 export type ToolSchema = {
@@ -187,6 +206,37 @@ export type Settings = {
     dedup_window: number;
     read_only_tools: string[];
   };
+
+  // S02 — tool-level classification + retry policy
+  tools: {
+    /** Max retries issued at the tool-executor level when a handler returns `class:"transient"`. */
+    transient_retries: number;
+    /**
+     * Regex source strings. When a handler throws, the tool-executor matches
+     * the exception message against every pattern; a match classifies the
+     * error as `"unrecoverable"` (→ halt turn). No match → `"recoverable"`.
+     */
+    unrecoverable_error_patterns: string[];
+  };
+
+  // S02 — edit / rollback policy
+  edit: {
+    /** When both this and `test_command` are set, a failing test after a successful edit triggers rollback. */
+    auto_rollback_on_test_fail: boolean;
+    /** Command to run after every successful `edit_file`. Null = no verification. */
+    test_command: string | null;
+    /** Timeout for `test_command` in ms. */
+    test_timeout_ms: number;
+    /** cwd for the verification command. Null = `runtime.cwd`. */
+    test_cwd: string | null;
+    /** Per-file pre-image cap for the rollback ledger. Entries exceeding this are flagged `over_cap` and skipped at replay. */
+    max_ledger_bytes_per_file: number;
+    /**
+     * How many turns of ledger to retain. `0` clears at the start of the next turn.
+     * Values > 0 are reserved for a future "undo history" slice.
+     */
+    preserve_ledger_turns: number;
+  };
 };
 
 // ---------------------------------------------------------------------------
@@ -211,6 +261,7 @@ export type SessionEntryKind =
   | "thinking_level_change"
   | "label"
   | "halt"
+  | "rollback"
   | "custom";
 
 export type SessionEntry = {
