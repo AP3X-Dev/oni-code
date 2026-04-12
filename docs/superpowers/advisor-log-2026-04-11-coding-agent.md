@@ -59,4 +59,13 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 9: AGENTS.md / CLAUDE.md chain ordered root-first (G6)
+**Skill:** autonomous-advisor (implementer)
+**Question:** PRP §8 step 8 says "append AGENTS.md and/or CLAUDE.md chain walked from cwd to root" but doesn't specify concatenation order.
+**Advisor decided:** Emit root-first (farthest-from-cwd appears earliest in the prompt), so cwd-specific content carries more weight (closer to prompt tail ~ higher effective attention in most LLM prompt designs). Conventional in other tooling that honors directory-scoped config.
+**Reasoning:** Nothing in PRP forbids this. Alternative (cwd-first) would bury project-wide defaults under deeper-scope content, losing their framing role.
+**Applied in:** `packages/coding-agent/src/system-prompt.ts` (`collectProjectContextChain` sorts descending by depth). Also applies `--append-system-prompt` as text-if-not-a-file-path: a deliberate heuristic so users can pass either literal text or a `.md` path.
+
+---
+
 _Append new decisions below as they occur during loop iterations._

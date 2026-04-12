@@ -1,0 +1,163 @@
+import { promises as fs } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import type { Settings, Skill, ThinkingLevel, ToolSchema } from "./types.js";
+import { DEFAULT_SYSTEM_PROMPT } from "./defaults.js";
+import { toPromptBlock } from "./skills.js";
+
+export type BuildSystemPromptInput = {
+  cwd: string;
+  configRoot: string;
+  settings: Settings;
+  skills: readonly Skill[];
+  tools: readonly ToolSchema[];
+  flags: {
+    systemPrompt?: string;
+    appendSystemPrompt?: string;
+  };
+  modelName: string;
+  thinkingLevel: ThinkingLevel;
+  /** Injected for deterministic tests. */
+  now?: Date;
+};
+
+async function readIfExists(path: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Walk from `cwd` up to the filesystem root collecting every AGENTS.md and
+ * CLAUDE.md that exists along the way. Returns root-first so cwd-specific
+ * content appears last (conventional: closer-scope overrides farther-scope).
+ */
+async function collectProjectContextChain(cwd: string): Promise<string[]> {
+  const collected: Array<{ depth: number; path: string; content: string }> = [];
+  let dir = resolve(cwd);
+  let depth = 0;
+  for (;;) {
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const path = join(dir, name);
+      const content = await readIfExists(path);
+      if (content !== undefined) collected.push({ depth, path, content });
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+    depth += 1;
+  }
+  // Higher depth == farther from cwd == earlier. Sort descending by depth.
+  collected.sort((a, b) => b.depth - a.depth);
+  return collected.map(({ path, content }) => `<!-- ${path} -->\n${content.trim()}`);
+}
+
+/**
+ * If `value` exists on disk as a file, return its content. Otherwise treat
+ * `value` as literal text.
+ */
+async function valueOrFileContent(value: string): Promise<string> {
+  // Heuristic: if it parses as an existing file, use that; else literal.
+  try {
+    const stat = await fs.stat(value);
+    if (stat.isFile()) {
+      return await fs.readFile(value, "utf8");
+    }
+  } catch {
+    /* not a path — fall through */
+  }
+  return value;
+}
+
+function renderToolBlock(tools: readonly ToolSchema[]): string {
+  if (tools.length === 0) return "";
+  const lines: string[] = ["<available_tools>"];
+  for (const t of tools) {
+    lines.push("  <tool>");
+    lines.push(`    <name>${t.name}</name>`);
+    lines.push(`    <description>${t.description}</description>`);
+    lines.push("  </tool>");
+  }
+  lines.push("</available_tools>");
+  return lines.join("\n");
+}
+
+function renderFooter(input: BuildSystemPromptInput): string {
+  const now = input.now ?? new Date();
+  const isoDate = now.toISOString().slice(0, 10);
+  return [
+    "<environment>",
+    `  <cwd>${input.cwd}</cwd>`,
+    `  <date>${isoDate}</date>`,
+    `  <model>${input.modelName}</model>`,
+    `  <thinking_level>${input.thinkingLevel}</thinking_level>`,
+    "</environment>",
+  ].join("\n");
+}
+
+/**
+ * Assemble the system prompt per PRP §8 precedence chain. Steps:
+ *
+ *   1. Default prompt
+ *   2. --system-prompt replaces 1 entirely
+ *   3. Else global `<configRoot>/SYSTEM.md` replaces 1
+ *   4. Else project `.oni/SYSTEM.md` replaces 1
+ *   5. Append global `<configRoot>/APPEND_SYSTEM.md` if present
+ *   6. Append project `.oni/APPEND_SYSTEM.md` if present
+ *   7. Append --append-system-prompt (text OR path)
+ *   8. Append AGENTS.md / CLAUDE.md chain walked from cwd to root
+ *   9. Append skills block (disable-model-invocation omitted by toPromptBlock)
+ *  10. Append tool-use guidelines
+ *  11. Append environment footer
+ *
+ * No {{var}} substitution — intentionally cheap; rebuild every turn.
+ */
+export async function buildSystemPrompt(input: BuildSystemPromptInput): Promise<string> {
+  // Step 1–4: base prompt selection.
+  let base = DEFAULT_SYSTEM_PROMPT;
+  if (input.flags.systemPrompt !== undefined) {
+    base = input.flags.systemPrompt;
+  } else {
+    const globalSystem = await readIfExists(join(input.configRoot, "SYSTEM.md"));
+    if (globalSystem !== undefined) {
+      base = globalSystem;
+    } else {
+      const projectSystem = await readIfExists(join(input.cwd, ".oni", "SYSTEM.md"));
+      if (projectSystem !== undefined) base = projectSystem;
+    }
+  }
+
+  const parts: string[] = [base.trim()];
+
+  // Step 5: global APPEND_SYSTEM.md.
+  const globalAppend = await readIfExists(join(input.configRoot, "APPEND_SYSTEM.md"));
+  if (globalAppend !== undefined) parts.push(globalAppend.trim());
+
+  // Step 6: project APPEND_SYSTEM.md.
+  const projectAppend = await readIfExists(join(input.cwd, ".oni", "APPEND_SYSTEM.md"));
+  if (projectAppend !== undefined) parts.push(projectAppend.trim());
+
+  // Step 7: --append-system-prompt, either text or path.
+  if (input.flags.appendSystemPrompt !== undefined) {
+    const value = await valueOrFileContent(input.flags.appendSystemPrompt);
+    parts.push(value.trim());
+  }
+
+  // Step 8: AGENTS.md / CLAUDE.md chain walk.
+  const projectContext = await collectProjectContextChain(input.cwd);
+  if (projectContext.length > 0) parts.push(projectContext.join("\n\n"));
+
+  // Step 9: skills block.
+  const skillsBlock = toPromptBlock(input.skills);
+  if (skillsBlock) parts.push(skillsBlock);
+
+  // Step 10: tool-use guidelines.
+  const toolBlock = renderToolBlock(input.tools);
+  if (toolBlock) parts.push(toolBlock);
+
+  // Step 11: footer.
+  parts.push(renderFooter(input));
+
+  return parts.filter((p) => p.length > 0).join("\n\n");
+}
