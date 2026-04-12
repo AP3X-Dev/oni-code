@@ -68,4 +68,13 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 10: SqliteCheckpointer API differs from HOST_RUNTIME.md (G7)
+**Skill:** autonomous-advisor (implementer)
+**Question:** HOST_RUNTIME.md shows `new SqliteCheckpointer({ dbPath })`, but @oni.bot/core ^1.3.0 has `private constructor` + `static async create(dbPath)`.
+**Advisor decided:** Use the real API: `await SqliteCheckpointer.create<CodingAgentState>(dbPath)`. Made `compileCodingAgentGraph` async. Return `{ compiled, checkpointer }` so callers can close the checkpointer (tests on Windows fail to remove the DB file while SQLite holds it open).
+**Reasoning:** HOST_RUNTIME.md is a cheat sheet, not authoritative — the actual installed package signature wins. Flagging here so future groups know to trust the .d.ts over the doc.
+**Applied in:** `packages/coding-agent/src/graph.ts`.
+
+---
+
 _Append new decisions below as they occur during loop iterations._
