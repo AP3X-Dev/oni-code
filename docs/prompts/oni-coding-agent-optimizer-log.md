@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 14
-- **Completed:** 3 (#1 skills · #1a settings-path · #2 entry-tree persistence single-turn + tool-path + compaction parent-fix)
-- **Discovered during optimization:** 2 (#1a done · #2a multi-turn Pregel restart — NEW this session)
-- **Next item:** **#2a — Multi-turn via `session.prompt()` doesn't re-enter the graph. Silent correctness bug: second prompt yields only turn_start/turn_end with no LLM call. Requires Pregel multi-invocation pattern research before fix.**
-- **Baseline:** 495/495 tests passing (+2 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Completed:** 4 (#1 skills · #1a settings-path · #2 entry-tree · #2a multi-turn Pregel restart)
+- **Discovered during optimization:** 2 (#1a · #2a — both done)
+- **Next item:** **#3 — RPC `set_model`/`set_thinking_level`/`set_auto_retry` actually affect execution. Currently these mutate RPC context but the graph is compiled once with hard-coded "mock"/"off" so nodes never see the change.**
+- **Baseline:** 496/496 tests passing (+1 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -17,7 +17,7 @@
 | 1 | 0 Correctness | Per-session runtime context → graph state every turn (**skills**) | **Critical** | DONE (session 1) |
 | 1a | 0 Correctness | `buildSystemPrompt` consumes `Settings` fields (settings-path wiring) | High | DONE (session 2) |
 | 2 | 0 Correctness | Session entry tree populated with correct parent chain | **Critical** | DONE (session 3, single-turn + tool) |
-| 2a | 0 Correctness | Multi-turn `session.prompt()` doesn't restart the graph (Pregel END reached, stays there) | **Critical** | Pending — needs Pregel API research |
+| 2a | 0 Correctness | Multi-turn `session.prompt()` doesn't restart the graph (Pregel END reached, stays there) | **Critical** | DONE (session 4) |
 | 3 | 0 Correctness | RPC `set_model`/`set_thinking_level`/`set_auto_retry` affect execution | **Critical** | Pending |
 | 4 | 0 Correctness | AbortSignal threaded; `withRetry()` wired; `abort_bash` wired | **Critical** | Partially blocked by #3 |
 | 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | Pending |
@@ -36,6 +36,7 @@
 | 1 | Wire skills into live turn via SDK + AgentRuntime + main.ts | 2026-04-12 | 1 | 1b6a18a | Scoped to skills-path only; settings-path split out as #1a |
 | 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | 1c92487 | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
 | 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | 4de82e4 | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
+| 2a | Multi-turn Pregel restart: reset checkpoint.nextNodes between turns so `compiled.stream()` re-enters from START | 2026-04-12 | 4 | _pending_ | New `src/thread-ops.ts` with `restartThreadForNextTurn()` helper. Wired into `AgentRuntime.prompt()` and SDK `promptStream()`. 2-turn integration test now asserts `user → assistant → user → assistant` chain. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -45,6 +46,22 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 4 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(4): restart Pregel execution pointer between turns
+- **Backlog item:** #2a — Multi-turn Pregel restart — **COMPLETED**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 0 inline.
+- **New backlog items:** 0.
+- **Test results:** 496/496 pass (+1 multi-turn integration) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - Root cause: after a turn ends, the Pregel checkpointer saves `nextNodes: ["__end__"]`. On the next `compiled.stream()` call with the same thread, `streamSupersteps()` loads the checkpoint verbatim — state is applied with the new input via the messagesChannel reducer, but `pendingNodes = cp.nextNodes = ["__end__"]` means the superstep loop exits immediately without running any node.
+  - Fix: a new helper `restartThreadForNextTurn(checkpointer, threadId)` in `src/thread-ops.ts`. If the current checkpoint's `nextNodes` is empty or consists solely of `__end__`/`END`, it writes a new checkpoint with `nextNodes: ["system_prompt_builder"]` (the graph's entry-successor). State is preserved verbatim — message history keeps accumulating turn-over-turn.
+  - Called before each `compiled.stream()` in both `AgentRuntime.prompt()` (CLI path) and SDK `promptStream()` (programmatic path). First call is a no-op (no prior checkpoint); subsequent calls reset the pointer.
+  - Also handles mid-execution pauses correctly — if the graph is parked on an HITL interrupt (nextNodes contains a non-terminal node), the helper is a no-op so resume semantics still work.
+  - Entry node is a hardcoded constant (`GRAPH_ENTRY_NODE = "system_prompt_builder"`) in `thread-ops.ts`. This matches `buildCodingAgentGraph()`'s `START → system_prompt_builder` edge. Kept as a single const so there's one source of truth.
+  - Discovery via reading `node_modules/@oni.bot/core/dist/pregel/streaming.js:39-59` (GUIDE doesn't document multi-turn for StateGraph — only for HITL resume with empty input). Advisor-log Decision 32 captures the rationale.
+- **Next session starts at:** Item #3 — RPC `set_model` / `set_thinking_level` / `set_auto_retry` commands mutate RPC context but don't affect execution because graph nodes read compile-time deps. Two fix options: move to execution state (add channels + nodes read from state) or recompile on change. PRP doc favors state-based (option a).
 
 ### Session 3 — 2026-04-12
 - **Commit:** 4de82e4 opt(3): session entry tree persists user/assistant/tool entries with correct parent chain

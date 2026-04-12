@@ -145,6 +145,7 @@ async function runPrintTurn(
         settings: ctx.settings,
         skills: ctx.skills,
         sessionStore: store,
+        checkpointer,
       });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
@@ -205,6 +206,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         settings: sessionCtx.settings,
         skills: sessionCtx.skills,
         sessionStore: store,
+        checkpointer,
       });
       wireRpcContext(ctx, runtime);
 

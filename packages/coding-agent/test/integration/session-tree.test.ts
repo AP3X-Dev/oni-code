@@ -51,6 +51,58 @@ describe("session entry tree (Item #2)", () => {
     await t.clean();
   });
 
+  it("persists user + assistant entries across two turns with correct parent chain (multi-turn restart, Item #2a)", async () => {
+    const driver = new ScriptedDriver([
+      [
+        { type: "text_delta", text: "answer1" },
+        { type: "stop", reason: "end_turn" },
+      ],
+      [
+        { type: "text_delta", text: "answer2" },
+        { type: "stop", reason: "end_turn" },
+      ],
+    ]);
+
+    const session = await createAgentSession({
+      cwd: t.cwd,
+      config_root: t.configRoot,
+      driver,
+    });
+    const sessionId = session.id;
+    try {
+      await drain(session.prompt("hello"));
+      await drain(session.prompt("follow-up"));
+    } finally {
+      await session.dispose();
+    }
+
+    const store = new SessionStore(join(t.configRoot, "sessions.db"));
+    try {
+      const entries = store.entries(sessionId);
+      const messageEntries = entries.filter((e) => e.kind === "message");
+      expect(messageEntries).toHaveLength(4);
+
+      const [u1, a1, u2, a2] = messageEntries;
+      expect(u1?.payload.role).toBe("user");
+      expect(u1?.payload.content).toBe("hello");
+      expect(u1?.parent_id).toBeNull();
+
+      expect(a1?.payload.role).toBe("assistant");
+      expect(a1?.payload.content).toBe("answer1");
+      expect(a1?.parent_id).toBe(u1?.id);
+
+      expect(u2?.payload.role).toBe("user");
+      expect(u2?.payload.content).toBe("follow-up");
+      expect(u2?.parent_id).toBe(a1?.id);
+
+      expect(a2?.payload.role).toBe("assistant");
+      expect(a2?.payload.content).toBe("answer2");
+      expect(a2?.parent_id).toBe(u2?.id);
+    } finally {
+      store.close();
+    }
+  });
+
   it("persists user + assistant entries with correct parent chain for a single turn", async () => {
     const driver = new ScriptedDriver([
       [

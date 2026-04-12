@@ -1,8 +1,10 @@
+import type { ONICheckpointer } from "@oni.bot/core";
 import { humanMessage } from "@oni.bot/core/messages";
 import type { CodingAgentState } from "./state.js";
 import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import type { SessionStore } from "./session-store.js";
+import { restartThreadForNextTurn } from "./thread-ops.js";
 import type { Settings, Skill } from "./types.js";
 
 /**
@@ -51,6 +53,12 @@ export class AgentRuntime {
        * compaction writes entries and the tree has no user/assistant chain.
        */
       sessionStore?: SessionStore;
+      /**
+       * Optional checkpointer for resetting the Pregel execution pointer
+       * between turns. Without this, a second `prompt()` on the same thread
+       * yields no events because the saved checkpoint has nextNodes=[] (Item #2a).
+       */
+      checkpointer?: ONICheckpointer<CodingAgentState>;
     },
   ) {}
 
@@ -92,6 +100,16 @@ export class AgentRuntime {
 
     this.turnIndex += 1;
     this.deps.emit({ type: "turn_start", turn_index: this.turnIndex });
+
+    // Reset the Pregel execution pointer if the prior turn already reached END
+    // (saved as nextNodes=[]). Without this, the second turn yields no events.
+    if (this.deps.checkpointer) {
+      try {
+        await restartThreadForNextTurn(this.deps.checkpointer, this.deps.threadId);
+      } catch {
+        /* best-effort */
+      }
+    }
 
     // Persist the user message as a session entry — parent is the current
     // leaf (null for the first turn, the last assistant entry otherwise).

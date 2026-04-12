@@ -9,6 +9,7 @@ import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import { getConfig } from "./config.js";
 import { defaultSettings } from "./defaults.js";
 import { defaultSkillDirs, loadSkills } from "./skills.js";
+import { restartThreadForNextTurn } from "./thread-ops.js";
 import type { AgentEvent, SessionMeta, Settings, Skill, ThinkingLevel } from "./types.js";
 
 export type CreateAgentSessionOptions = {
@@ -101,10 +102,30 @@ async function* promptStream(
     store?: SessionStore;
     /** The raw user text to persist (may differ from initial[0].content if queued items are prepended). */
     userText?: string;
+    /**
+     * Optional checkpointer used to reset execution pointer between turns.
+     * Without this, second `prompt()` calls on the same thread yield no events
+     * (the Pregel checkpoint has nextNodes=[] after END — Item #2a).
+     */
+    checkpointer?: Awaited<ReturnType<typeof compileCodingAgentGraph>>["checkpointer"];
   },
 ): AsyncGenerator<AgentEvent> {
   yield { type: "agent_start", session_id: threadId };
   yield { type: "turn_start", turn_index: 0 };
+
+  // Between turns, the Pregel checkpointer holds nextNodes=[] (END reached).
+  // Reset the execution pointer so `compiled.stream()` re-enters the graph.
+  // Best-effort — a checkpointer failure must not kill the turn.
+  if (sessionContext.checkpointer) {
+    try {
+      await restartThreadForNextTurn(
+        sessionContext.checkpointer as unknown as import("@oni.bot/core").ONICheckpointer<import("./state.js").CodingAgentState>,
+        threadId,
+      );
+    } catch {
+      /* best-effort */
+    }
+  }
 
   // Persist the user message entry before streaming so downstream nodes (and
   // llm-call's assistant append) can use it as parent. Best-effort.
@@ -205,7 +226,7 @@ export async function createAgentSession(
         sessionId,
         [humanMessage(merged)],
         abortController.signal,
-        { settings, skills, store, userText: merged },
+        { settings, skills, store, userText: merged, checkpointer },
       );
     },
 
