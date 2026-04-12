@@ -5,6 +5,7 @@ import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import type { SessionStore } from "./session-store.js";
 import { restartThreadForNextTurn } from "./thread-ops.js";
+import type { makeTimer } from "./timing.js";
 import type { Settings, Skill, ThinkingLevel } from "./types.js";
 
 /**
@@ -83,6 +84,12 @@ export class AgentRuntime {
        * `runtime.abort()` cancels the upstream model call (Item #4c).
        */
       signalRef?: { signal: AbortSignal | undefined };
+      /**
+       * Optional per-turn timer (Item #8). The runtime instruments the
+       * outer `turn` phase; node deps get the same instance so per-phase
+       * marks share the sink/enabled state.
+       */
+      timer?: ReturnType<typeof makeTimer>;
     },
   ) {}
 
@@ -119,6 +126,7 @@ export class AgentRuntime {
     }
     this.inFlight = true;
     this.abortController = new AbortController();
+    const stopTurnTimer = this.deps.timer?.start("turn");
     // Publish the per-turn signal so llm-call can thread it into driver.stream()
     // (Item #4c). The ref is cleared in the finally block below.
     if (this.deps.signalRef) this.deps.signalRef.signal = this.abortController.signal;
@@ -179,6 +187,7 @@ export class AgentRuntime {
       this.inFlight = false;
       this.abortController = null;
       if (this.deps.signalRef) this.deps.signalRef.signal = undefined;
+      stopTurnTimer?.();
       this.deps.emit({ type: "turn_end", turn_index: this.turnIndex, stop_reason: stopReason });
     }
   }

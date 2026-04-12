@@ -4,6 +4,7 @@ import { toolMessage } from "@oni.bot/core/messages";
 import type { CodingAgentState } from "../state.js";
 import type { ToolHost } from "../tool-host.js";
 import type { SessionStore } from "../session-store.js";
+import type { makeTimer } from "../timing.js";
 
 export type ToolExecutorDeps = {
   toolHost: ToolHost;
@@ -12,6 +13,8 @@ export type ToolExecutorDeps = {
   sessionStore?: SessionStore;
   /** Optional thread-id override. When omitted, getConfig().threadId is used. */
   threadId?: string;
+  /** Optional per-turn timer (Item #8). Phase name: `tool:<name>`. */
+  timer?: ReturnType<typeof makeTimer>;
 };
 
 function safeRuntimeThreadId(): string | undefined {
@@ -34,6 +37,7 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
     const [head, ...rest] = state.pending_tools;
     if (!head) return {};
 
+    const stopTimer = deps.timer?.start(`tool:${head.name}`);
     const writer = getStreamWriter();
     const handler = deps.toolHost.getHandler(head.name);
     writer?.emit?.("tool_start", { id: head.id, name: head.name, args: head.args });
@@ -80,6 +84,7 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
       }
     }
 
+    stopTimer?.();
     return {
       messages: [toolMessage(resultContent, head.id)],
       pending_tools: rest,

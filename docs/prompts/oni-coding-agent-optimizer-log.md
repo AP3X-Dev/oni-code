@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 16
-- **Completed:** 11 (Block 0 full + #6 themes · #7 version-check wiring)
+- **Completed:** 12 (Block 0 full + #6 themes · #7 version-check · #8 timing instrumentation)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#8 — Wire `makeTimer()` / `ONI_TIMING` into graph turn instrumentation. Currently `ONI_TIMING=1` is documented but `src/timing.ts makeTimer()` has zero call sites — setting the env var does nothing.**
-- **Baseline:** 521/521 tests passing (+6 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Next item:** **#9 — Perf: cache system-prompt inputs (AGENTS.md / CLAUDE.md / APPEND_SYSTEM.md) with chokidar-invalidated cache. Every turn currently walks cwd→fs-root reading these files; noticeable latency on deep repos.**
+- **Baseline:** 523/523 tests passing (+2 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -25,7 +25,7 @@
 | 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | DONE (session 9) — Block 0 complete |
 | 6 | 1 Wiring | Wire `watchThemes()` into TUI App | Medium | DONE (session 10) |
 | 7 | 1 Wiring | Wire `maybeCheckVersion()` into `cli.ts` | Medium | DONE (session 11) |
-| 8 | 1 Wiring | Wire `makeTimer()` / `ONI_TIMING` | Medium | Pending |
+| 8 | 1 Wiring | Wire `makeTimer()` / `ONI_TIMING` | Medium | DONE (session 12) |
 | 9 | 2 Perf | Cache system-prompt inputs with watcher invalidation | Medium | Best after #1 |
 | 10 | 3 API triage | Remove/hide unfinished public surfaces | Medium | After #1–#5 |
 | 11 | 4 Cleanup | Resolve 5 ESLint unused-var warnings | Low | Pending |
@@ -46,6 +46,7 @@
 | 5 | CLI provider/auth flow end-to-end via `resolveDriver()` + `AuthStorage` | 2026-04-12 | 9 | 399ffba | New src/driver-resolver.ts with pure `resolveProviderAndKey()` (priority: flag > env > auth.json) + `resolveDriver()` wrapper that calls pickDriver. main.ts runPrintTurn + runRpcTurn resolve when deps.driver absent; friendly stderr + exit 2 on no-key. 7 integration tests cover priority, defaults, unknowns, end-to-end. **Block 0 complete.** |
 | 6 | `watchThemes()` wired into App.tsx useEffect; live-reload ready | 2026-04-12 | 10 | c49073f | App gains `configRoot`/`themeWatchEnabled`/`onThemesChanged`/`watchFn` props. useEffect mounts watcher per cwd+configRoot, returns close() as cleanup. Cancellation-safe against async mount. 3 unit tests (mount, disabled gate, unmount cleanup) via injected stub per Decision 28. |
 | 7 | `checkVersionAndWarn()` helper + cli.ts startup hook; non-blocking, fetcher-agnostic | 2026-04-12 | 11 | 6dbb549 | New helper wraps `maybeCheckVersion()` with a Promise.race timeout (default 500ms) and a mismatch→stderr notice. cli.ts kicks off in parallel with main(), awaits in finally so bounded. 6 unit tests (notice on mismatch, silent on match, ONI_OFFLINE, ONI_SKIP_VERSION_CHECK, swallow errors, timeout). Default npm-registry fetcher intentionally deferred — no real HTTPS call wired yet. |
+| 8 | `makeTimer()` / ONI_TIMING wired through runtime + llm-call + tool-executor | 2026-04-12 | 12 | _pending_ | GraphDeps/LLMCallDeps/ToolExecutorDeps/AgentRuntime gained optional `timer` field. AgentRuntime instruments outer `turn` phase; llm-call instruments `llm_call`; tool-executor instruments `tool:<name>`. main.ts creates one timer via `makeTimer({ sink: io.stderr })` and threads to both compile + runtime. 2 integration tests (enabled → timing lines; disabled → silent). |
 
 ## Discovered Items (appended during Mode B)
 
@@ -55,6 +56,21 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 12 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(12): wire makeTimer() / ONI_TIMING through runtime + nodes
+- **Backlog item:** #8 — ONI_TIMING instrumentation — **COMPLETED**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 0 inline.
+- **New backlog items:** 0.
+- **Test results:** 523/523 pass (+2 new) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - `timer?: ReturnType<typeof makeTimer>` added to `GraphDeps`, `LLMCallDeps`, `ToolExecutorDeps`, and `AgentRuntime` constructor deps. Single `Timer` instance threaded through — nodes share the sink + enabled state.
+  - Instrumented phases: `turn` (AgentRuntime.prompt start→finally), `llm_call` (node start→return), `tool:<name>` (tool-executor per dispatch). Compaction deliberately left unwired for this session since it's rarely on the hot path and would require writing the stop in two branches; can be added later without breaking existing callers.
+  - `main.ts` creates the timer once via `makeTimer({ sink: io.stderr })` — `enabled` reads `getConfig().timing` which reads `ONI_TIMING`. Production stderr is the sink; tests pass a captured buffer.
+  - Phase names match the log convention `[timing] <phase> <ms>ms\n` defined in `src/timing.ts`. Assertion regexes accept any integer duration.
+  - Node-side plumbing uses the `stopTimer?.()` pattern — `deps.timer?.start(phase)` returns undefined when the timer is absent, so the `?.()` call is a total no-op. No cost when the dep isn't wired.
+- **Next session starts at:** Item #9 — Cache system-prompt inputs with chokidar-invalidated cache. `buildSystemPrompt()` currently walks from cwd to filesystem root on every turn reading AGENTS.md / CLAUDE.md / APPEND_SYSTEM.md; noticeable latency on deep trees. Use chokidar 200ms debounce (same as extension loader) for invalidation.
 
 ### Session 11 — 2026-04-12
 - **Commit:** 6dbb549 opt(11): wire checkVersionAndWarn() helper + cli.ts startup hook

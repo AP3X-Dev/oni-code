@@ -18,6 +18,7 @@ import { defaultSettings } from "./defaults.js";
 import { withRetry, type RetryEvent, type RetryOptions } from "./retry.js";
 import { resolveDriver } from "./driver-resolver.js";
 import { AuthStorage, defaultAuthPath } from "./auth-storage.js";
+import { makeTimer } from "./timing.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
 
@@ -198,6 +199,9 @@ async function runPrintTurn(
     );
 
     const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
+    // Timer (Item #8). Always instantiated; `enabled` reads ONI_TIMING via
+    // getConfig(), so no-op when the env var isn't set.
+    const timer = makeTimer({ sink: io.stderr });
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
@@ -209,6 +213,7 @@ async function runPrintTurn(
       threadId,
       dbPath,
       signalRef,
+      timer,
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -232,6 +237,7 @@ async function runPrintTurn(
         checkpointer,
         onAbortBash: () => bashController.abortCurrent(),
         signalRef,
+        timer,
       });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
@@ -287,6 +293,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     );
 
     const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
+    const timer = makeTimer({ sink: io.stderr });
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
@@ -298,6 +305,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       threadId,
       dbPath,
       signalRef,
+      timer,
     });
     try {
       const runtime = new AgentRuntime({
@@ -318,6 +326,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         getThinking: () => ctx.currentThinking,
         onAbortBash: () => bashController.abortCurrent(),
         signalRef,
+        timer,
       });
       wireRpcContext(ctx, runtime);
 

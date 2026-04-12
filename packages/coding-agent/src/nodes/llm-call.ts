@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { CodingAgentState } from "../state.js";
 import type { LLMStreamDriver, DriverEvent } from "../llm-driver.js";
 import type { SessionStore } from "../session-store.js";
+import type { makeTimer } from "../timing.js";
 import type { ThinkingLevel, ToolCall } from "../types.js";
 
 export type LLMCallDeps = {
@@ -22,6 +23,8 @@ export type LLMCallDeps = {
    * (Item #4c).
    */
   signalRef?: { signal: AbortSignal | undefined };
+  /** Optional per-turn timer (Item #8). */
+  timer?: ReturnType<typeof makeTimer>;
 };
 
 function safeRuntimeThreadId(): string | undefined {
@@ -40,6 +43,7 @@ function safeRuntimeThreadId(): string | undefined {
  */
 export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
   return async (state) => {
+    const stopTimer = deps.timer?.start("llm_call");
     const writer = getStreamWriter();
     const aiId = randomUUID();
     let text = "";
@@ -140,6 +144,7 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
       // treated as the first-in-turn, not a retry.
       patch.overflow_attempted = false;
     }
+    stopTimer?.();
     return patch;
   };
 }
