@@ -398,9 +398,6 @@ export function registerBuiltinTools(
             message: `Started background task ${task_id}`,
           }),
           class: "ok",
-          state_delta: {
-            last_background_task_id: task_id,
-          },
         };
         return result;
       }
