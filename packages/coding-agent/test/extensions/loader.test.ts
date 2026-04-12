@@ -63,7 +63,7 @@ describe("watchExtensionDirs (hot-reload)", () => {
     const { host, toolHost } = makeHost();
     // Injected importer reads the file off disk; we fake the module instead
     // to avoid needing compiled TS at runtime.
-    let currentBody = "add";
+    const currentBody = "add";
     const importer = async () => ({
       default: async (api: import("../../src/types.js").ExtensionAPI) => {
         api.register_tool({

@@ -208,3 +208,36 @@ describe("logRedacted", () => {
     expect(lines[0]).not.toContain("abcdef0123456789");
   });
 });
+
+describe("logLevel (TTY-aware)", () => {
+  it("emits plain-prefixed lines for non-TTY sinks", async () => {
+    const { logLevel } = await import("../src/logging.js");
+    const lines: string[] = [];
+    const sink = { write: (s: string) => void lines.push(s), isTTY: false };
+    await logLevel(sink, "info", "hello");
+    expect(lines[0]).toBe("[info] hello\n");
+  });
+
+  it("adds ANSI color codes for TTY sinks", async () => {
+    const { logLevel } = await import("../src/logging.js");
+    const lines: string[] = [];
+    const sink = { write: (s: string) => void lines.push(s), isTTY: true };
+    await logLevel(sink, "error", "something went wrong");
+    // chalk emits \u001b[ escapes for color.
+    expect(lines[0]).toMatch(/\u001b\[/);
+    expect(lines[0]).toContain("[error]");
+    expect(lines[0]).toContain("something went wrong");
+  });
+
+  it("redacts secrets in both TTY and non-TTY paths", async () => {
+    const { logLevel } = await import("../src/logging.js");
+    const nonTty: string[] = [];
+    const tty: string[] = [];
+    await logLevel({ write: (s: string) => void nonTty.push(s), isTTY: false }, "warn", "key=sk-live-abcdef1234567890");
+    await logLevel({ write: (s: string) => void tty.push(s), isTTY: true }, "warn", "key=sk-live-abcdef1234567890");
+    for (const out of [nonTty[0] ?? "", tty[0] ?? ""]) {
+      expect(out).toContain("sk-***");
+      expect(out).not.toContain("abcdef1234567890");
+    }
+  });
+});

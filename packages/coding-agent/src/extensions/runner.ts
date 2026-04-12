@@ -193,6 +193,7 @@ export class ExtensionHost extends EventEmitter {
   // ------------------------------------------------------------------
 
   private makeApi(record: ExtensionRecord): ExtensionAPI {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- closure uses `host` across API methods
     const host = this;
     return {
       register_tool(tool) {
