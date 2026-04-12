@@ -69,6 +69,7 @@ describe("codingAgentChannels", () => {
         "available_tools",
         "compact_needed",
         "compact_reason",
+        "file_freshness",
         "halt_detail",
         "halt_reason",
         "messages",

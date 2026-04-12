@@ -8,7 +8,7 @@ import { getStreamWriter } from "@oni.bot/core";
  */
 function safeWriter(): { emit?: (type: string, payload: unknown) => void } | undefined {
   try {
-    return getStreamWriter();
+    return getStreamWriter() ?? undefined;
   } catch {
     return undefined;
   }
@@ -19,7 +19,6 @@ import type { CoreToolResult } from "./read.js";
 import type { RollbackLedger } from "../rollback-ledger.js";
 import type { FreshnessEntry } from "../state.js";
 import {
-  captureFreshness,
   freshnessKey,
   sha256Hex,
   verifyFreshness,

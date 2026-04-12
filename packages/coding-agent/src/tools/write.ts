@@ -1,11 +1,20 @@
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
+import { getStreamWriter } from "@oni.bot/core";
 import { resolveCwd } from "./path-utils.js";
 import { withFileMutex } from "./mutation-queue.js";
 import type { CoreToolResult } from "./read.js";
 import type { RollbackLedger } from "../rollback-ledger.js";
 import { freshnessKey, sha256Hex } from "./freshness.js";
 import type { FreshnessEntry } from "../state.js";
+
+function safeWriter(): { emit?: (type: string, payload: unknown) => void } | undefined {
+  try {
+    return getStreamWriter() ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export type WriteFileArgs = {
   path: string;
@@ -77,11 +86,54 @@ export async function writeFile(
       const buf = Buffer.from(content, "utf8");
       await fs.writeFile(path, buf);
       const bytes = buf.length;
+      const expectedSha = sha256Hex(buf);
+
+      // S03 — post-write verify: re-read and compare sha256.
+      let verifyOk = true;
+      let actualSha = expectedSha;
+      try {
+        const after = await fs.readFile(path);
+        actualSha = sha256Hex(after);
+        verifyOk = actualSha === expectedSha;
+      } catch (e) {
+        verifyOk = false;
+        actualSha = "";
+        safeWriter()?.emit?.("edit_verify_failed", {
+          path,
+          agent_id: ctx.agent_id ?? "",
+          expected_sha: expectedSha,
+          actual_sha: "",
+          error: (e as Error).message ?? "verify re-read failed",
+        });
+      }
+      if (!verifyOk && actualSha !== "") {
+        safeWriter()?.emit?.("edit_verify_failed", {
+          path,
+          agent_id: ctx.agent_id ?? "",
+          expected_sha: expectedSha,
+          actual_sha: actualSha,
+        });
+      }
+
       const result: CoreToolResult = {
         tool_name: "write_file",
-        success: true,
-        output: JSON.stringify({ bytes_written: bytes, path }),
+        success: verifyOk || ctx.verify_fatal !== true,
+        output: JSON.stringify({
+          bytes_written: bytes,
+          path,
+          verify: verifyOk
+            ? { ok: true }
+            : { ok: false, expected_sha: expectedSha, actual_sha: actualSha },
+        }),
       };
+      if (!verifyOk) {
+        result.class = ctx.verify_fatal === true ? "unrecoverable" : "recoverable";
+        if (ctx.verify_fatal === true) {
+          result.success = false;
+          result.error = `write_verify_failed: post-write hash mismatch (expected ${expectedSha}, actual ${actualSha || "read-failed"})`;
+          result.output = "";
+        }
+      }
 
       // S03 — emit freshness entry for the just-written content.
       if (ctx.agent_id !== undefined && ctx.agent_id.length > 0) {
