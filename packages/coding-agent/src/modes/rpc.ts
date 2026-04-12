@@ -1,0 +1,285 @@
+import { OutputGuard, type StdoutLike } from "../output-guard.js";
+import type { SessionStore } from "../session-store.js";
+import type { ThinkingLevel } from "../types.js";
+import type { ModelRecord } from "../model-resolver.js";
+
+export type RpcCommandEnvelope = {
+  id?: string;
+  type: string;
+  [key: string]: unknown;
+};
+
+export type RpcResponse = {
+  id?: string;
+  type: "response";
+  command: string;
+  success: boolean;
+  data?: unknown;
+  error?: string;
+};
+
+export type RpcEvent = { type: string } & Record<string, unknown>;
+
+export type RpcContext = {
+  sessionStore: SessionStore;
+  currentSessionId: string | null;
+  modelRegistry: readonly ModelRecord[];
+  autoCompaction: boolean;
+  autoRetry: boolean;
+  currentModel: { provider: string; id: string } | null;
+  currentThinking: ThinkingLevel;
+  /** Called when the user issues `prompt` / `steer` / `follow_up`. Graph-turn wiring lands in G15a. */
+  onPrompt?: (args: { text: string; images?: unknown[]; streaming_behavior?: "steer" | "follow_up" }) => Promise<void>;
+  onSteer?: (text: string) => Promise<void>;
+  onFollowUp?: (text: string) => Promise<void>;
+  onAbort?: () => Promise<void>;
+  onAbortBash?: () => Promise<void>;
+  onCompact?: (customInstructions?: string) => Promise<void>;
+};
+
+export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
+
+const NOT_IMPLEMENTED = new Set<string>();
+
+function requireGraphHook(hook: unknown, name: string): asserts hook is (...args: never[]) => Promise<void> {
+  if (typeof hook !== "function") {
+    throw new Error(`RPC command "${name}" requires the runtime to supply a graph-turn hook`);
+  }
+}
+
+export function createRpcHandlers(): Record<string, RpcHandler> {
+  return {
+    async get_commands() {
+      return Object.keys(createRpcHandlers()).sort();
+    },
+
+    // ---- session index queries ----
+    async list_sessions(_args, ctx) {
+      return ctx.sessionStore.list();
+    },
+    async get_state(_args, ctx) {
+      if (!ctx.currentSessionId) return null;
+      return ctx.sessionStore.get(ctx.currentSessionId);
+    },
+    async get_messages(_args, ctx) {
+      if (!ctx.currentSessionId) return [];
+      return ctx.sessionStore.entries(ctx.currentSessionId);
+    },
+    async get_session_stats(_args, ctx) {
+      if (!ctx.currentSessionId) return null;
+      const meta = ctx.sessionStore.get(ctx.currentSessionId);
+      if (!meta) return null;
+      const entries = ctx.sessionStore.entries(ctx.currentSessionId);
+      return {
+        id: meta.id,
+        name: meta.name,
+        message_count: meta.message_count,
+        entry_count: entries.length,
+        created_at: meta.created_at,
+        updated_at: meta.updated_at,
+        model: meta.model,
+      };
+    },
+    async get_fork_entries(_args, ctx) {
+      if (!ctx.currentSessionId) return [];
+      // Forkable entries = every message/compaction entry on the current thread.
+      return ctx.sessionStore
+        .entries(ctx.currentSessionId)
+        .filter((e) => e.kind === "message" || e.kind === "compaction" || e.kind === "label");
+    },
+
+    // ---- session mutation ----
+    async new_session(args, ctx) {
+      const cwd = typeof args.cwd === "string" ? args.cwd : process.cwd();
+      const model = ctx.currentModel ? `${ctx.currentModel.provider}/${ctx.currentModel.id}` : "unset";
+      const firstUserMessage = typeof args.firstUserMessage === "string" ? args.firstUserMessage : undefined;
+      const meta = ctx.sessionStore.create({
+        cwd,
+        model,
+        ...(firstUserMessage !== undefined ? { firstUserMessage } : {}),
+      });
+      ctx.currentSessionId = meta.id;
+      return meta;
+    },
+    async switch_session(args, ctx) {
+      const id = String(args.session_id ?? "");
+      const meta = ctx.sessionStore.get(id);
+      if (!meta) throw new Error(`session "${id}" not found`);
+      ctx.currentSessionId = id;
+      return meta;
+    },
+    async set_session_name(args, ctx) {
+      if (!ctx.currentSessionId) throw new Error("no active session");
+      const name = String(args.name ?? "").trim();
+      if (!name) throw new Error('"name" is required');
+      return ctx.sessionStore.update(ctx.currentSessionId, { name });
+    },
+
+    // ---- model / thinking ----
+    async get_available_models(_args, ctx) {
+      return ctx.modelRegistry;
+    },
+    async set_model(args, ctx) {
+      const provider = typeof args.provider === "string" ? args.provider : undefined;
+      const modelId = typeof args.model_id === "string" ? args.model_id : undefined;
+      if (!provider || !modelId) throw new Error('"provider" and "model_id" are required');
+      const match = ctx.modelRegistry.find((m) => m.provider === provider && m.id === modelId);
+      if (!match) throw new Error(`unknown model: ${provider}/${modelId}`);
+      ctx.currentModel = { provider, id: modelId };
+      return { provider, id: modelId };
+    },
+    async set_thinking_level(args, ctx) {
+      const level = args.level;
+      const allowed: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+      if (typeof level !== "string" || !(allowed as string[]).includes(level)) {
+        throw new Error(`invalid thinking level: ${String(level)}`);
+      }
+      ctx.currentThinking = level as ThinkingLevel;
+      return level;
+    },
+
+    // ---- toggles ----
+    async set_auto_compaction(args, ctx) {
+      ctx.autoCompaction = Boolean(args.enabled);
+      return ctx.autoCompaction;
+    },
+    async set_auto_retry(args, ctx) {
+      ctx.autoRetry = Boolean(args.enabled);
+      return ctx.autoRetry;
+    },
+
+    // ---- tree ops ----
+    async fork(args, ctx) {
+      const sessionId = String(args.session_id ?? ctx.currentSessionId ?? "");
+      const entryId = String(args.entry_id ?? "");
+      if (!sessionId || !entryId) throw new Error('"session_id" and "entry_id" required');
+      const result = ctx.sessionStore.branch(sessionId, entryId);
+      ctx.currentSessionId = result.new_thread_id;
+      return { new_thread_id: result.new_thread_id };
+    },
+
+    // ---- graph-turn commands (require caller-supplied hooks) ----
+    async prompt(args, ctx) {
+      requireGraphHook(ctx.onPrompt, "prompt");
+      const text = typeof args.text === "string" ? args.text : "";
+      const images = Array.isArray(args.images) ? (args.images as unknown[]) : undefined;
+      const streaming_behavior =
+        args.streaming_behavior === "steer" || args.streaming_behavior === "follow_up"
+          ? (args.streaming_behavior as "steer" | "follow_up")
+          : undefined;
+      await ctx.onPrompt({
+        text,
+        ...(images !== undefined ? { images } : {}),
+        ...(streaming_behavior !== undefined ? { streaming_behavior } : {}),
+      });
+      return { accepted: true };
+    },
+    async steer(args, ctx) {
+      requireGraphHook(ctx.onSteer, "steer");
+      const text = typeof args.text === "string" ? args.text : "";
+      await ctx.onSteer(text);
+      return { accepted: true };
+    },
+    async follow_up(args, ctx) {
+      requireGraphHook(ctx.onFollowUp, "follow_up");
+      const text = typeof args.text === "string" ? args.text : "";
+      await ctx.onFollowUp(text);
+      return { accepted: true };
+    },
+    async abort(_args, ctx) {
+      requireGraphHook(ctx.onAbort, "abort");
+      await ctx.onAbort();
+      return { aborted: true };
+    },
+    async abort_bash(_args, ctx) {
+      requireGraphHook(ctx.onAbortBash, "abort_bash");
+      await ctx.onAbortBash();
+      return { aborted: true };
+    },
+    async compact(args, ctx) {
+      requireGraphHook(ctx.onCompact, "compact");
+      const custom = typeof args.custom_instructions === "string" ? args.custom_instructions : undefined;
+      await ctx.onCompact(custom);
+      return { compacted: true };
+    },
+  };
+}
+
+export async function handleRpcLine(
+  line: string,
+  handlers: Record<string, RpcHandler>,
+  ctx: RpcContext,
+  guard: OutputGuard,
+): Promise<void> {
+  let envelope: RpcCommandEnvelope;
+  try {
+    envelope = JSON.parse(line) as RpcCommandEnvelope;
+  } catch {
+    guard.emit({ type: "response", command: "(unknown)", success: false, error: "invalid JSON" } as RpcResponse);
+    return;
+  }
+  const cmdType = envelope.type;
+  const handler = handlers[cmdType];
+  if (!handler) {
+    const resp: RpcResponse = {
+      type: "response",
+      command: cmdType,
+      success: false,
+      error: `unknown command: ${cmdType}`,
+    };
+    if (envelope.id !== undefined) resp.id = envelope.id;
+    guard.emit(resp);
+    return;
+  }
+  // Strip protocol-level fields before handing args to handler.
+  const args: Record<string, unknown> = { ...envelope };
+  delete args.type;
+  delete args.id;
+  try {
+    const data = await handler(args, ctx);
+    const resp: RpcResponse = {
+      type: "response",
+      command: cmdType,
+      success: true,
+    };
+    if (envelope.id !== undefined) resp.id = envelope.id;
+    if (data !== undefined) resp.data = data;
+    guard.emit(resp);
+  } catch (e) {
+    const resp: RpcResponse = {
+      type: "response",
+      command: cmdType,
+      success: false,
+      error: (e as Error).message ?? String(e),
+    };
+    if (envelope.id !== undefined) resp.id = envelope.id;
+    guard.emit(resp);
+  }
+  void NOT_IMPLEMENTED;
+}
+
+/**
+ * Run the RPC server loop. Reads newline-delimited JSON commands from
+ * `stdin`; writes responses and events as newline-delimited JSON to
+ * `stdout`. Returns when stdin closes.
+ */
+export async function runRpcServer(opts: {
+  stdin: AsyncIterable<string>;
+  stdout: StdoutLike;
+  ctx: RpcContext;
+  handlers?: Record<string, RpcHandler>;
+}): Promise<void> {
+  const handlers = opts.handlers ?? createRpcHandlers();
+  const guard = new OutputGuard({ target: opts.stdout, jsonLines: true });
+  guard.emit({ type: "agent_start", session_id: opts.ctx.currentSessionId ?? "" });
+  try {
+    for await (const rawLine of opts.stdin) {
+      const line = rawLine.trim();
+      if (line.length === 0) continue;
+      await handleRpcLine(line, handlers, opts.ctx, guard);
+    }
+  } finally {
+    guard.emit({ type: "agent_end", session_id: opts.ctx.currentSessionId ?? "" });
+    guard.close();
+  }
+}
