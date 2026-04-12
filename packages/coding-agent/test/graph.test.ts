@@ -78,6 +78,7 @@ describe("codingAgentChannels", () => {
         "parent_agent_id",
         "pending_tools",
         "settings",
+        "skill_depth",
         "skills",
         "system_prompt",
         "thinking_level",

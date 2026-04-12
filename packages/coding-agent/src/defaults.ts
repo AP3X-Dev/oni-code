@@ -82,6 +82,14 @@ export function defaultSettings(): Settings {
     themes: [],
     enable_skill_commands: true,
 
+    // S07 — Skills v2 structured config (additive; legacy `skills: string[]`
+    // above is unchanged).
+    skill_settings: {
+      max_invocation_depth: 5,
+      embedding_ranker: { enabled: false },
+      bundled_dir: undefined,
+    },
+
     devtools_enabled: false,
     devtools_port: 7823,
 

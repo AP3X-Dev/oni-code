@@ -35,6 +35,8 @@ import { tmpdir as tmpdirImport } from "node:os";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
 import type { CodingAgentState } from "./state.js";
+import { createSkillRegistry, type SkillRegistry } from "./skills/registry.js";
+import { mergeHooksWithSkills } from "./skills/hooks-merge.js";
 
 /**
  * Load the merged provider registry: built-ins + user `models.json` overrides.
@@ -339,7 +341,23 @@ async function runPrintTurn(
     killGraceMs: ctx.settings.bash?.kill_grace_ms ?? 2000,
     emit: (event, payload) => bashEventEmitter.emit(event, payload),
   });
-  const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger, bashRegistry });
+  // S07 — skill registry. Constructed before tool registration so the
+  // Skill tool can be registered alongside built-ins. Reloaded immediately
+  // to populate the first turn's active set.
+  const printSkillEmitHolder: { emit: (e: string, p: Record<string, unknown>) => void } = {
+    emit: () => {
+      /* late-bound to runtime emit */
+    },
+  };
+  const printSkillRegistry: SkillRegistry = createSkillRegistry({
+    configRoot,
+    cwd,
+    ...(ctx.settings.skill_settings?.bundled_dir
+      ? { bundledDir: ctx.settings.skill_settings.bundled_dir }
+      : {}),
+    emit: (event, payload) => printSkillEmitHolder.emit(event, payload),
+  });
+  await printSkillRegistry.reload(cwd);
 
   // S05 — permissions. Per-runtime manager + storage; awaitPrompt + emit
   // are late-bound to the runtime via closures.
@@ -372,11 +390,25 @@ async function runPrintTurn(
     bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
   });
 
-  // S06 — hooks engine. emitDirect is the same late-bound callback used by
-  // the permission layer (they both need synchronous event publication
-  // during node execution). runShellCommand is the direct-spawn primitive.
+  const { bashController } = registerBuiltinTools(toolHost, {
+    cwd,
+    rollbackLedger,
+    bashRegistry,
+    skillRegistry: printSkillRegistry,
+    skillsGetSettings: () => ctx.settings,
+    skillsEmitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
+  });
+
+  // S06 + S07 — hooks engine. getSettings composes base settings with
+  // active-skill hook declarations so HooksEngine needs no change. The
+  // agent_role read at dispatch time comes from the runtime (late-bound).
+  const printRuntimeRef: { runtime: AgentRuntime | null } = { runtime: null };
   const hooksEngine = createHooksEngine({
-    getSettings: () => ctx.settings,
+    getSettings: () =>
+      mergeHooksWithSkills(ctx.settings, printSkillRegistry, {
+        cwd: printRuntimeRef.runtime?.cwd ?? cwd,
+        agent_role: printRuntimeRef.runtime?.agentRole ?? "root",
+      }),
     emit: (event, payload) => permissionEventHolder.emit(event, payload),
     emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
     runShellCommand: runHookShell,
@@ -443,6 +475,8 @@ async function runPrintTurn(
       awaitPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
       emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
       hooksEngine,
+      skillRegistry: printSkillRegistry,
+      getRuntimeCwd: () => printRuntimeRef.runtime?.cwd ?? cwd,
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -477,7 +511,13 @@ async function runPrintTurn(
         cwd,
         bashRegistry,
         hooksEngine,
+        skillRegistry: printSkillRegistry,
+        systemPromptCache,
       });
+      printRuntimeRef.runtime = runtime;
+      // S07 — wire skill-registry events into the main stream.
+      printSkillEmitHolder.emit = (event, payload) =>
+        emitFn({ type: event, ...payload });
       // S05 — late-bind permission callbacks once runtime exists.
       permissionEventHolder.awaitPrompt = (id, c, ms) => runtime.awaitPrompt(id, c, ms);
       permissionEventHolder.emit = (event, payload) =>
@@ -533,7 +573,30 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     killGraceMs: sessionCtx.settings.bash?.kill_grace_ms ?? 2000,
     emit: (event, payload) => rpcBashEventEmitter.emit(event, payload),
   });
-  const { bashController } = registerBuiltinTools(toolHost, { cwd, rollbackLedger, bashRegistry });
+  // S07 — skill registry for RPC mode. Same construction pattern as print.
+  const rpcSkillEmitHolder: { emit: (e: string, p: Record<string, unknown>) => void } = {
+    emit: () => {
+      /* late-bound to ctx.emitEvent */
+    },
+  };
+  const rpcSkillRegistry: SkillRegistry = createSkillRegistry({
+    configRoot,
+    cwd,
+    ...(sessionCtx.settings.skill_settings?.bundled_dir
+      ? { bundledDir: sessionCtx.settings.skill_settings.bundled_dir }
+      : {}),
+    emit: (event, payload) => rpcSkillEmitHolder.emit(event, payload),
+  });
+  await rpcSkillRegistry.reload(cwd);
+
+  const { bashController } = registerBuiltinTools(toolHost, {
+    cwd,
+    rollbackLedger,
+    bashRegistry,
+    skillRegistry: rpcSkillRegistry,
+    skillsGetSettings: () => sessionCtx.settings,
+    skillsEmitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
+  });
 
   // S05 — permissions. Same pattern as print mode.
   const permissionStorage = createPermissionStorage(join(cwd, ".oni", "permissions.json"));
@@ -565,9 +628,14 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
   });
 
-  // S06 — hooks engine for RPC mode. Same pattern as print mode.
+  // S06 + S07 — hooks engine for RPC mode. Skill-aware getSettings thunk.
+  const rpcRuntimeRef: { runtime: AgentRuntime | null } = { runtime: null };
   const hooksEngine = createHooksEngine({
-    getSettings: () => sessionCtx.settings,
+    getSettings: () =>
+      mergeHooksWithSkills(sessionCtx.settings, rpcSkillRegistry, {
+        cwd: rpcRuntimeRef.runtime?.cwd ?? cwd,
+        agent_role: rpcRuntimeRef.runtime?.agentRole ?? "root",
+      }),
     emit: (event, payload) => permissionEventHolder.emit(event, payload),
     emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
     runShellCommand: runHookShell,
@@ -668,6 +736,8 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       awaitPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
       emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
       hooksEngine,
+      skillRegistry: rpcSkillRegistry,
+      getRuntimeCwd: () => rpcRuntimeRef.runtime?.cwd ?? cwd,
     });
     try {
       // S04 — wire registry events into ctx.emitEvent.
@@ -754,7 +824,16 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         signalRef,
         timer,
         hooksEngine,
+        skillRegistry: rpcSkillRegistry,
+        systemPromptCache,
       });
+      rpcRuntimeRef.runtime = runtime;
+      // S07 — wire skill-registry events into ctx.emitEvent + RPC ctx.
+      rpcSkillEmitHolder.emit = (event, payload) =>
+        ctx.emitEvent?.({ type: event, ...payload });
+      ctx.skillRegistry = rpcSkillRegistry;
+      ctx.runtimeCwd = runtime.cwd;
+      ctx.agentRole = runtime.agentRole;
       // S05 — late-bind permission callbacks once runtime + ctx.emitEvent exist.
       permissionEventHolder.awaitPrompt = (id, c, ms) => runtime.awaitPrompt(id, c, ms);
       permissionEventHolder.emit = (event, payload) =>

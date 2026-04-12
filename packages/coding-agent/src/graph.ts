@@ -19,6 +19,7 @@ import type { BashController } from "./tools/bash.js";
 import type { PermissionManager } from "./permissions/manager.js";
 import type { EvaluationContext, PermissionDecision } from "./types.js";
 import type { HooksEngine } from "./hooks/index.js";
+import type { SkillRegistry } from "./skills/registry.js";
 
 export type GraphDeps = {
   toolHost: ToolHost;
@@ -113,6 +114,17 @@ export type GraphDeps = {
    * from graph nodes; runtime-level hooks still work independently.
    */
   hooksEngine?: HooksEngine;
+  /**
+   * S07 — skill registry. When present, the system-prompt-builder node
+   * uses `activeFor({cwd, agent_role})` to populate the 'Available
+   * Skills' section + the cache fingerprint.
+   */
+  skillRegistry?: SkillRegistry;
+  /**
+   * S07 — live cwd reader; typically `() => runtime.cwd` so `setCwd()`
+   * mutations propagate to the system prompt.
+   */
+  getRuntimeCwd?: () => string;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -147,6 +159,8 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     thinkingLevel: deps.thinkingLevel,
     ...(deps.cliFlags ? { cliFlags: deps.cliFlags } : {}),
     ...(deps.systemPromptCache ? { cache: deps.systemPromptCache } : {}),
+    ...(deps.skillRegistry ? { skillRegistry: deps.skillRegistry } : {}),
+    ...(deps.getRuntimeCwd ? { getRuntimeCwd: deps.getRuntimeCwd } : {}),
   }));
   // Thread-id resolver forwarded to every persistence-touching node. Prefer
   // the live `getThreadId` thunk; otherwise pin the compile-time id so

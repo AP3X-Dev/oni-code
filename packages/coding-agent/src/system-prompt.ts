@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Settings, Skill, ThinkingLevel, ToolSchema } from "./types.js";
 import { DEFAULT_SYSTEM_PROMPT } from "./defaults.js";
 import { toPromptBlock } from "./skills.js";
+import type { SkillV2 } from "./skills/types.js";
 
 export type BuildSystemPromptInput = {
   cwd: string;
@@ -18,6 +19,13 @@ export type BuildSystemPromptInput = {
   thinkingLevel: ThinkingLevel;
   /** Injected for deterministic tests. */
   now?: Date;
+  /**
+   * S07 — active Skills v2 for the current cwd + agent role. Rendered as an
+   * "Available Skills" section; `disable-model-invocation` isn't a v2
+   * concept (we just show every active skill). When omitted or empty, the
+   * section is skipped.
+   */
+  activeSkillsV2?: readonly SkillV2[];
 };
 
 async function readIfExists(path: string): Promise<string | undefined> {
@@ -162,6 +170,27 @@ export async function buildSystemPrompt(input: BuildSystemPromptInput): Promise<
   // Step 9: skills block.
   const skillsBlock = toPromptBlock(input.skills);
   if (skillsBlock) parts.push(skillsBlock);
+
+  // Step 9b (S07): Skills v2 active set — compact human-readable section.
+  const v2 = input.activeSkillsV2 ?? [];
+  if (v2.length > 0) {
+    const MAX = 20;
+    const lines: string[] = ["## Available Skills", ""];
+    const list = v2.length > MAX ? v2.slice(0, 10) : v2;
+    for (const s of list) {
+      const desc = s.frontmatter.description;
+      const when = s.frontmatter.whenToUse
+        ? `. When: ${s.frontmatter.whenToUse}`
+        : "";
+      lines.push(`- ${s.name}: ${desc}${when}`);
+    }
+    if (v2.length > MAX) {
+      lines.push(
+        `- (...${v2.length - 10} more; call list_skills RPC to enumerate)`,
+      );
+    }
+    parts.push(lines.join("\n"));
+  }
 
   // Step 10: tool-use guidelines.
   const toolBlock = renderToolBlock(input.tools);

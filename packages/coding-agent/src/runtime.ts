@@ -12,6 +12,8 @@ import type { LoopDetector } from "./loop-detector.js";
 import { createRollbackLedger, type RollbackLedger } from "./rollback-ledger.js";
 import type { EvaluationContext, PermissionDecision } from "./types.js";
 import type { HooksEngine, HookPayload } from "./hooks/index.js";
+import type { SkillRegistry } from "./skills/registry.js";
+import type { SystemPromptCache } from "./system-prompt-cache.js";
 import {
   createBackgroundBashRegistry,
   type BackgroundBashRegistry,
@@ -219,6 +221,19 @@ export class AgentRuntime {
        * Absent = no hook dispatch (legacy test path).
        */
       hooksEngine?: HooksEngine;
+      /**
+       * S07 — skill registry. When provided, the runtime exposes `setCwd()`
+       * to re-discover skills on cwd change and re-emit `skills_reloaded`.
+       * Absent = no skills integration at runtime layer (legacy path).
+       */
+      skillRegistry?: SkillRegistry;
+      /**
+       * S07 — system-prompt cache pointer so `setCwd()` can invalidate it.
+       * Kept separate from `hooksEngine` etc. because the cache is an
+       * implementation detail of the system-prompt-builder node; the
+       * runtime simply knows to wipe it when the active skill set shifts.
+       */
+      systemPromptCache?: SystemPromptCache;
     },
   ) {
     this.activeThreadId = deps.threadId;
@@ -282,7 +297,7 @@ export class AgentRuntime {
       parent_agent_id: this._parentAgentId,
       session_id: this.activeThreadId,
       turn_index: this.turnIndex,
-      cwd: this.deps.cwd ?? process.cwd(),
+      cwd: this.cwd,
       timestamp: Date.now(),
     };
   }
@@ -320,7 +335,7 @@ export class AgentRuntime {
 
   /** S02 — working directory; default used by test_command when settings.edit.test_cwd is null. */
   get cwd(): string {
-    return this.deps.cwd ?? process.cwd();
+    return this._cwdOverride ?? this.deps.cwd ?? process.cwd();
   }
 
   /** S02 — true while a turn is streaming. Queried by RPC rollback_turn. */
@@ -364,6 +379,39 @@ export class AgentRuntime {
    * execution context. Safe to call between turns; throws if called
    * mid-turn so callers don't silently lose state.
    */
+  /**
+   * S07 — rebind the runtime's working directory. Reloads the skill
+   * registry (async; async errors are logged via emit), clears the
+   * system-prompt cache, and emits `skills_reloaded` (from the registry
+   * itself).
+   *
+   * Additive API; no existing S07 code calls this. Future slices or
+   * interactive-mode UI can expose it. Exposed as a method so integration
+   * tests can drive it directly.
+   */
+  async setCwd(newCwd: string): Promise<void> {
+    // Mutate the cwd hook (`deps.cwd` is used by buildHookPayload and
+    // elsewhere). Rebind via the mutable `_cwdOverride` so getter sees it.
+    this._cwdOverride = newCwd;
+    if (this.deps.skillRegistry) {
+      try {
+        await this.deps.skillRegistry.reload(newCwd);
+      } catch (e) {
+        this.deps.emit({
+          type: "skill_load_error",
+          reason: (e as Error).message,
+          cwd: newCwd,
+        });
+      }
+    }
+    this.deps.systemPromptCache?.invalidate();
+  }
+  /**
+   * S07 — override slot for `setCwd()`. Takes precedence over
+   * `deps.cwd` when set (see `cwd` getter).
+   */
+  private _cwdOverride: string | undefined;
+
   setThreadId(next: string): void {
     if (this.inFlight) {
       throw new Error("cannot switch threadId while a turn is in flight — abort() or wait for turn_end first");

@@ -1,8 +1,26 @@
+/**
+ * Legacy skills loader (v1). Retained for:
+ *   - `defaultSkillDirs`/`loadSkills` callers (sdk.ts, main.ts tests)
+ *   - `toPromptBlock()` consumed by system-prompt.ts
+ *   - existing `test/skills.test.ts` coverage of v1 semantics
+ *
+ * S07 introduces a parallel Skills v2 system in `./skills/` with
+ * frontmatter-driven activation, argument substitution, Skill tool
+ * dispatch, and hook merging. New runtime uses v2 via `createSkillRegistry`;
+ * v1 remains for pre-S07 embedders.
+ *
+ * New code should import from `./skills/index.js`.
+ */
+
 import { promises as fs } from "node:fs";
 import { basename, join } from "node:path";
 import matter from "gray-matter";
 import type { Skill } from "./types.js";
 import { getConfig } from "./config.js";
+
+// Re-export S07 Skills v2 barrel so callers using the legacy module path
+// can reach v2 APIs without a separate import.
+export * from "./skills/index.js";
 
 export type SkillSource = "project" | "global" | "package";
 
