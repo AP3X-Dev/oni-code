@@ -283,3 +283,19 @@ Explicit `exit N` inside user commands terminates the persistent shell (same as 
 ---
 
 _Append new decisions below as they occur during loop iterations._
+
+---
+
+## Decision 31 — `settings.system_prompt.{override,append}` is a PRP-extension Settings field
+
+**Context:** Optimizer session 2 (Item #1a) needed a real `Settings` field for `buildSystemPrompt` to consume so the settings-path wiring established in Item #1 could be asserted via a live-path test. Pi-mono's precedent (IMPROVEMENTS.md A13) exposes system-prompt override + append via CLI flags only (`--system-prompt` / `--append-system-prompt`) — there is no equivalent Settings field in pi.
+
+**Decision:** Introduce `system_prompt?: { override?: string; append?: string }` on `Settings`.
+
+**Why:** (1) Settings is the right home for per-project overrides stored in `.oni/settings.json`; the CLI-flag-only surface is inadequate for project defaults. (2) Keeping settings + flags + file-based APPEND_SYSTEM as three distinct layers yields a clean precedence chain: `flags > settings > files > default`. (3) The field is optional and snake_case, consistent with the rest of `Settings`.
+
+**Precedence as implemented:**
+- Base: `flags.systemPrompt` > `settings.system_prompt.override` > `<configRoot>/SYSTEM.md` > `.oni/SYSTEM.md` > `DEFAULT_SYSTEM_PROMPT`
+- Append chain: global `APPEND_SYSTEM.md` → project `APPEND_SYSTEM.md` → `settings.system_prompt.append` → `flags.appendSystemPrompt` (flag always trumps settings)
+
+**Applied in:** `src/types.ts` (Settings type), `src/defaults.ts` (default undefined), `src/system-prompt.ts:116` (builder consumes both fields), `test/system-prompt.test.ts` (3 unit precedence tests), `test/integration/session-context.test.ts` (3 live-path asserts).

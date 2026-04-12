@@ -78,6 +78,15 @@ export type Skill = {
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
 export type Settings = {
+  // system prompt — consumed by buildSystemPrompt(). `override` replaces the
+  // default base prompt (equivalent to --system-prompt); `append` is appended
+  // after the file-based APPEND_SYSTEM chain (and is trumped by the
+  // --append-system-prompt CLI flag). Both are optional.
+  system_prompt?: {
+    override?: string;
+    append?: string;
+  };
+
   // model & thinking
   default_provider?: string;
   default_model?: string;

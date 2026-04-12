@@ -4,18 +4,18 @@
 
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
-- **Total backlog items:** 13 (5 correctness + 3 wiring + 1 perf + 1 API-surface triage + 2 cleanup/docs + 1 split follow-up #1a)
-- **Completed:** 1 (Item #1 — skills wired into live turn via SDK + AgentRuntime)
-- **Discovered during optimization:** 1 (#1a — `buildSystemPrompt` accepts `settings` but never reads it; settings-to-prompt wiring blocked until the builder actually consumes settings fields)
-- **Next item:** **#1a — Make `buildSystemPrompt` consume `Settings` fields (e.g., settings.systemPrompt.append / settings.appendSystemPromptPath), then assert propagation via a live-path test**
-- **Baseline:** 487/487 tests passing (+2 from new integration tests) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Total backlog items:** 13
+- **Completed:** 2 (#1 skills wiring · #1a settings-path wiring via `system_prompt.override`/`.append`)
+- **Discovered during optimization:** 1 (#1a — now done)
+- **Next item:** **#2 — Session entry tree populated by real turns with correct parent chain (`llm-call` + `tool-executor` + `compaction` must append to `SessionStore`; compaction's `parent_id: null` bug breaks tree continuity)**
+- **Baseline:** 493/493 tests passing (+6 since session 1: 3 integration + 3 precedence unit) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
 | # | Block | Title | Priority | Status |
 |---|-------|-------|----------|--------|
 | 1 | 0 Correctness | Per-session runtime context → graph state every turn (**skills**) | **Critical** | DONE (session 1) |
-| 1a | 0 Correctness | `buildSystemPrompt` consumes `Settings` fields (settings-path wiring) | High | Pending |
+| 1a | 0 Correctness | `buildSystemPrompt` consumes `Settings` fields (settings-path wiring) | High | DONE (session 2) |
 | 2 | 0 Correctness | Session entry tree populated with correct parent chain | **Critical** | Pending |
 | 3 | 0 Correctness | RPC `set_model`/`set_thinking_level`/`set_auto_retry` affect execution | **Critical** | Pending |
 | 4 | 0 Correctness | AbortSignal threaded; `withRetry()` wired; `abort_bash` wired | **Critical** | Partially blocked by #3 |
@@ -33,6 +33,7 @@
 | # | Item | Date | Session | Commit | Notes |
 |---|------|------|---------|--------|-------|
 | 1 | Wire skills into live turn via SDK + AgentRuntime + main.ts | 2026-04-12 | 1 | 1b6a18a | Scoped to skills-path only; settings-path split out as #1a |
+| 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | _pending_ | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
 
 ## Discovered Items (appended during Mode B)
 
@@ -41,6 +42,21 @@
 | 1a | `buildSystemPrompt` accepts `settings: Settings` but never reads any field. Settings-to-prompt wiring requires making the builder consume settings (e.g., settings.systemPrompt.append) before we can assert the live path. | Session 1, while writing the settings-propagation integration test — the test was tautological because the consumer is empty. | High | Backlog Block 0 as #1a (blocks completing original Item #1 acceptance criterion). |
 
 ## Session History
+
+### Session 2 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(2): consume settings.system_prompt in buildSystemPrompt
+- **Backlog item:** #1a — Make `buildSystemPrompt` consume `Settings` fields — **COMPLETED**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 1 inline — added 3 unit tests in `test/system-prompt.test.ts` covering precedence (flag beats settings.override; settings.override beats defaults; settings.append lands after file-based APPEND_SYSTEM). These belonged with the new field and would have been a nearby gap otherwise.
+- **New backlog items:** 0.
+- **Test results:** 493/493 pass (+3 integration + 3 unit precedence) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - Added `system_prompt?: { override?: string; append?: string }` to the `Settings` type. This is a *new* Settings field — pi-mono's precedent per IMPROVEMENTS.md A13 exposed these via CLI flags only; moving the equivalent to Settings is an intentional PRP extension since Settings is the right home for per-project overrides (settings.json).
+  - Placed `settings.system_prompt.override` in step 1–4 precedence: `flags.systemPrompt > settings.override > configRoot/SYSTEM.md > .oni/SYSTEM.md > DEFAULT`.
+  - Placed `settings.system_prompt.append` as step 6.5: after file-based APPEND_SYSTEM (closer-scope wins), before `--append-system-prompt` CLI flag (flag always trumps settings). Documented in the `buildSystemPrompt()` comment.
+  - Added integration asserts: disk-loaded skills path (session 1) + direct-supply skills + settings.override + settings.append + combined override+append. All via the live SDK path with a CapturingDriver.
+  - Default value for `system_prompt` is `undefined` — deep-merge keeps user partials working with any sub-field.
+- **Next session starts at:** Item #2 — Session entry tree populated by real turns with correct parent chain. The pre-fix compaction writes `parent_id: null` at `src/nodes/compaction.ts:92`, breaking tree continuity. `llm-call.ts` and `tool-executor.ts` don't persist user/assistant/tool entries at all. Approach: thread `SessionStore` + current session ID through `GraphDeps` into those nodes; append entries inside the node with `parent_id` = prior leaf; fix compaction to inherit the current leaf. Add integration test asserting `SessionStore.entries(sessionId)` returns a connected tree after ≥3 live turns.
 
 ### Session 1 — 2026-04-12
 - **Commit:** 1b6a18a opt(1): wire skills into live-turn graph state

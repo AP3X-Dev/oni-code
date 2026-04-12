@@ -16,6 +16,7 @@ Guidelines:
 /** Produce a fully-populated Settings object. Returned by value (safe to mutate). */
 export function defaultSettings(): Settings {
   return {
+    system_prompt: undefined,
     default_provider: undefined,
     default_model: undefined,
     default_thinking_level: "off",

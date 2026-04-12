@@ -42,6 +42,39 @@ describe("buildSystemPrompt — precedence chain", () => {
     expect(out).toContain("<environment>");
   });
 
+  it("settings.system_prompt.override replaces default (below --system-prompt in precedence)", async () => {
+    const out = await buildSystemPrompt(
+      baseInput(tree.cwd, tree.configRoot, {
+        settings: { ...defaultSettings(), system_prompt: { override: "SETTINGS_OVERRIDE_BASE" } },
+      }),
+    );
+    expect(out).toContain("SETTINGS_OVERRIDE_BASE");
+    expect(out).not.toContain(DEFAULT_SYSTEM_PROMPT.trim().slice(0, 20));
+  });
+
+  it("--system-prompt flag beats settings.system_prompt.override", async () => {
+    const out = await buildSystemPrompt(
+      baseInput(tree.cwd, tree.configRoot, {
+        flags: { systemPrompt: "FLAG_BASE_WINS" },
+        settings: { ...defaultSettings(), system_prompt: { override: "SETTINGS_LOSES" } },
+      }),
+    );
+    expect(out).toContain("FLAG_BASE_WINS");
+    expect(out).not.toContain("SETTINGS_LOSES");
+  });
+
+  it("settings.system_prompt.append is appended after file-based APPEND_SYSTEM chain", async () => {
+    await fs.writeFile(join(tree.configRoot, "APPEND_SYSTEM.md"), "GLOBAL_APPEND_TEXT\n", "utf8");
+    const out = await buildSystemPrompt(
+      baseInput(tree.cwd, tree.configRoot, {
+        settings: { ...defaultSettings(), system_prompt: { append: "SETTINGS_APPEND_TEXT" } },
+      }),
+    );
+    expect(out).toContain("GLOBAL_APPEND_TEXT");
+    expect(out).toContain("SETTINGS_APPEND_TEXT");
+    expect(out.indexOf("GLOBAL_APPEND_TEXT")).toBeLessThan(out.indexOf("SETTINGS_APPEND_TEXT"));
+  });
+
   it("step 2: --system-prompt replaces default", async () => {
     const out = await buildSystemPrompt(
       baseInput(tree.cwd, tree.configRoot, { flags: { systemPrompt: "custom base prompt text" } }),

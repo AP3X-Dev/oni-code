@@ -114,10 +114,14 @@ function renderFooter(input: BuildSystemPromptInput): string {
  * No {{var}} substitution — intentionally cheap; rebuild every turn.
  */
 export async function buildSystemPrompt(input: BuildSystemPromptInput): Promise<string> {
-  // Step 1–4: base prompt selection.
+  // Step 1–4: base prompt selection. Precedence (highest wins):
+  //   flag.systemPrompt > settings.system_prompt.override > configRoot/SYSTEM.md
+  //   > .oni/SYSTEM.md > DEFAULT_SYSTEM_PROMPT.
   let base = DEFAULT_SYSTEM_PROMPT;
   if (input.flags.systemPrompt !== undefined) {
     base = input.flags.systemPrompt;
+  } else if (typeof input.settings.system_prompt?.override === "string") {
+    base = input.settings.system_prompt.override;
   } else {
     const globalSystem = await readIfExists(join(input.configRoot, "SYSTEM.md"));
     if (globalSystem !== undefined) {
@@ -137,6 +141,13 @@ export async function buildSystemPrompt(input: BuildSystemPromptInput): Promise<
   // Step 6: project APPEND_SYSTEM.md.
   const projectAppend = await readIfExists(join(input.cwd, ".oni", "APPEND_SYSTEM.md"));
   if (projectAppend !== undefined) parts.push(projectAppend.trim());
+
+  // Step 6.5: settings.system_prompt.append (file-based APPEND beats this in
+  // scope ordering — closer-scope files win over settings — but the CLI flag
+  // --append-system-prompt still trumps settings).
+  if (typeof input.settings.system_prompt?.append === "string") {
+    parts.push(input.settings.system_prompt.append.trim());
+  }
 
   // Step 7: --append-system-prompt, either text or path.
   if (input.flags.appendSystemPrompt !== undefined) {
