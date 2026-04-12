@@ -32,7 +32,7 @@
 
 | # | Item | Date | Session | Commit | Notes |
 |---|------|------|---------|--------|-------|
-| 1 | Wire skills into live turn via SDK + AgentRuntime + main.ts | 2026-04-12 | 1 | _pending_ | Scoped to skills-path only; settings-path split out as #1a |
+| 1 | Wire skills into live turn via SDK + AgentRuntime + main.ts | 2026-04-12 | 1 | 1b6a18a | Scoped to skills-path only; settings-path split out as #1a |
 
 ## Discovered Items (appended during Mode B)
 
@@ -43,7 +43,7 @@
 ## Session History
 
 ### Session 1 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(1): wire skills into live-turn graph state
+- **Commit:** 1b6a18a opt(1): wire skills into live-turn graph state
 - **Backlog item:** #1 — Per-session runtime context → graph state every turn — **COMPLETED (skills-only scope)**
 - **Mode B discoveries:** 1 — `buildSystemPrompt` receives `settings` but never reads any field; settings-to-prompt wiring is blocked until the builder consumes settings. Added as #1a to Backlog (Block 0).
 - **Discovery fixes:** 0 inline (the discovered gap is too big for an inline fix; it becomes the next session's Mode A item).
