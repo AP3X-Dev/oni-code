@@ -10,6 +10,8 @@ import { ToolHost } from "../tool-host.js";
 import type { RollbackLedger } from "../rollback-ledger.js";
 import type { BackgroundBashRegistry } from "./background-bash-registry.js";
 import { parseBashSafety, type CustomPattern, type SafetyMode } from "./bash-safety.js";
+import { makeSkillTool, type SkillToolDeps } from "./skill.js";
+import type { SkillRegistry } from "../skills/registry.js";
 import { getStreamWriter } from "@oni.bot/core";
 import { randomUUID } from "node:crypto";
 import { promises as fsp } from "node:fs";
@@ -136,6 +138,14 @@ export type ToolRegistrationContext = {
    * When omitted, background mode is not available (bash stays synchronous).
    */
   bashRegistry?: BackgroundBashRegistry;
+  /**
+   * S07 — skill registry + settings thunk + direct emitter. When provided,
+   * registers the `Skill` built-in tool. When omitted, the tool is NOT
+   * registered (legacy path / tests that don't exercise skills).
+   */
+  skillRegistry?: SkillRegistry;
+  skillsGetSettings?: SkillToolDeps["getSettings"];
+  skillsEmitDirect?: SkillToolDeps["emitDirect"];
 };
 
 export type RegisteredTools = {
@@ -434,6 +444,19 @@ export function registerBuiltinTools(
     },
     { description: "Run a shell command with streaming, ANSI-stripped output", parameters: BASH_PARAMETERS },
   );
+
+  // S07 — register Skill tool when registry + deps are provided.
+  if (ctx.skillRegistry && ctx.skillsGetSettings && ctx.skillsEmitDirect) {
+    const spec = makeSkillTool({
+      registry: ctx.skillRegistry,
+      getSettings: ctx.skillsGetSettings,
+      emitDirect: ctx.skillsEmitDirect,
+    });
+    registry.register(spec.name, spec.handler, {
+      description: spec.description,
+      parameters: spec.parameters,
+    });
+  }
 
   return { bashController };
 }

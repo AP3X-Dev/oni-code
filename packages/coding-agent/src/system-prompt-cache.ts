@@ -17,6 +17,10 @@ function fingerprint(input: BuildSystemPromptInput): string {
     modelName: input.modelName,
     thinkingLevel: input.thinkingLevel,
     skillSig: input.skills.map((s) => ({ name: s.name, path: s.path, disabled: s.disableModelInvocation })),
+    // S07 — Skills v2 active set factored into key so cwd change → rebuild.
+    skillsV2Sig: (input.activeSkillsV2 ?? [])
+      .map((s) => `${s.name}:${s.resolved_path}`)
+      .sort(),
     toolSig: input.tools.map((t) => t.name),
     // settings.system_prompt.override/append change the base text, so include them.
     systemPromptOverride: input.settings.system_prompt?.override ?? null,

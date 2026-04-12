@@ -2,6 +2,9 @@ import { OutputGuard, type StdoutLike } from "../output-guard.js";
 import type { SessionStore } from "../session-store.js";
 import type { ThinkingLevel, PermissionMode, Rule, RuleSource } from "../types.js";
 import type { ModelRecord } from "../model-resolver.js";
+import type { SkillRegistry } from "../skills/registry.js";
+import type { SkillSource, SkillSummary } from "../skills/types.js";
+import { substituteArguments } from "../skills/substitute.js";
 
 export type RpcCommandEnvelope = {
   id?: string;
@@ -146,6 +149,17 @@ export type RpcContext = {
    * session id — otherwise UI and execution diverge after a switch.
    */
   onSessionChange?: (newSessionId: string) => void;
+
+  /**
+   * S07 — skill registry + context for `list_skills` / `invoke_skill`.
+   * Wired by main.ts when the runtime constructs a registry. Absent →
+   * both commands return empty / "not wired" errors.
+   */
+  skillRegistry?: SkillRegistry;
+  /** S07 — current runtime cwd, used as the default when `list_skills` doesn't receive one. */
+  runtimeCwd?: string;
+  /** S07 — current agent role for activation filtering. */
+  agentRole?: "root" | "subagent" | "coordinator";
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -396,6 +410,70 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       if (typeof ctx.onListHooks !== "function") return { hooks: [] };
       const event = typeof args.event === "string" ? args.event : undefined;
       return ctx.onListHooks(event !== undefined ? { event } : {});
+    },
+
+    // ----------------------------------------------------------- S07 skills
+    async list_skills(args, ctx) {
+      if (!ctx.skillRegistry) return { skills: [] };
+      const scopeArg = args.scope;
+      const scope =
+        scopeArg === "bundled" ||
+        scopeArg === "user" ||
+        scopeArg === "project" ||
+        scopeArg === "all"
+          ? (scopeArg as SkillSource | "all")
+          : "all";
+      const includeInactive = args.include_inactive === true;
+      const cwd = typeof args.cwd === "string" ? args.cwd : ctx.runtimeCwd ?? process.cwd();
+      const role = ctx.agentRole ?? "root";
+      const all = ctx.skillRegistry.listAll();
+      const activeSet = new Set(
+        ctx.skillRegistry.activeFor({ cwd, agent_role: role }).map((s) => s.name),
+      );
+      const mapped: SkillSummary[] = all
+        .filter((s) => scope === "all" || s.source === scope)
+        .map((s) => {
+          const active = activeSet.has(s.name);
+          const summary: SkillSummary = {
+            name: s.name,
+            description: s.frontmatter.description,
+            source: s.source,
+            active,
+          };
+          if (s.frontmatter.whenToUse !== undefined) summary.whenToUse = s.frontmatter.whenToUse;
+          if (s.frontmatter.paths !== undefined) summary.paths = [...s.frontmatter.paths];
+          if (s.frontmatter.allowedRoles !== undefined) summary.allowedRoles = [...s.frontmatter.allowedRoles];
+          if (s.frontmatter.arguments !== undefined) summary.arguments = s.frontmatter.arguments.map((a) => ({ ...a }));
+          if (s.frontmatter.swarmTopology !== undefined) summary.swarmTopology = { ...s.frontmatter.swarmTopology };
+          return summary;
+        })
+        .filter((s) => includeInactive || s.active);
+      return { skills: mapped };
+    },
+
+    async invoke_skill(args, ctx) {
+      if (!ctx.skillRegistry) throw new Error("skill registry not configured");
+      const name = typeof args.name === "string" ? args.name : "";
+      if (!name) throw new Error('"name" is required');
+      const skill = ctx.skillRegistry.get(name);
+      if (!skill) throw new Error(`skill not found: ${name}`);
+      const role = ctx.agentRole ?? "root";
+      const roles = skill.frontmatter.allowedRoles;
+      if (roles && roles.length > 0 && !roles.includes(role)) {
+        throw new Error(`skill "${name}" not available for role ${role}`);
+      }
+      const provided: Record<string, string> = {};
+      if (args.args && typeof args.args === "object") {
+        for (const [k, v] of Object.entries(args.args as Record<string, unknown>)) {
+          if (typeof v === "string") provided[k] = v;
+          else provided[k] = String(v);
+        }
+      }
+      const sub = substituteArguments(skill.body_markdown, skill.frontmatter.arguments, provided);
+      if (sub.missing_required.length > 0) {
+        throw new Error(`missing required args: ${sub.missing_required.join(", ")}`);
+      }
+      return { content: sub.substituted };
     },
 
     async permission_decide(args, ctx) {
