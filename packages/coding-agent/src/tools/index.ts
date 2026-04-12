@@ -56,6 +56,11 @@ const EDIT_PARAMETERS = {
       },
       minItems: 1,
     },
+    allow_fuzzy: {
+      type: "boolean",
+      description:
+        "Per-call opt-in for unicode/whitespace normalization fallback. Requires settings.edit.allow_fuzzy also true. Normalizations applied are listed in the tool result and announced via an edit_fuzzy_applied event.",
+    },
   },
   required: ["path", "edits"],
   additionalProperties: false,
@@ -182,18 +187,45 @@ export function registerBuiltinTools(
   registry.register(
     "edit_file",
     async (args, state) => {
-      const stateObj = (state ?? {}) as { agent_id?: unknown; turn_count?: unknown };
+      const stateObj = (state ?? {}) as {
+        agent_id?: unknown;
+        turn_count?: unknown;
+        file_freshness?: unknown;
+        settings?: {
+          edit?: {
+            freshness_mode?: unknown;
+            freshness_ttl_ms?: unknown;
+            allow_fuzzy?: unknown;
+            verify_fatal?: unknown;
+            max_freshness_file_bytes?: unknown;
+          };
+        };
+      };
       const editCtx: Parameters<typeof editFile>[1] = {};
       if (ctx.rollbackLedger) editCtx.rollbackLedger = ctx.rollbackLedger;
       if (typeof stateObj.agent_id === "string") editCtx.agent_id = stateObj.agent_id;
       if (typeof stateObj.turn_count === "number") editCtx.turn_index = stateObj.turn_count;
+      if (stateObj.file_freshness && typeof stateObj.file_freshness === "object") {
+        editCtx.file_freshness = stateObj.file_freshness as Record<string, never>;
+      }
+      const editSettings = stateObj.settings?.edit;
+      if (editSettings) {
+        const mode = editSettings.freshness_mode;
+        if (mode === "strict" || mode === "warn" || mode === "off") editCtx.freshness_mode = mode;
+        if (typeof editSettings.freshness_ttl_ms === "number") editCtx.freshness_ttl_ms = editSettings.freshness_ttl_ms;
+        if (editSettings.allow_fuzzy === true) editCtx.allow_fuzzy = true;
+        if (editSettings.verify_fatal === true) editCtx.verify_fatal = true;
+        if (typeof editSettings.max_freshness_file_bytes === "number") {
+          editCtx.max_freshness_file_bytes = editSettings.max_freshness_file_bytes;
+        }
+      }
       return editFile(
         { ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof editFile>[0],
         editCtx,
       );
     },
     {
-      description: "Apply one or more text replacements to a file (exact match; fuzzy fallback for whitespace/quotes/dashes)",
+      description: "Apply one or more text replacements to a file (exact-match only; freshness-guarded; post-write verified)",
       parameters: EDIT_PARAMETERS,
     },
   );

@@ -1,25 +1,59 @@
 import { promises as fs } from "node:fs";
+import { getStreamWriter } from "@oni.bot/core";
+
+/**
+ * Safe wrapper — `getStreamWriter()` throws when called outside a graph
+ * node. S03 edit tool is also invoked directly from unit tests, so we
+ * catch the throw and return `undefined` (events are optional telemetry).
+ */
+function safeWriter(): { emit?: (type: string, payload: unknown) => void } | undefined {
+  try {
+    return getStreamWriter();
+  } catch {
+    return undefined;
+  }
+}
 import { resolveCwd } from "./path-utils.js";
 import { withFileMutex } from "./mutation-queue.js";
 import type { CoreToolResult } from "./read.js";
 import type { RollbackLedger } from "../rollback-ledger.js";
+import type { FreshnessEntry } from "../state.js";
+import {
+  captureFreshness,
+  freshnessKey,
+  sha256Hex,
+  verifyFreshness,
+} from "./freshness.js";
+import { validateAtomicity, type EditPair } from "./edit-atomicity.js";
+import { normalizeContent } from "./fuzzy-normalizer.js";
 
 export type Edit = { old_text: string; new_text: string };
 export type EditFileArgs = {
   path: string;
   edits: Edit[];
   cwd?: string;
+  /** S03 — per-call fuzzy opt-in. Must be true AND `settings.edit.allow_fuzzy` true for fuzzy to fire. */
+  allow_fuzzy?: boolean;
 };
 
 /**
- * S02 — per-invocation context passed from the tool-executor through to the
- * mutating tools. Absent in v0.1.x callers (tests / direct calls); present
- * whenever the tool runs through the registered wrapper in `tools/index.ts`.
+ * S02 + S03 — per-invocation context threaded from `registerBuiltinTools`.
+ * The S02 fields (ledger + agent_id + turn_index) still drive rollback
+ * pre-image capture. S03 fields carry settings the tool needs for the
+ * freshness guard, fuzzy opt-in, post-write verify, and freshness emission.
  */
 export type EditFileContext = {
+  // S02
   rollbackLedger?: RollbackLedger;
   agent_id?: string;
   turn_index?: number;
+  // S03
+  file_freshness?: Record<string, FreshnessEntry>;
+  freshness_mode?: "strict" | "warn" | "off";
+  freshness_ttl_ms?: number;
+  allow_fuzzy?: boolean;
+  verify_fatal?: boolean;
+  max_freshness_file_bytes?: number;
 };
 
 function err(error: string, error_code?: string): CoreToolResult {
@@ -27,104 +61,12 @@ function err(error: string, error_code?: string): CoreToolResult {
   return { tool_name: "edit_file", success: false, output: "", error: payload };
 }
 
-/**
- * Fuzzy-match normalization. See advisor-log Decision 11 for the chosen
- * character classes. Conservative: we only fold Unicode dash/quote/space
- * variants to ASCII equivalents and strip trailing whitespace per line.
- */
-function normalize(text: string): string {
-  // 1. Smart quotes → ASCII.
-  //    U+2018/2019 → '     U+201C/201D → "
-  //    U+201A low-9 → ',   U+201E double low-9 → "
-  //    U+2039/203A single angle → ', U+00AB/00BB double angle → "
-  let out = text
-    .replace(/[\u2018\u2019\u201A\u201B\u2039\u203A\u2032]/g, "'")
-    .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB\u2033]/g, '"');
-
-  // 2. Dash variants → ASCII hyphen-minus.
-  //    en-dash, em-dash, hyphen-bullet, horizontal-bar, minus-sign,
-  //    two/three em-dash, figure-dash.
-  out = out.replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2043\u2212\u2E3A\u2E3B]/g, "-");
-
-  // 3. Unicode space separators → ASCII space. Skip newlines (don't merge lines).
-  //    \p{Zs} minus regular space; + narrow no-break space + zero-width chars we want to drop.
-  out = out.replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, " ");
-
-  // 4. Strip trailing whitespace on each line (but preserve the newline itself).
-  out = out.replace(/[ \t]+(\r?\n)/g, "$1").replace(/[ \t]+$/g, "");
-
-  return out;
-}
-
-type LineEnding = "\r\n" | "\n";
-
-function detectEOL(s: string): LineEnding {
-  return s.includes("\r\n") ? "\r\n" : "\n";
-}
-
-function stripBOM(s: string): { body: string; bom: string } {
-  if (s.charCodeAt(0) === 0xfeff) return { body: s.slice(1), bom: "\uFEFF" };
-  return { body: s, bom: "" };
-}
-
-function findAllOccurrences(haystack: string, needle: string): number[] {
-  const positions: number[] = [];
-  if (needle.length === 0) return positions;
-  let i = 0;
-  while (i <= haystack.length - needle.length) {
-    const idx = haystack.indexOf(needle, i);
-    if (idx === -1) break;
-    positions.push(idx);
-    i = idx + needle.length;
+function offsetToLine(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text[i] === "\n") line++;
   }
-  return positions;
-}
-
-type EditPlan = {
-  start: number;
-  end: number;
-  old_text_original: string;
-  new_text: string;
-  fuzzy: boolean;
-};
-
-function findMatchRange(haystack: string, old_text: string): {
-  kind: "exact" | "fuzzy" | "none" | "many";
-  start?: number;
-  end?: number;
-} {
-  // Try exact first.
-  const exact = findAllOccurrences(haystack, old_text);
-  if (exact.length === 1) return { kind: "exact", start: exact[0], end: exact[0]! + old_text.length };
-  if (exact.length > 1) return { kind: "many" };
-
-  // Fuzzy: normalize and re-seek.
-  const normHay = normalize(haystack);
-  const normNeedle = normalize(old_text);
-  if (normNeedle.length === 0) return { kind: "none" };
-  const fuzzy = findAllOccurrences(normHay, normNeedle);
-  if (fuzzy.length !== 1) {
-    return fuzzy.length > 1 ? { kind: "many" } : { kind: "none" };
-  }
-
-  // The normalized match position doesn't map 1:1 to the original (because
-  // normalize() changes lengths via trailing-whitespace strip). Walk the
-  // haystack, normalizing prefix-by-prefix, until we reach the same position.
-  const targetStart = fuzzy[0]!;
-  const targetEnd = targetStart + normNeedle.length;
-  let origStart = -1;
-  let origEnd = -1;
-  for (let i = 0; i <= haystack.length; i++) {
-    const prefixLen = normalize(haystack.slice(0, i)).length;
-    if (origStart === -1 && prefixLen >= targetStart) origStart = i;
-    if (prefixLen >= targetEnd) {
-      origEnd = i;
-      break;
-    }
-  }
-  if (origEnd === -1) origEnd = haystack.length;
-  if (origStart === -1) return { kind: "none" };
-  return { kind: "fuzzy", start: origStart, end: origEnd };
+  return line;
 }
 
 function buildUnifiedDiff(before: string, after: string, path: string, context = 4): string {
@@ -185,7 +127,6 @@ function diffHunks(a: readonly string[], b: readonly string[], dp: readonly numb
       i++;
       continue;
     }
-    // Start of a change block.
     const aStart = Math.max(0, aIdx - context);
     const bStart = Math.max(0, bIdx - context);
     const hunkLines: string[] = [];
@@ -217,15 +158,24 @@ function diffHunks(a: readonly string[], b: readonly string[], dp: readonly numb
 }
 
 /**
- * Given a character offset in the original text, return the 1-indexed line
- * number that offset falls on (or after).
+ * S03 — apply already-validated, non-overlapping atomicity matches to the
+ * original content. Matches are assumed in ascending-start order. Returns
+ * the fully-transformed string.
  */
-function offsetToLine(text: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < text.length; i++) {
-    if (text[i] === "\n") line++;
+function applyMatches(
+  original: string,
+  matches: ReadonlyArray<{ index: number; start: number; end: number }>,
+  pairs: ReadonlyArray<EditPair>,
+): string {
+  let out = "";
+  let cursor = 0;
+  for (const m of matches) {
+    out += original.slice(cursor, m.start);
+    out += pairs[m.index]!.newText;
+    cursor = m.end;
   }
-  return line;
+  out += original.slice(cursor);
+  return out;
 }
 
 export async function editFile(
@@ -239,69 +189,164 @@ export async function editFile(
     if (typeof e?.old_text !== "string" || typeof e?.new_text !== "string") {
       return err("each edit must have string old_text and new_text", "EBADARG");
     }
-    if (e.old_text.length === 0) return err("old_text must not be empty", "EEMPTY_OLD");
   }
 
   const path = resolveCwd(relPath, cwd);
+  const pairs: EditPair[] = edits.map((e) => ({ oldText: e.old_text, newText: e.new_text }));
 
+  const mode = ctx.freshness_mode ?? "strict";
+  const ttl = ctx.freshness_ttl_ms ?? 0;
+  const maxFresh = ctx.max_freshness_file_bytes ?? 50 * 1024 * 1024;
+
+  // ---------------------------------------------------------- freshness guard --
+  // Runs BEFORE anything else so a stale edit never hits the ledger, never
+  // acquires the mutation lock, never writes. The model gets a recoverable
+  // error and is expected to call read_file first.
+  let freshnessEntry: FreshnessEntry | undefined;
+  if (mode !== "off") {
+    const key =
+      ctx.agent_id !== undefined && ctx.agent_id.length > 0
+        ? freshnessKey(ctx.agent_id, path)
+        : "";
+    freshnessEntry = key ? ctx.file_freshness?.[key] : undefined;
+
+    // TTL enforcement — treat expired entries as missing.
+    if (freshnessEntry && ttl > 0 && Date.now() - freshnessEntry.at > ttl) {
+      freshnessEntry = undefined;
+    }
+
+    const verifyRes = await verifyFreshness(freshnessEntry, path, maxFresh);
+    if (!verifyRes.ok) {
+      const code =
+        verifyRes.kind === "no_read"
+          ? "ESTALE_NO_READ"
+          : verifyRes.kind === "mtime_drift"
+            ? "ESTALE_MTIME_DRIFT"
+            : verifyRes.kind === "hash_drift"
+              ? "ESTALE_HASH_DRIFT"
+              : "ESTALE_TTL_EXPIRED";
+      if (mode === "strict") {
+        return {
+          tool_name: "edit_file",
+          success: false,
+          output: "",
+          error: `${code}: no fresh read of ${relPath} by this agent — call read_file first [${code}]`,
+          class: "recoverable",
+        };
+      }
+      // mode === "warn" — emit an event and proceed.
+      const writer = safeWriter();
+      writer?.emit?.("edit_stale_warning", {
+        path,
+        agent_id: ctx.agent_id ?? "",
+        reason:
+          verifyRes.kind === "no_read"
+            ? "no_read"
+            : verifyRes.kind === "mtime_drift"
+              ? "mtime_drift"
+              : verifyRes.kind === "hash_drift"
+                ? "hash_drift"
+                : "ttl_expired",
+        freshness_age_ms:
+          freshnessEntry !== undefined ? Date.now() - freshnessEntry.at : undefined,
+      });
+    }
+  }
+
+  // ------------------------------------------------------------- mutation lock --
   return withFileMutex(path, async () => {
-    let raw: string;
+    let rawBuf: Buffer;
     try {
-      raw = await fs.readFile(path, "utf8");
+      rawBuf = await fs.readFile(path);
     } catch (e) {
       const n = e as NodeJS.ErrnoException;
       if (n.code === "ENOENT") return err(`file not found: ${path}`, "ENOENT");
       return err(`${n.code ?? "EREAD"}: ${n.message}`, n.code);
     }
+    const raw = rawBuf.toString("utf8");
 
-    const { body, bom } = stripBOM(raw);
-    const eol = detectEOL(body);
-    const plans: EditPlan[] = [];
-    const fuzzyUsed: boolean[] = [];
+    // ------------------------------------------------- atomicity + match pass --
+    const exact = validateAtomicity(raw, pairs);
+    let matches: ReadonlyArray<{ index: number; start: number; end: number }>;
+    let workingOriginal = raw;
+    let normalizationsApplied: string[] | undefined;
 
-    for (const edit of edits) {
-      const result = findMatchRange(body, edit.old_text);
-      if (result.kind === "none") return err(`old_text not found: ${JSON.stringify(edit.old_text).slice(0, 60)}`, "ENOT_FOUND");
-      if (result.kind === "many") return err(`old_text matches multiple occurrences (ambiguous)`, "EAMBIGUOUS");
-      plans.push({
-        start: result.start!,
-        end: result.end!,
-        old_text_original: body.slice(result.start!, result.end!),
-        new_text: edit.new_text,
-        fuzzy: result.kind === "fuzzy",
-      });
-      fuzzyUsed.push(result.kind === "fuzzy");
-    }
-
-    // Overlap check: sort by start; adjacent ranges must not overlap.
-    const sorted = [...plans].sort((a, b) => a.start - b.start);
-    for (let i = 1; i < sorted.length; i++) {
-      if (sorted[i]!.start < sorted[i - 1]!.end) {
-        return err("edits overlap", "EOVERLAP");
+    if (exact.ok) {
+      matches = exact.matches;
+    } else {
+      // Determine whether fuzzy is allowed (two-layer opt-in).
+      const fuzzyAllowed = ctx.allow_fuzzy === true && rawArgs.allow_fuzzy === true;
+      // Decide whether fuzzy CAN help: only if every failure is a no-match /
+      // no-op / ambiguity. EOVERLAP / EEMPTY_OLD_TEXT are fatal regardless.
+      const hasFatalError = exact.pair_errors.some(
+        (e) => /EOVERLAP|EEMPTY_OLD_TEXT|EIDENTICAL/.test(e.error),
+      );
+      if (!fuzzyAllowed || hasFatalError) {
+        // Return a structured error listing every pair error.
+        const firstCode = exact.pair_errors[0]!.error.match(/^([A-Z_]+):/)?.[1] ?? "EEDIT";
+        const payload = {
+          error: "edit_file: atomicity validation failed",
+          pair_errors: exact.pair_errors,
+        };
+        return {
+          tool_name: "edit_file",
+          success: false,
+          output: "",
+          error: `${JSON.stringify(payload)} [${firstCode}]`,
+          class: "recoverable",
+        };
       }
+
+      // Fuzzy retry: normalize original + each pair's oldText, re-validate.
+      const normOrig = normalizeContent(raw);
+      const normPairs: EditPair[] = pairs.map((p) => ({
+        oldText: normalizeContent(p.oldText).normalized,
+        newText: normalizeContent(p.newText).normalized,
+      }));
+      const fuzzy = validateAtomicity(normOrig.normalized, normPairs);
+      if (!fuzzy.ok) {
+        const firstCode = fuzzy.pair_errors[0]!.error.match(/^([A-Z_]+):/)?.[1] ?? "EEDIT";
+        const payload = {
+          error: "edit_file: atomicity validation failed (fuzzy retry)",
+          pair_errors: fuzzy.pair_errors,
+          normalizations_applied: normOrig.applied,
+        };
+        return {
+          tool_name: "edit_file",
+          success: false,
+          output: "",
+          error: `${JSON.stringify(payload)} [${firstCode}]`,
+          class: "recoverable",
+        };
+      }
+      matches = fuzzy.matches;
+      workingOriginal = normOrig.normalized;
+      // Emit fuzzy_applied with count stats.
+      const writer = safeWriter();
+      writer?.emit?.("edit_fuzzy_applied", {
+        path,
+        agent_id: ctx.agent_id ?? "",
+        normalizations_applied: normOrig.applied,
+        match_count_before_normalize: 0,
+        match_count_after_normalize: fuzzy.matches.length,
+      });
+      normalizationsApplied = normOrig.applied;
+      // IMPORTANT: the subsequent write uses the NORMALIZED original as the
+      // base and substitutes normalized pair newText (pi's "write normalized
+      // to disk" behavior — documented risk, surfaced via event).
+      // Replace `pairs` with normalized ones so applyMatches substitutes the
+      // normalized newText at each match.
+      for (let i = 0; i < pairs.length; i++) pairs[i] = normPairs[i]!;
     }
 
-    // Apply: walk original, interleaving replacements.
-    let result = "";
-    let cursor = 0;
-    for (const p of sorted) {
-      result += body.slice(cursor, p.start);
-      result += p.new_text;
-      cursor = p.end;
-    }
-    result += body.slice(cursor);
+    const finalText = applyMatches(workingOriginal, matches, pairs);
+    const finalBuf = Buffer.from(finalText, "utf8");
+    const expectedSha = sha256Hex(finalBuf);
 
-    // Preserve original line endings if new_text used the other style.
-    if (eol === "\r\n" && /[^\r]\n/.test(result.slice(0, 2000))) {
-      // Normalize any lone \n from new_text to match original's CRLF only at insertion points.
-      // Heuristic: if original is purely CRLF, convert any lone LF in inserted segments to CRLF.
-      // Simpler: only convert when result's LF count diverges from body's LF count due to new_text.
-    }
-
-    const finalText = bom + result;
-    // S02 — snapshot the pre-image into the rollback ledger BEFORE mutating.
-    // Append is unconditional (the ledger itself enforces the per-file cap).
-    // A ledger append must never throw: wrap best-effort.
+    // ---------------------------------------------------- S02 ledger pre-image --
+    // Still captured at mutation time (inside the lock, before write). S03's
+    // freshness guard already rejected if stale, so we only reach here with
+    // a genuine fresh-or-off write.
     if (ctx.rollbackLedger && ctx.agent_id !== undefined && ctx.turn_index !== undefined) {
       try {
         let preMtime: number | null = null;
@@ -309,7 +354,7 @@ export async function editFile(
           const st = await fs.stat(path);
           preMtime = st.mtimeMs;
         } catch {
-          /* best-effort — mtime is optional */
+          /* best-effort */
         }
         ctx.rollbackLedger.append({
           agent_id: ctx.agent_id,
@@ -317,35 +362,119 @@ export async function editFile(
           tool: "edit_file",
           path,
           encoding: "utf8",
-          pre_image: Buffer.from(raw, "utf8"),
+          pre_image: rawBuf,
           pre_mtime: preMtime,
         });
       } catch {
         /* best-effort — a ledger failure must not fail the edit */
       }
     }
+
+    // ------------------------------------------------------------------- write --
     try {
-      await fs.writeFile(path, finalText, "utf8");
+      await fs.writeFile(path, finalBuf);
     } catch (e) {
       const n = e as NodeJS.ErrnoException;
       return err(`${n.code ?? "EWRITE"}: ${n.message}`, n.code);
     }
 
-    const firstChangedOffset = sorted[0]!.start;
-    const first_changed_line = offsetToLine(body, firstChangedOffset);
-    const diff = buildUnifiedDiff(body, result, path, 4);
-
-    const details: Record<string, unknown> = { diff, first_changed_line, path };
-    if (fuzzyUsed.some(Boolean)) {
-      details.fuzzy_matched = fuzzyUsed
-        .map((f, i) => (f ? i : -1))
-        .filter((i) => i >= 0);
+    // ------------------------------------------------- post-write verify (S03) --
+    let verifyOk = true;
+    let actualSha = expectedSha;
+    try {
+      const after = await fs.readFile(path);
+      actualSha = sha256Hex(after);
+      verifyOk = actualSha === expectedSha;
+    } catch (e) {
+      verifyOk = false;
+      // Re-read failed entirely — fail-closed.
+      actualSha = "";
+      const writer = safeWriter();
+      writer?.emit?.("edit_verify_failed", {
+        path,
+        agent_id: ctx.agent_id ?? "",
+        expected_sha: expectedSha,
+        actual_sha: "",
+        error: (e as Error).message ?? "verify re-read failed",
+      });
+    }
+    if (!verifyOk && actualSha !== "") {
+      const writer = safeWriter();
+      writer?.emit?.("edit_verify_failed", {
+        path,
+        agent_id: ctx.agent_id ?? "",
+        expected_sha: expectedSha,
+        actual_sha: actualSha,
+      });
     }
 
-    return {
+    // ------------------------------------------------ successful result payload --
+    const firstChangedOffset = matches[0]!.start;
+    const first_changed_line = offsetToLine(workingOriginal, firstChangedOffset);
+    const diff = buildUnifiedDiff(workingOriginal, finalText, path, 4);
+
+    const details: Record<string, unknown> = {
+      diff,
+      first_changed_line,
+      path,
+      verify: verifyOk
+        ? { ok: true }
+        : { ok: false, expected_sha: expectedSha, actual_sha: actualSha },
+    };
+    if (normalizationsApplied && normalizationsApplied.length > 0) {
+      details.normalizations_applied = normalizationsApplied;
+    }
+
+    // Determine classification for verify failures. Default "recoverable";
+    // "unrecoverable" when `verify_fatal` is true — routes through S01/S02
+    // halt path at the tool-executor.
+    const finalClass: CoreToolResult["class"] = verifyOk
+      ? undefined
+      : ctx.verify_fatal === true
+        ? "unrecoverable"
+        : "recoverable";
+
+    // Emit freshness entry for the new content so subsequent edits are fresh.
+    const stateDelta: Record<string, unknown> = {};
+    if (ctx.agent_id !== undefined && ctx.agent_id.length > 0) {
+      try {
+        const bytes = finalBuf.length;
+        const st = await fs.stat(path);
+        const entry: FreshnessEntry =
+          bytes > maxFresh
+            ? {
+                mtime: st.mtimeMs,
+                sha256: "",
+                at: Date.now(),
+                agent_id: ctx.agent_id,
+                over_cap: true,
+              }
+            : {
+                mtime: st.mtimeMs,
+                sha256: expectedSha,
+                at: Date.now(),
+                agent_id: ctx.agent_id,
+              };
+        stateDelta.file_freshness = { [freshnessKey(ctx.agent_id, path)]: entry };
+      } catch {
+        /* best-effort */
+      }
+    }
+
+    const result: CoreToolResult = {
       tool_name: "edit_file",
-      success: true,
+      success: !verifyOk && finalClass === "unrecoverable" ? false : true,
       output: JSON.stringify(details),
     };
+    if (finalClass !== undefined) result.class = finalClass;
+    if (Object.keys(stateDelta).length > 0) result.state_delta = stateDelta;
+    // When verify fails with unrecoverable classification, synthesize an error
+    // string so the tool-executor's halt payload carries meaningful text.
+    if (finalClass === "unrecoverable" && !verifyOk) {
+      result.success = false;
+      result.error = `edit_verify_failed: post-write hash mismatch (expected ${expectedSha}, actual ${actualSha || "read-failed"})`;
+      result.output = "";
+    }
+    return result;
   });
 }
