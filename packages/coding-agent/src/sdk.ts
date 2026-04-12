@@ -108,6 +108,8 @@ async function* promptStream(
      * (the Pregel checkpoint has nextNodes=[] after END — Item #2a).
      */
     checkpointer?: Awaited<ReturnType<typeof compileCodingAgentGraph>>["checkpointer"];
+    /** Shared ref cleared by this generator's finally so stale signals don't linger (Item #4c). */
+    signalRef?: { signal: AbortSignal | undefined };
   },
 ): AsyncGenerator<AgentEvent> {
   yield { type: "agent_start", session_id: threadId };
@@ -160,6 +162,7 @@ async function* promptStream(
       yield mapped as AgentEvent;
     }
   } finally {
+    if (sessionContext.signalRef) sessionContext.signalRef.signal = undefined;
     yield { type: "turn_end", turn_index: 0, stop_reason: stopReason };
     yield { type: "agent_end", session_id: threadId };
   }
@@ -199,6 +202,7 @@ export async function createAgentSession(
   const meta = existing ?? store.create({ cwd, model: modelName });
   const sessionId = meta.id;
 
+  const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
   const { compiled, checkpointer } = await compileCodingAgentGraph({
     toolHost,
     driver,
@@ -209,6 +213,7 @@ export async function createAgentSession(
     dbPath,
     sessionStore: store,
     threadId: sessionId,
+    signalRef,
   });
 
   const queue = new Queue();
@@ -219,6 +224,9 @@ export async function createAgentSession(
 
     prompt(text: string, _opts?: PromptOptions): AsyncIterable<AgentEvent> {
       abortController = new AbortController();
+      // Publish to the shared signalRef so llm-call threads it into driver.stream()
+      // (Item #4c). Cleared in promptStream's finally block.
+      signalRef.signal = abortController.signal;
       const queued = queue.drain();
       const merged = queued.length > 0 ? `${queued.join("\n")}\n${text}` : text;
       return promptStream(
@@ -226,7 +234,7 @@ export async function createAgentSession(
         sessionId,
         [humanMessage(merged)],
         abortController.signal,
-        { settings, skills, store, userText: merged, checkpointer },
+        { settings, skills, store, userText: merged, checkpointer, signalRef },
       );
     },
 

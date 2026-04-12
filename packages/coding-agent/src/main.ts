@@ -166,6 +166,7 @@ async function runPrintTurn(
       }),
     );
 
+    const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
@@ -176,6 +177,7 @@ async function runPrintTurn(
       sessionStore: store,
       threadId,
       dbPath,
+      signalRef,
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -198,6 +200,7 @@ async function runPrintTurn(
         sessionStore: store,
         checkpointer,
         onAbortBash: () => bashController.abortCurrent(),
+        signalRef,
       });
       await runtime.prompt({ text: prompt });
       if (format === "json") guard.emit({ type: "message_end", stop_reason: "end_turn" });
@@ -253,6 +256,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       ),
     );
 
+    const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
@@ -263,6 +267,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       sessionStore: store,
       threadId,
       dbPath,
+      signalRef,
     });
     try {
       const runtime = new AgentRuntime({
@@ -282,6 +287,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         // is a valid explicit state that the user picked via set_thinking_level.
         getThinking: () => ctx.currentThinking,
         onAbortBash: () => bashController.abortCurrent(),
+        signalRef,
       });
       wireRpcContext(ctx, runtime);
 

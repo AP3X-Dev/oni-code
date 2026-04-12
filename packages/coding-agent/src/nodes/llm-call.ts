@@ -15,6 +15,13 @@ export type LLMCallDeps = {
   sessionStore?: SessionStore;
   /** Optional thread-id override. When omitted, getConfig().threadId is used. */
   threadId?: string;
+  /**
+   * Per-turn signal ref. The runtime writes a fresh `AbortSignal` into
+   * `signalRef.signal` at the start of each turn; this node reads it at
+   * stream setup so `runtime.abort()` cancels the upstream driver call
+   * (Item #4c).
+   */
+  signalRef?: { signal: AbortSignal | undefined };
 };
 
 function safeRuntimeThreadId(): string | undefined {
@@ -48,12 +55,14 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
     const effectiveThinking =
       state.thinking_level !== "" ? state.thinking_level : deps.thinkingLevel;
 
+    const signal = deps.signalRef?.signal;
     const iter = deps.driver.stream({
       system: state.system_prompt,
       messages: state.messages,
       tools: state.available_tools,
       model: effectiveModel,
       thinking: effectiveThinking,
+      ...(signal !== undefined ? { signal } : {}),
     });
 
     writer?.emit?.("message_start", { role: "assistant" });

@@ -76,6 +76,13 @@ export class AgentRuntime {
        * cancels the in-flight shell without aborting the whole turn (Item #4a).
        */
       onAbortBash?: () => void;
+      /**
+       * Shared signal ref. At each `prompt()`, the runtime writes its
+       * abort controller's signal here; the graph's llm-call node reads it
+       * and threads it into `driver.stream({ signal })` so
+       * `runtime.abort()` cancels the upstream model call (Item #4c).
+       */
+      signalRef?: { signal: AbortSignal | undefined };
     },
   ) {}
 
@@ -112,6 +119,9 @@ export class AgentRuntime {
     }
     this.inFlight = true;
     this.abortController = new AbortController();
+    // Publish the per-turn signal so llm-call can thread it into driver.stream()
+    // (Item #4c). The ref is cleared in the finally block below.
+    if (this.deps.signalRef) this.deps.signalRef.signal = this.abortController.signal;
     const { prefix } = this.drainQueues();
     const merged = prefix + args.text;
 
@@ -168,6 +178,7 @@ export class AgentRuntime {
     } finally {
       this.inFlight = false;
       this.abortController = null;
+      if (this.deps.signalRef) this.deps.signalRef.signal = undefined;
       this.deps.emit({ type: "turn_end", turn_index: this.turnIndex, stop_reason: stopReason });
     }
   }

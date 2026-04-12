@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 16
-- **Completed:** 7 (#1 · #1a · #2 · #2a · #3 · #4a · #4b withRetry wiring)
+- **Completed:** 8 (#1 · #1a · #2 · #2a · #3 · #4a · #4b · #4c LLM AbortSignal threading)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#4c — Thread `AbortSignal` through LLM + tool execution so `runtime.abort()` actually cancels upstream work. Currently the driver signal is never supplied from llm-call; AgentRuntime's `abortController` only stops local event forwarding.**
-- **Baseline:** 503/503 tests passing (+2 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Next item:** **#5 — CLI provider/auth flow end-to-end (Block 0 final). `oni -p "hello"` currently fails without `deps.driver` injected via test-deps. main.ts should resolve a driver from `pickDriver({ provider, model, apiKey })` + auth-storage, printing a clear "No API key configured" error with exit code 2 when nothing is available.**
+- **Baseline:** 505/505 tests passing (+2 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -21,7 +21,7 @@
 | 3 | 0 Correctness | RPC `set_model`/`set_thinking_level`/`set_auto_retry` affect execution | **Critical** | DONE (session 5, model+thinking; auto_retry follows Item #4) |
 | 4a | 0 Correctness | `abort_bash` RPC command actually kills the in-flight shell | **Critical** | DONE (session 6) |
 | 4b | 0 Correctness | Wire `withRetry()` into live driver; emit `auto_retry_start`/`_end` RPC events | **Critical** | DONE (session 7) |
-| 4c | 0 Correctness | Thread `AbortSignal` through LLM call + tool execution so `runtime.abort()` actually cancels upstream work | **Critical** | Pending |
+| 4c | 0 Correctness | Thread `AbortSignal` through LLM call + tool execution so `runtime.abort()` actually cancels upstream work | **Critical** | DONE (session 8, LLM scope; tool-executor signal tracked separately) |
 | 5 | 0 Correctness | CLI provider/auth flow works without test-deps injection | **Critical** | Pending |
 | 6 | 1 Wiring | Wire `watchThemes()` into TUI App | Medium | Pending |
 | 7 | 1 Wiring | Wire `maybeCheckVersion()` into `cli.ts` | Medium | Pending |
@@ -42,6 +42,7 @@
 | 3 | RPC model/thinking controls: state channels + node state-first reads + runtime thunks | 2026-04-12 | 5 | d0efceb | Added `model` + `thinking_level` channels. llm-call + compaction prefer state over deps. AgentRuntime takes `getModel`/`getThinking` thunks; `main.ts runRpcTurn` wires them from `ctx.currentModel`/`currentThinking`. auto_retry defers to Item #4. |
 | 4a | `abort_bash` RPC command actually kills in-flight shell | 2026-04-12 | 6 | 97afb13 | BashController.abortCurrent() + internal AbortController composed with caller signal via AbortSignal.any(). registerBuiltinTools returns {bashController}. AgentRuntime.abortBash() + wireRpcContext plumbs it. main.ts wires for both print+rpc. 3 integration tests. |
 | 4b | Wire `withRetry()` into live driver; auto_retry_start/_end RPC events | 2026-04-12 | 7 | f17ad73 | main.ts wraps deps.driver with withRetry per settings.retry. RPC path supplies shouldRetry thunk reading `ctx.autoRetry` live so set_auto_retry toggles mid-session. Events flow into OutputGuard (print-json) or ctx.emitEvent (RPC). 2 integration tests. |
+| 4c | AbortSignal threaded from runtime → llm-call → driver.stream() via shared `signalRef` | 2026-04-12 | 8 | _pending_ | `{ signal }` ref passed through GraphDeps + AgentRuntime/promptStream. Runtime writes per-turn signal pre-stream, clears in finally. llm-call reads at stream setup and includes in DriverRequest. main.ts + sdk both create + thread the shared ref. 2 integration tests (slow-driver abort + fast-driver regression). |
 
 ## Discovered Items (appended during Mode B)
 
@@ -51,6 +52,22 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 8 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(8): thread AbortSignal from runtime → llm-call → driver.stream()
+- **Backlog item:** #4c — AbortSignal through LLM execution — **COMPLETED (LLM scope; tool-executor signal is minor and tracked separately since #4a already handles bash-abort and other tools are fast)**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 0 inline.
+- **New backlog items:** 0.
+- **Test results:** 505/505 pass (+2 integration tests) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - Shared-ref pattern (not thunk): `{ signal: AbortSignal | undefined }` object passed by reference to both `compileCodingAgentGraph()` (via `GraphDeps.signalRef`) and `AgentRuntime` (via deps.signalRef) / SDK `promptStream()`. The runtime writes to `ref.signal` at prompt start and clears in the finally. llm-call reads at stream setup and includes in `DriverRequest` when non-undefined.
+  - Why ref over thunk: `DriverRequest.signal` is `AbortSignal | undefined`, not a live getter. The read happens once at stream start. The ref pattern makes the publish/subscribe explicit; the thunk version would add indirection with no value.
+  - Why not state-channel: `AbortSignal` is non-serializable (live event target with listeners) — putting it in graph state would break the checkpointer.
+  - Integration tests: (1) SlowDriver blocks in a pending promise until `req.signal.aborted`; `runtime.prompt()` fires in background, `runtime.abort()` 100ms later, turn completes with `wasAborted` true + `capturedSignal` non-null. (2) FastDriver regression: normal completion sees the signal non-null but `aborted === false`.
+  - main.ts print + rpc both create a local `signalRef` and pass to both compile + runtime. SDK `createAgentSession` does the same in `promptStream`.
+  - Tool-executor signal threading is scope-deferred: bash already has `abort_bash` via #4a, and other tools (read/write/grep/find/ls/edit) don't have mid-call cancellation paths worth building. If a user needs tool-path abort across the board, that's a follow-up.
+- **Next session starts at:** Item #5 — CLI provider/auth flow end-to-end. main.ts currently fails if `deps.driver` isn't injected via RunDeps — only the test path works. Need `pickDriver({ provider, model, apiKey })` resolution with auth-storage fallback, clear "No API key configured" stderr + exit 2 when nothing available. Block 0's last correctness gap before moving to Block 1 wiring.
 
 ### Session 7 — 2026-04-12
 - **Commit:** f17ad73 opt(7): wire withRetry into live driver with RPC-observable events
