@@ -43,7 +43,7 @@
 | 4a | `abort_bash` RPC command actually kills in-flight shell | 2026-04-12 | 6 | 97afb13 | BashController.abortCurrent() + internal AbortController composed with caller signal via AbortSignal.any(). registerBuiltinTools returns {bashController}. AgentRuntime.abortBash() + wireRpcContext plumbs it. main.ts wires for both print+rpc. 3 integration tests. |
 | 4b | Wire `withRetry()` into live driver; auto_retry_start/_end RPC events | 2026-04-12 | 7 | f17ad73 | main.ts wraps deps.driver with withRetry per settings.retry. RPC path supplies shouldRetry thunk reading `ctx.autoRetry` live so set_auto_retry toggles mid-session. Events flow into OutputGuard (print-json) or ctx.emitEvent (RPC). 2 integration tests. |
 | 4c | AbortSignal threaded from runtime → llm-call → driver.stream() via shared `signalRef` | 2026-04-12 | 8 | 172877d | `{ signal }` ref passed through GraphDeps + AgentRuntime/promptStream. Runtime writes per-turn signal pre-stream, clears in finally. llm-call reads at stream setup and includes in DriverRequest. main.ts + sdk both create + thread the shared ref. 2 integration tests (slow-driver abort + fast-driver regression). |
-| 5 | CLI provider/auth flow end-to-end via `resolveDriver()` + `AuthStorage` | 2026-04-12 | 9 | _pending_ | New src/driver-resolver.ts with pure `resolveProviderAndKey()` (priority: flag > env > auth.json) + `resolveDriver()` wrapper that calls pickDriver. main.ts runPrintTurn + runRpcTurn resolve when deps.driver absent; friendly stderr + exit 2 on no-key. 7 integration tests cover priority, defaults, unknowns, end-to-end. **Block 0 complete.** |
+| 5 | CLI provider/auth flow end-to-end via `resolveDriver()` + `AuthStorage` | 2026-04-12 | 9 | 399ffba | New src/driver-resolver.ts with pure `resolveProviderAndKey()` (priority: flag > env > auth.json) + `resolveDriver()` wrapper that calls pickDriver. main.ts runPrintTurn + runRpcTurn resolve when deps.driver absent; friendly stderr + exit 2 on no-key. 7 integration tests cover priority, defaults, unknowns, end-to-end. **Block 0 complete.** |
 
 ## Discovered Items (appended during Mode B)
 
@@ -55,7 +55,7 @@
 ## Session History
 
 ### Session 9 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(9): CLI provider/auth flow end-to-end
+- **Commit:** 399ffba opt(9): CLI provider/auth flow end-to-end
 - **Backlog item:** #5 — CLI driver resolution without test-deps — **COMPLETED — Block 0 complete (all 9 correctness items done).**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 2 inline — (1) updated two pre-existing main-run tests to isolate `configRoot` via `mkdtemp` and reset the config cache with `resetConfigForTests({})` so a dev-shell `ANTHROPIC_API_KEY` doesn't leak into "no driver" assertions. (2) The assertion strings updated from the old "no provider driver resolved" to the new "No API key configured" surface.
