@@ -10,6 +10,7 @@ import type { makeTimer } from "./timing.js";
 import type { Settings, Skill, ThinkingLevel } from "./types.js";
 import type { LoopDetector } from "./loop-detector.js";
 import { createRollbackLedger, type RollbackLedger } from "./rollback-ledger.js";
+import type { EvaluationContext, PermissionDecision } from "./types.js";
 import {
   createBackgroundBashRegistry,
   type BackgroundBashRegistry,
@@ -257,6 +258,23 @@ export class AgentRuntime {
   get rollbackLedger(): RollbackLedger {
     return this._rollbackLedger;
   }
+
+  /**
+   * S05 — pending permission prompts. Keyed by `prompt_id` (uuid). The
+   * tool-executor parks on the promise; RPC `permission_decide` or
+   * `abort()` / timeout resolves it. Scoped per-runtime so parallel
+   * subagent runtimes (S12) have isolated prompt state.
+   */
+  private readonly _prompts: Map<
+    string,
+    {
+      resolve: (d: PermissionDecision) => void;
+      reject: (e: unknown) => void;
+      timeout: ReturnType<typeof setTimeout>;
+      agent_id: string;
+      tool: string;
+    }
+  > = new Map();
 
   /** S04 — per-runtime background bash task registry. */
   private readonly _bashRegistry: BackgroundBashRegistry;
@@ -564,10 +582,92 @@ export class AgentRuntime {
     if (this.abortController && !this.abortController.signal.aborted) {
       this.abortController.abort();
     }
+    // S05 — reject pending permission prompts owned by THIS runtime's
+    // agent_id. Sibling subagents' prompts are untouched (scope invariant).
+    for (const [id, p] of this._prompts.entries()) {
+      if (p.agent_id !== this._agentId) continue;
+      clearTimeout(p.timeout);
+      this._prompts.delete(id);
+      this.deps.emit({
+        type: "permission_denied",
+        agent_id: p.agent_id,
+        tool: p.tool,
+        reason: "aborted",
+      });
+      p.resolve({ effect: "deny", reason: "aborted", source: "prompt" });
+    }
     // S04 — kill this agent's background bash tasks AFTER firing the abort
     // signal so graceful handlers get a chance to notice. Sibling subagents'
     // tasks are untouched (scope enforced by agent_id filter in registry).
     void this._bashRegistry.killByAgent(this._agentId);
+  }
+
+  /**
+   * S05 — register a pending permission prompt and await its resolution.
+   * Called by the tool-executor on a `prompt` decision. Fails closed to
+   * `deny` on timeout. Emits `permission_timeout` when the timer fires.
+   */
+  awaitPrompt(
+    promptId: string,
+    ctx: EvaluationContext,
+    timeoutMs: number,
+  ): Promise<PermissionDecision> {
+    return new Promise<PermissionDecision>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this._prompts.delete(promptId);
+        this.deps.emit({
+          type: "permission_timeout",
+          prompt_id: promptId,
+          agent_id: ctx.agent_id,
+          tool: ctx.tool,
+        });
+        resolve({ effect: "deny", reason: "prompt_timeout", source: "prompt" });
+      }, timeoutMs);
+      this._prompts.set(promptId, {
+        resolve,
+        reject,
+        timeout,
+        agent_id: ctx.agent_id,
+        tool: ctx.tool,
+      });
+    });
+  }
+
+  /**
+   * S05 — resolve a pending prompt. Called by the RPC `permission_decide`
+   * handler. Returns true if the prompt existed, false otherwise.
+   * `effect` is one of "allow" / "deny" / "always_allow". For
+   * "always_allow", the tool-executor persists a sticky rule and treats
+   * as allow.
+   */
+  resolvePermissionPrompt(
+    promptId: string,
+    effect: "allow" | "deny" | "always_allow",
+    reason?: string,
+  ): boolean {
+    const pending = this._prompts.get(promptId);
+    if (!pending) return false;
+    clearTimeout(pending.timeout);
+    this._prompts.delete(promptId);
+    if (effect === "always_allow") {
+      pending.resolve({
+        effect: "allow",
+        reason: reason ?? "always_allow",
+        source: "prompt",
+      });
+    } else {
+      pending.resolve({
+        effect,
+        reason: reason ?? `user_${effect}`,
+        source: "prompt",
+      });
+    }
+    return true;
+  }
+
+  /** Count of pending permission prompts (test introspection). */
+  get pendingPromptCount(): number {
+    return this._prompts.size;
   }
 
   /**
@@ -576,6 +676,12 @@ export class AgentRuntime {
    * Idempotent. Call on session destruction / RPC disconnect.
    */
   async destroy(): Promise<void> {
+    // S05 — reject all pending permission prompts on teardown.
+    for (const [id, p] of this._prompts.entries()) {
+      clearTimeout(p.timeout);
+      this._prompts.delete(id);
+      p.resolve({ effect: "deny", reason: "runtime_destroyed", source: "prompt" });
+    }
     await this._bashRegistry.shutdown();
   }
 
@@ -609,8 +715,16 @@ export class AgentRuntime {
 /**
  * Convenience: wire an AgentRuntime's hooks into an RpcContext so that RPC
  * prompt/steer/follow_up/abort commands drive a real graph turn.
+ *
+ * S05 — optionally wires permission manager hooks when a manager is supplied.
  */
-export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
+export function wireRpcContext(
+  ctx: RpcContext,
+  runtime: AgentRuntime,
+  extras?: {
+    permissionManager?: import("./permissions/manager.js").PermissionManager;
+  },
+): void {
   ctx.onPrompt = async (args) => {
     await runtime.prompt({ text: args.text });
   };
@@ -650,4 +764,22 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
     if (args.signal) opts.signal = args.signal;
     return runtime.bashRegistry.kill(args.task_id, opts);
   };
+  // S05 — permission_decide always wires to the runtime's prompt registry.
+  ctx.onPermissionDecide = async (args) => {
+    const ack = runtime.resolvePermissionPrompt(args.prompt_id, args.effect, args.reason);
+    return { ack };
+  };
+  // S05 — rule / mode management requires a PermissionManager.
+  if (extras?.permissionManager) {
+    const pm = extras.permissionManager;
+    ctx.onSetPermissionMode = async (args) => pm.setMode(args.mode);
+    ctx.onSetPermissionRule = async (args) => {
+      const { rule_id } = await pm.addRule(args.rule, args.scope ?? "local");
+      return { rule_id, source: "local" as const };
+    };
+    ctx.onDeletePermissionRule = async (args) => pm.deleteRule(args.rule_id, args.scope ?? "local");
+    ctx.onListPermissionRules = async (args) => ({
+      rules: pm.listRules(args.scope),
+    });
+  }
 }

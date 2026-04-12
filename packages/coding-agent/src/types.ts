@@ -63,6 +63,61 @@ export type ToolResult =
   | { tool_name: string; success: true; output: string; details?: Record<string, unknown>; class?: ToolResultClass }
   | { tool_name: string; success: false; error: string; error_code?: string; class?: ToolResultClass };
 
+// ---------------------------------------------------------------------------
+// Permissions (S05)
+// ---------------------------------------------------------------------------
+
+/** Where a rule was loaded from. Evaluation walks these in the listed order. */
+export type RuleSource = "cli" | "local" | "project" | "user" | "managed" | "builtin";
+
+/** Permission mode set on `settings.permissions.mode`. */
+export type PermissionMode = "auto" | "interactive" | "plan" | "deny" | "allow";
+
+/** Agent role — mirrors `CodingAgentState.agent_role`. */
+export type AgentRoleLike = "root" | "subagent" | "coordinator";
+
+/** A permission rule. Data-only; evaluation happens in `PermissionManager.evaluate`. */
+export interface Rule {
+  /** Auto-generated at addRule if omitted. */
+  id: string;
+  /** Glob(s) over tool name. */
+  tool?: string | string[];
+  /** Glob(s) over resolved target path argument. */
+  path?: string | string[];
+  /** Shallow arg key → regex-source match (applied over `String(args[key])`). */
+  args_match?: Record<string, string>;
+  /** Role scope; absent/empty matches all roles. */
+  roles?: Array<AgentRoleLike>;
+  /** Decision applied when this rule matches. */
+  effect: "allow" | "deny" | "prompt";
+  /** Human-readable reason for audit. */
+  reason?: string;
+  /** When true, `always_allow` prompts persist this rule to `.oni/permissions.json`. */
+  sticky?: boolean;
+  /** Source bucket; supplied by PermissionManager at construction / addRule. */
+  source: RuleSource;
+}
+
+/** Runtime-built context supplied to `evaluate`. */
+export interface EvaluationContext {
+  agent_id: string;
+  agent_role: AgentRoleLike;
+  parent_agent_id: string | null;
+  cwd: string;
+  tool: string;
+  args: unknown;
+  thread_id?: string;
+}
+
+/** Result of `PermissionManager.evaluate`. */
+export interface PermissionDecision {
+  effect: "allow" | "deny" | "prompt";
+  reason: string;
+  matched_rule?: string;
+  source?: RuleSource | "mode_default" | "sensitive" | "prompt";
+  sensitive_hits?: string[];
+}
+
 /** LLM-compatible tool schema. Shape mirrors JSON-Schema so TypeBox outputs pass straight through. */
 export type ToolSchema = {
   name: string;
@@ -249,6 +304,32 @@ export type Settings = {
     max_freshness_file_bytes: number;
   };
 
+  // S05 — permissions layer (rule engine, modes, sensitive patterns, audit).
+  // Every tool dispatch is gated by `PermissionManager.evaluate` before
+  // reaching its handler. `rules` is scope `"project"` (loaded from
+  // `.oni/settings.json`); user/CLI/local rules are threaded in at
+  // construction and not settable from settings.
+  permissions: {
+    /**
+     * `"auto"` — rules decide; no match + non-sensitive → allow.
+     * `"interactive"` (default) — rules decide; no match + non-sensitive → prompt.
+     * `"plan"` — write-side tools deny; read-side allow.
+     * `"deny"` — deny all except explicit allow rules.
+     * `"allow"` — allow all except explicit deny rules (escape hatch).
+     */
+    mode: PermissionMode;
+    /** Project-scoped rules (from `.oni/settings.json`). */
+    rules: Rule[];
+    /** Default 60_000. Fail-closed to deny on timeout. */
+    prompt_timeout_ms: number;
+    /** `"all"` = audit every allow+deny; `"deny_only"` = deny only; `"off"` = none. */
+    audit: "all" | "deny_only" | "off";
+    /** Tools denied when `roles:["subagent"]` context evaluates. Empty in S05; refined in S12. */
+    subagent_restricted_tools: string[];
+    /** Additional glob patterns appended to `BUILTIN_SENSITIVE_PATTERNS`. */
+    sensitive_paths_extend: string[];
+  };
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -316,6 +397,7 @@ export type SessionEntryKind =
   | "label"
   | "halt"
   | "rollback"
+  | "permission_decision"
   | "custom";
 
 export type SessionEntry = {
