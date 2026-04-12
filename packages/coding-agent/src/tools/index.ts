@@ -6,6 +6,7 @@ import { editFile } from "./edit.js";
 import { grepFiles } from "./grep.js";
 import { findFiles } from "./find.js";
 import { BashController } from "./bash.js";
+import { ToolHost } from "../tool-host.js";
 
 const READ_PARAMETERS = {
   type: "object",
@@ -104,13 +105,15 @@ export type ToolRegistrationContext = {
 };
 
 /**
- * Register all v1 built-in tools on `registry`, binding them to a `cwd` so
- * relative paths resolve consistently per session.
+ * Register all v1 built-in tools on `registry` (DynamicToolRegistry or
+ * ToolHost), binding them to a `cwd` so relative paths resolve consistently
+ * per session. ToolHost also retains a handler map for the tool_executor
+ * node; plain DynamicToolRegistry gets only the core registration.
  */
 export function registerBuiltinTools(
-  registry: DynamicToolRegistry,
+  registry: DynamicToolRegistry | ToolHost,
   ctx: ToolRegistrationContext,
-): DynamicToolRegistry {
+): DynamicToolRegistry | ToolHost {
   registry.register(
     "read_file",
     async (args) => readFile({ ...(args as Record<string, unknown>), cwd: ctx.cwd } as Parameters<typeof readFile>[0]),

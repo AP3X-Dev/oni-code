@@ -2,10 +2,18 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCodingAgentGraph, compileCodingAgentGraph, routeAfterLLM } from "../src/graph.js";
-import { codingAgentChannels } from "../src/state.js";
+import { DynamicToolRegistry } from "@oni.bot/core/registry";
+import { humanMessage } from "@oni.bot/core/messages";
+import {
+  buildCodingAgentGraph,
+  compileCodingAgentGraph,
+  routeAfterLLM,
+  type GraphDeps,
+} from "../src/graph.js";
+import { codingAgentChannels, type CodingAgentState } from "../src/state.js";
 import { defaultSettings } from "../src/defaults.js";
-import type { CodingAgentState } from "../src/state.js";
+import { MockDriver, type DriverEvent } from "../src/llm-driver.js";
+import { ToolHost } from "../src/tool-host.js";
 
 async function tempDb(): Promise<{ path: string; clean: () => Promise<void> }> {
   const dir = await mkdtemp(join(tmpdir(), "oni-graph-"));
@@ -25,6 +33,19 @@ function stateOverrides(partial: Partial<CodingAgentState>): CodingAgentState {
     aborted: false,
     turn_index: 0,
     ...partial,
+  };
+}
+
+function makeDeps(overrides: Partial<GraphDeps> = {}): GraphDeps {
+  const toolHost = new ToolHost();
+  return {
+    toolHost,
+    driver: new MockDriver([[{ type: "stop", reason: "end_turn" }]]),
+    cwd: process.cwd(),
+    configRoot: process.cwd(),
+    modelName: "mock-model",
+    thinkingLevel: "off",
+    ...overrides,
   };
 }
 
@@ -92,8 +113,8 @@ describe("routeAfterLLM", () => {
 });
 
 describe("buildCodingAgentGraph", () => {
-  it("constructs without throwing and registers expected nodes", () => {
-    const graph = buildCodingAgentGraph();
+  it("registers all five node names", () => {
+    const graph = buildCodingAgentGraph(makeDeps());
     const nodes = graph.getNodeMap();
     for (const name of [
       "system_prompt_builder",
@@ -113,11 +134,92 @@ describe("compileCodingAgentGraph", () => {
   afterEach(async () => { await db.clean(); });
 
   it("compiles with a SqliteCheckpointer + interruptBefore:[hitl]", async () => {
-    const { compiled, checkpointer } = await compileCodingAgentGraph({ dbPath: db.path });
+    const deps = makeDeps();
+    const { compiled, checkpointer } = await compileCodingAgentGraph({ ...deps, dbPath: db.path });
     try {
       expect(compiled).toBeDefined();
-      // Compiled skeleton carries resume() for HITL.
       expect(typeof compiled.resume).toBe("function");
+    } finally {
+      checkpointer.close();
+    }
+  });
+
+  it("full turn: user → llm → done (no tools requested)", async () => {
+    const driver = new MockDriver([
+      [
+        { type: "text_delta", text: "hello there" },
+        { type: "stop", reason: "end_turn" },
+      ],
+    ]);
+    const deps = makeDeps({ driver });
+    const { compiled, checkpointer } = await compileCodingAgentGraph({ ...deps, dbPath: db.path });
+    try {
+      const threadId = `t-${Date.now()}-a`;
+      const final = await compiled.invoke(
+        { messages: [humanMessage("hi")] } as Partial<CodingAgentState>,
+        { threadId },
+      );
+      const assistant = (final as CodingAgentState).messages.find((m) => m.role === "assistant");
+      expect(assistant?.content).toBe("hello there");
+    } finally {
+      checkpointer.close();
+    }
+  });
+
+  it("full turn with tool call: user → llm → tool → llm → done", async () => {
+    const driver = new MockDriver([
+      [
+        { type: "tool_call", id: "call-1", name: "echo_test", args: { msg: "world" } },
+        { type: "stop", reason: "tool_use" },
+      ],
+      [
+        { type: "text_delta", text: "tool ran." },
+        { type: "stop", reason: "end_turn" },
+      ],
+    ]);
+    const toolHost = new ToolHost(new DynamicToolRegistry());
+    toolHost.register(
+      "echo_test",
+      async (args) => ({
+        tool_name: "echo_test",
+        success: true,
+        output: `echo:${String((args as { msg?: string }).msg)}`,
+      }),
+      { description: "test echo", parameters: { type: "object", properties: {} } },
+    );
+    const deps = makeDeps({ driver, toolHost });
+    const { compiled, checkpointer } = await compileCodingAgentGraph({ ...deps, dbPath: db.path });
+    try {
+      const threadId = `t-${Date.now()}-b`;
+      const final = (await compiled.invoke(
+        { messages: [humanMessage("please call the tool")] } as Partial<CodingAgentState>,
+        { threadId },
+      )) as CodingAgentState;
+
+      // Expect a tool message with echo:world, then a final assistant message.
+      const toolMsg = final.messages.find((m) => m.role === "tool");
+      expect(toolMsg?.content).toBe("echo:world");
+      const lastAssistant = [...final.messages].reverse().find((m) => m.role === "assistant");
+      expect(lastAssistant?.content).toBe("tool ran.");
+      expect(final.pending_tools).toEqual([]);
+    } finally {
+      checkpointer.close();
+    }
+  });
+
+  it("aborted flag reaches END cleanly", async () => {
+    const events: DriverEvent[] = [{ type: "stop", reason: "end_turn" }];
+    const driver = new MockDriver([events]);
+    const deps = makeDeps({ driver });
+    const { compiled, checkpointer } = await compileCodingAgentGraph({ ...deps, dbPath: db.path });
+    try {
+      const threadId = `t-${Date.now()}-c`;
+      const final = (await compiled.invoke(
+        { messages: [humanMessage("hi")], aborted: true } as Partial<CodingAgentState>,
+        { threadId },
+      )) as CodingAgentState;
+      // With aborted=true, routing after llm_call sends to END.
+      expect(final.aborted).toBe(true);
     } finally {
       checkpointer.close();
     }

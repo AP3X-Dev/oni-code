@@ -1,16 +1,25 @@
 import { StateGraph, START, END } from "@oni.bot/core";
 import { SqliteCheckpointer } from "@oni.bot/core/checkpointers";
 import { codingAgentChannels, type CodingAgentState } from "./state.js";
+import type { ToolHost } from "./tool-host.js";
+import type { LLMStreamDriver } from "./llm-driver.js";
+import type { ThinkingLevel } from "./types.js";
+import { makeSystemPromptBuilderNode } from "./nodes/system-prompt-builder.js";
+import { makeLLMCallNode } from "./nodes/llm-call.js";
+import { makeToolExecutorNode } from "./nodes/tool-executor.js";
+import { makeHITLNode } from "./nodes/hitl.js";
+import { makeCompactionNode } from "./nodes/compaction.js";
 
-/**
- * Routing decision for the post-LLM conditional edge.
- *
- *   aborted → END
- *   compact → compaction (auto-retry on overflow)
- *   tool    → tool_executor
- *   hitl    → hitl (when settings.hitl_mode is true)
- *   done    → END
- */
+export type GraphDeps = {
+  toolHost: ToolHost;
+  driver: LLMStreamDriver;
+  cwd: string;
+  configRoot: string;
+  modelName: string;
+  thinkingLevel: ThinkingLevel;
+  cliFlags?: { systemPrompt?: string; appendSystemPrompt?: string };
+};
+
 export function routeAfterLLM(state: CodingAgentState): string {
   if (state.aborted) return "aborted";
   if (state.compact_needed) return "compact";
@@ -19,21 +28,25 @@ export function routeAfterLLM(state: CodingAgentState): string {
   return "done";
 }
 
-/**
- * Construct the coding-agent graph topology. Nodes are registered as stubs
- * returning no-op state patches; G12 replaces `system_prompt_builder`,
- * `llm_call`, and `tool_executor` with real implementations, and G13
- * fleshes out the `compaction` node.
- */
-export function buildCodingAgentGraph(): StateGraph<CodingAgentState> {
+export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentState> {
   const graph = new StateGraph<CodingAgentState>({ channels: codingAgentChannels });
 
-  // Stub nodes — real implementations land in G12 / G13.
-  graph.addNode("system_prompt_builder", async () => ({}));
-  graph.addNode("llm_call", async () => ({}));
-  graph.addNode("tool_executor", async () => ({}));
-  graph.addNode("hitl", async () => ({}));
-  graph.addNode("compaction", async () => ({}));
+  graph.addNode("system_prompt_builder", makeSystemPromptBuilderNode({
+    toolHost: deps.toolHost,
+    cwd: deps.cwd,
+    configRoot: deps.configRoot,
+    modelName: deps.modelName,
+    thinkingLevel: deps.thinkingLevel,
+    ...(deps.cliFlags ? { cliFlags: deps.cliFlags } : {}),
+  }));
+  graph.addNode("llm_call", makeLLMCallNode({
+    driver: deps.driver,
+    modelName: deps.modelName,
+    thinkingLevel: deps.thinkingLevel,
+  }));
+  graph.addNode("tool_executor", makeToolExecutorNode({ toolHost: deps.toolHost }));
+  graph.addNode("hitl", makeHITLNode());
+  graph.addNode("compaction", makeCompactionNode());
 
   graph.addEdge(START, "system_prompt_builder");
   graph.addEdge("system_prompt_builder", "llm_call");
@@ -53,21 +66,12 @@ export function buildCodingAgentGraph(): StateGraph<CodingAgentState> {
   return graph;
 }
 
-export type CompileCodingAgentOptions = {
-  /** Path to the SQLite DB for the checkpointer (same DB used by SessionStore). */
+export type CompileCodingAgentOptions = GraphDeps & {
   dbPath: string;
 };
 
-/**
- * Compile the graph with a `SqliteCheckpointer` and `interruptBefore: ["hitl"]`
- * so human-in-the-loop resumes via `compiled.resume({ threadId, resumeId })`.
- *
- * `SqliteCheckpointer` uses a private constructor + async static factory
- * (`SqliteCheckpointer.create(dbPath)`). HOST_RUNTIME.md's `new SqliteCheckpointer({ dbPath })`
- * example is inaccurate against @oni.bot/core ^1.3.0 — see advisor-log Decision 10.
- */
 export async function compileCodingAgentGraph(options: CompileCodingAgentOptions) {
-  const graph = buildCodingAgentGraph();
+  const graph = buildCodingAgentGraph(options);
   const checkpointer = await SqliteCheckpointer.create<CodingAgentState>(options.dbPath);
   const compiled = graph.compile({ checkpointer, interruptBefore: ["hitl"] });
   return { compiled, checkpointer };

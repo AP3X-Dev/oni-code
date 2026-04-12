@@ -139,4 +139,27 @@ Session id: `autonomous-coding-agent-2026-04-11`
 
 ---
 
+### Decision 18: ToolHost wrapper over DynamicToolRegistry (G12)
+**Skill:** autonomous-advisor (implementer)
+**Question:** DynamicToolRegistry.asNode() operates on a `DynamicToolState` shape that differs from our `CodingAgentState` (camelCase `pendingTools` vs our snake_case `pending_tools`; core ONIMessage vs @oni.bot/core/messages Message). Can we dispatch tools without either rewriting our state shape or adapter-marshaling on every call?
+**Advisor decided:** Add a thin `ToolHost` in `src/tool-host.ts` that wraps the registry and keeps a parallel `Map<string, ToolHandler>` so the tool_executor node can look up handlers directly. registerBuiltinTools now accepts `DynamicToolRegistry | ToolHost`.
+**Reasoning:** Adapting state shapes on every invocation is fragile and slow. Keeping our own handler map is trivial and keeps downstream state shape aligned with PRP §2.
+**Applied in:** `packages/coding-agent/src/tool-host.ts`, `src/tools/index.ts`.
+
+### Decision 19: G12 ships with MockDriver only; real drivers deferred to G12a (G12)
+**Skill:** autonomous-advisor (implementer)
+**Question:** PRP-level acceptance for "full turn streams a full Anthropic response" requires live API keys. Run real integration here or use a mock?
+**Advisor decided:** Use MockDriver for G12's full-turn/tool-turn acceptance tests; defer real `@anthropic-ai/sdk` / `openai` driver integrations to G12a (appended to plan). Keys won't be present in a typical sandbox and test determinism matters more than live coverage at this stage.
+**Reasoning:** The graph machinery is the risky part; the driver is a thin event adapter. Mock-driver tests catch state-shape and routing bugs; real-API tests belong to a separate fixture-replay group.
+**Applied in:** `src/llm-driver.ts` (MockDriver class), `test/graph.test.ts` (full-turn + tool-turn using mock scripts).
+
+### Decision 20: llm_call node attaches tool_calls via unsafe cast (G12)
+**Skill:** autonomous-advisor (implementer)
+**Question:** `aiMessage(text, { id })` from `@oni.bot/core/messages` returns a Message with `content: string` but no structured way to attach `tool_calls` — the BaseMessage type has the field, but there's no builder that accepts it.
+**Advisor decided:** After calling `aiMessage`, widen the reference and attach `tool_calls` directly. Log this and revisit if core publishes a richer builder.
+**Reasoning:** The BaseMessage interface DOES carry `tool_calls?: Array<...>`; core just doesn't expose a constructor for it. Direct mutation is legal against the declared type and avoids re-implementing the message shape.
+**Applied in:** `src/nodes/llm-call.ts`.
+
+---
+
 _Append new decisions below as they occur during loop iterations._
