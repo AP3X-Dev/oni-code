@@ -35,7 +35,7 @@
 |---|------|------|---------|--------|-------|
 | 1 | Wire skills into live turn via SDK + AgentRuntime + main.ts | 2026-04-12 | 1 | 1b6a18a | Scoped to skills-path only; settings-path split out as #1a |
 | 1a | `buildSystemPrompt` consumes `settings.system_prompt.override`/`.append` with proper flag > settings > file precedence | 2026-04-12 | 2 | 1c92487 | Settings type + defaults extended; 3 unit precedence tests + 3 live-path integration tests added |
-| 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | _pending_ | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
+| 2 | Session entry tree: llm-call/tool-executor append message entries; compaction fixed parent_id=null→getLeaf | 2026-04-12 | 3 | 4de82e4 | Single-turn + tool-call chain covered. Multi-turn via prompt() deferred to #2a (Pregel restart research needed) |
 
 ## Discovered Items (appended during Mode B)
 
@@ -47,7 +47,7 @@
 ## Session History
 
 ### Session 3 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(3): session entry tree persists user/assistant/tool entries with correct parent chain
+- **Commit:** 4de82e4 opt(3): session entry tree persists user/assistant/tool entries with correct parent chain
 - **Backlog item:** #2 — Session entry tree populated with correct parent chain — **COMPLETED (single-turn + tool-path scope)**
 - **Mode B discoveries:** 1 — `session.prompt()` multi-turn silently broken. Second call yields empty events (Pregel END reached and doesn't restart). Appended as #2a, Block 0, **Critical**. Blocks completing the originally-planned Item #2 multi-turn assertion.
 - **Discovery fixes:** 0 inline (multi-turn bug is too big for an inline fix; becomes the next session's Mode A item).
