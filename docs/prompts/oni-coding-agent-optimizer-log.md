@@ -5,10 +5,10 @@
 - **Branch:** `opt/oni-coding-agent-hardening`
 - **Base commit:** `4d82962 chore: implementation complete`
 - **Total backlog items:** 16
-- **Completed:** 13 (Block 0 full + #6 · #7 · #8 · #9 system-prompt cache)
+- **Completed:** 14 (Block 0 full + #6 · #7 · #8 · #9 · #10 API-surface triage)
 - **Discovered during optimization:** 2 (both done)
-- **Next item:** **#10 — Audit + triage unfinished public API surfaces. CLI/SDK/slashes/extension-hooks should either work or surface a clear "not implemented in v0.1.1" warning. Known candidates: SDK `images` + `streaming_behavior` options; slash commands that only exist in registry; extension hooks that aren't fired.**
-- **Baseline:** 528/528 tests passing (+5 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
+- **Next item:** **#11 — Clean up 5 ESLint unused-var warnings (`src/cli-args.ts` MODES, `src/model-resolver.ts` looksLikeAlias, `src/sdk.ts` MockDriver, `src/skills.ts` source, `src/slash-commands/index.ts` ctx). Target: 13 → ≤8 warnings.**
+- **Baseline:** 531/531 tests passing (+3 this session) · `tsc --noEmit` clean · 13 ESLint warnings · 0 errors
 
 ## Backlog Items (quick reference; full spec in optimizer prompt)
 
@@ -27,7 +27,7 @@
 | 7 | 1 Wiring | Wire `maybeCheckVersion()` into `cli.ts` | Medium | DONE (session 11) |
 | 8 | 1 Wiring | Wire `makeTimer()` / `ONI_TIMING` | Medium | DONE (session 12) |
 | 9 | 2 Perf | Cache system-prompt inputs with watcher invalidation | Medium | DONE (session 13, mtime-based; chokidar upgrade deferred) |
-| 10 | 3 API triage | Remove/hide unfinished public surfaces | Medium | After #1–#5 |
+| 10 | 3 API triage | Remove/hide unfinished public surfaces | Medium | DONE (session 14, SDK-PromptOptions scope) |
 | 11 | 4 Cleanup | Resolve 5 ESLint unused-var warnings | Low | Pending |
 | 12 | 4 Docs | ADRs for 5 `[!]` intentional divergences | Low | Pending |
 
@@ -48,6 +48,7 @@
 | 7 | `checkVersionAndWarn()` helper + cli.ts startup hook; non-blocking, fetcher-agnostic | 2026-04-12 | 11 | 6dbb549 | New helper wraps `maybeCheckVersion()` with a Promise.race timeout (default 500ms) and a mismatch→stderr notice. cli.ts kicks off in parallel with main(), awaits in finally so bounded. 6 unit tests (notice on mismatch, silent on match, ONI_OFFLINE, ONI_SKIP_VERSION_CHECK, swallow errors, timeout). Default npm-registry fetcher intentionally deferred — no real HTTPS call wired yet. |
 | 8 | `makeTimer()` / ONI_TIMING wired through runtime + llm-call + tool-executor | 2026-04-12 | 12 | 71cbac5 | GraphDeps/LLMCallDeps/ToolExecutorDeps/AgentRuntime gained optional `timer` field. AgentRuntime instruments outer `turn` phase; llm-call instruments `llm_call`; tool-executor instruments `tool:<name>`. main.ts creates one timer via `makeTimer({ sink: io.stderr })` and threads to both compile + runtime. 2 integration tests (enabled → timing lines; disabled → silent). |
 | 9 | System-prompt cache with mtime invalidation | 2026-04-12 | 13 | 7bac7a8 | New `src/system-prompt-cache.ts` exports `makeSystemPromptCache()`. Fingerprint = cwd/configRoot/flags/model/thinking/skills-sig/tools-sig/systemPrompt-override-append. Stat fan-out over candidate paths (SYSTEM.md + APPEND_SYSTEM.md + AGENTS.md/CLAUDE.md walk) detects adds/removes/mtime shifts. Wired into system-prompt-builder node + main.ts + sdk. 5 integration tests (hit, mtime-invalidate, new-file-invalidate, input-change-invalidate, explicit-invalidate). Chokidar upgrade deferred — fs.stat fan-out is <1ms on local disk. |
+| 10 | SDK PromptOptions triage: document `images`/`streaming_behavior` as NOT IMPLEMENTED + once-per-session runtime warning | 2026-04-12 | 14 | _pending_ | Added `onWarning?: (msg) => void` to CreateAgentSessionOptions (defaults to `stderr` with `oni-sdk:` prefix). SDK.prompt() warns once per field when a caller passes `images` or `streaming_behavior`. JSDoc on both fields updated to mark NOT IMPLEMENTED. Slash-command registry audit: all 17 names have inline handlers — no gap. Extension-hook firing status recorded in this log. 3 integration tests. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -57,6 +58,23 @@
 | 2a | `session.prompt()` called twice yields empty events on the second call (only agent_start/turn_start/turn_end/agent_end — no message_start or text_delta). Pregel checkpointer treats graph as having reached END and doesn't re-enter from START when a new input arrives. | Session 3, while writing the originally-planned 2-turn integration test. Debug dump showed events2 had no message_start; the single-turn fallback passes. | **Critical** | Backlog Block 0 as #2a. Likely needs a research subagent to confirm the @oni.bot/core Pregel multi-invocation pattern (reset state? recompile? explicit restart API?). |
 
 ## Session History
+
+### Session 14 — 2026-04-12
+- **Commit:** _pending (this session)_ opt(14): SDK PromptOptions triage + runtime warnings
+- **Backlog item:** #10 — API-surface triage — **COMPLETED (SDK PromptOptions scope)**
+- **Mode B discoveries:** 0 new backlog items.
+- **Discovery fixes:** 0 inline.
+- **New backlog items:** 0.
+- **Test results:** 531/531 pass (+3 new) · typecheck clean · build clean · lint 13 warnings (baseline unchanged).
+- **Observations:**
+  - **SDK PromptOptions.images + .streaming_behavior:** declared in the public type but never consumed by `prompt()`. Fixed by: (1) JSDoc update flagging each field as NOT IMPLEMENTED with reason, (2) once-per-session runtime warning via a new `onWarning?: (msg) => void` option on `CreateAgentSessionOptions` — defaults to `process.stderr` prefix. Test asserts the warning fires on first use, stays silent on later use, and doesn't fire when the fields aren't passed.
+  - **Slash-command registry audit:** read `src/slash-commands/index.ts`. All 17 commands (compact/tree/fork/new/resume/model/scoped-models/settings/session/name/copy/login/logout/help/changelog/reload/quit) have inline handlers as part of the registration object — registry-vs-handler gap is impossible by construction. No action needed.
+  - **Extension-hook firing status — reference for future readers:**
+    - `session_start`, `turn_start`, `turn_end`, `tool_execution_start`, `tool_execution_end`, `session_compact`, `session_shutdown` — documented in `src/types.ts` and the `ExtensionHost` class is implemented in `src/extensions/runner.ts`, BUT the host is not instantiated anywhere in the runtime path (confirmed in session 0 audit). This is a known deferral — no live extension subscriber ever fires. Tracked implicitly as part of Item #5 original spec; actual wiring is a v1.1 task and not part of this optimizer pass.
+    - `message_start`, `message_update`, `session_before_tree`, `session_before_fork`, `session_before_switch` — declared but deferred for v1.1 per PRP C4–C8.
+  - **CLI --api-key:** works end-to-end via Item #5 driver resolver.
+  - Not in scope this session: wiring ExtensionHost instantiation into runtime/SDK paths. That's a larger refactor that belongs in its own iteration if prioritized.
+- **Next session starts at:** Item #11 — Cleanup: 5 ESLint unused-var warnings. Simple rename-to-`_prefix` or deletion, targeting 13 → ≤8 warnings.
 
 ### Session 13 — 2026-04-12
 - **Commit:** 7bac7a8 opt(13): system-prompt mtime cache for live turns

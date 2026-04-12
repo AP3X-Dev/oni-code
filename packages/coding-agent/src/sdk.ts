@@ -36,10 +36,30 @@ export type CreateAgentSessionOptions = {
   driver?: LLMStreamDriver;
   /** Optional pre-opened session store (used by fork() to avoid re-opening the DB). */
   _store?: SessionStore;
+  /**
+   * Receives one-line diagnostic warnings from the SDK (e.g. when a
+   * `PromptOptions` field is declared but not yet implemented). Defaults to
+   * writing to `process.stderr` with an `oni-sdk:` prefix. Pass `() => {}` to
+   * silence entirely.
+   */
+  onWarning?: (msg: string) => void;
 };
 
+/**
+ * Options on each `session.prompt()` call. Fields marked as "not implemented"
+ * are declared so that callers' type-checks don't break, but the runtime
+ * logs a warning (once per session) when they're passed — they have NO
+ * effect yet. Wiring is a follow-up (Item #10 triage).
+ */
 export type PromptOptions = {
+  /** NOT IMPLEMENTED (v0.1.1). Vision input is deferred (PRP C1/C12–C13). */
   images?: unknown[];
+  /**
+   * NOT IMPLEMENTED (v0.1.1). Selects how mid-turn prompts are integrated:
+   * `steer` (prepend to next turn) vs `follow_up` (queue for after current).
+   * Today the SDK always treats a prompt during an in-flight turn as a
+   * follow-up via `queue`. Item #10 documents the gap.
+   */
   streaming_behavior?: "steer" | "follow_up";
 };
 
@@ -222,10 +242,28 @@ export async function createAgentSession(
   const queue = new Queue();
   let abortController = new AbortController();
 
+  // Once-per-session warning sinks for NOT IMPLEMENTED PromptOptions fields.
+  // Default sink writes to process.stderr with an `oni-sdk:` prefix; callers
+  // can pass `onWarning: () => {}` to silence, or capture for testing.
+  const warn = options.onWarning ?? ((msg: string) => process.stderr.write(`oni-sdk: ${msg}\n`));
+  const warnedFields = new Set<string>();
+  const warnOnce = (field: keyof PromptOptions) => {
+    if (warnedFields.has(field)) return;
+    warnedFields.add(field);
+    warn(
+      `PromptOptions.${field} is declared but not implemented in v0.1.1 — the value is ignored. (tracked as Item #10 follow-up)`,
+    );
+  };
+
   return {
     id: sessionId,
 
-    prompt(text: string, _opts?: PromptOptions): AsyncIterable<AgentEvent> {
+    prompt(text: string, opts?: PromptOptions): AsyncIterable<AgentEvent> {
+      // NOT IMPLEMENTED — Item #10 triage. Silent drop would hide the gap;
+      // instead warn once per field per session so callers notice.
+      if (opts?.images !== undefined) warnOnce("images");
+      if (opts?.streaming_behavior !== undefined) warnOnce("streaming_behavior");
+
       abortController = new AbortController();
       // Publish to the shared signalRef so llm-call threads it into driver.stream()
       // (Item #4c). Cleared in promptStream's finally block.
