@@ -49,6 +49,35 @@ describe("ChatMessage", () => {
     const { lastFrame } = render(<ChatMessage role="assistant" content="" isStreaming />);
     expect(lastFrame() ?? "").toContain("▌");
   });
+
+  it("renders assistant content through the markdown renderer", () => {
+    const { lastFrame } = render(
+      <ChatMessage role="assistant" content="**bold** and *italic*" tty={false} />,
+    );
+    const out = lastFrame() ?? "";
+    // Plain-mode renderer strips ** and * but keeps words.
+    expect(out).toContain("bold");
+    expect(out).toContain("italic");
+    expect(out).not.toContain("**bold**");
+  });
+
+  it("collapsed tool message shows only the first line + indicator", () => {
+    const multi = "first line\nsecond line\nthird line";
+    const { lastFrame } = render(<ChatMessage role="tool" content={multi} collapsed />);
+    const out = lastFrame() ?? "";
+    expect(out).toContain("first line");
+    expect(out).not.toContain("second line");
+    expect(out).toContain("▶");
+  });
+
+  it("uncollapsed tool message shows all lines", () => {
+    const multi = "first line\nsecond line";
+    const { lastFrame } = render(<ChatMessage role="tool" content={multi} />);
+    const out = lastFrame() ?? "";
+    expect(out).toContain("first line");
+    expect(out).toContain("second line");
+    expect(out).not.toContain("▶");
+  });
 });
 
 describe("Chat", () => {

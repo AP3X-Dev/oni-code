@@ -112,3 +112,44 @@ export async function loadThemes(opts: { cwd?: string; configRoot?: string } = {
 }
 
 export { BUILTIN_THEMES, COLOR_KEYS } from "./builtins.js";
+
+export type ThemeWatcher = {
+  close(): Promise<void>;
+};
+
+export type WatchOptions = {
+  cwd?: string;
+  configRoot?: string;
+  debounceMs?: number;
+  onChange: (index: ThemeIndex) => void;
+};
+
+/**
+ * Watch theme directories for changes. On any add/change/unlink inside
+ * `<configRoot>/themes/` or `<cwd>/.oni/themes/`, reloads the full index
+ * and invokes onChange with the fresh snapshot.
+ */
+export async function watchThemes(opts: WatchOptions): Promise<ThemeWatcher> {
+  const { default: chokidar } = await import("chokidar");
+  const dirs: string[] = [];
+  if (opts.cwd) dirs.push(join(opts.cwd, ".oni", "themes"));
+  if (opts.configRoot) dirs.push(join(opts.configRoot, "themes"));
+
+  const watcher = chokidar.watch(dirs, {
+    ignoreInitial: true,
+    awaitWriteFinish: { stabilityThreshold: opts.debounceMs ?? 150, pollInterval: 20 },
+  });
+
+  const trigger = async () => {
+    const index = await loadThemes({
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      ...(opts.configRoot ? { configRoot: opts.configRoot } : {}),
+    });
+    opts.onChange(index);
+  };
+  watcher.on("add", () => void trigger());
+  watcher.on("change", () => void trigger());
+  watcher.on("unlink", () => void trigger());
+
+  return { async close() { await watcher.close(); } };
+}

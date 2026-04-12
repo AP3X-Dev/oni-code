@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BUILTIN_THEMES, COLOR_KEYS, loadThemes, validateTheme } from "../../src/themes/load.js";
+import { BUILTIN_THEMES, COLOR_KEYS, loadThemes, validateTheme, watchThemes, type ThemeIndex } from "../../src/themes/load.js";
 import {
   RESET,
   bgEscape,
@@ -102,6 +102,43 @@ describe("loadThemes", () => {
     expect(errors.length).toBe(1);
     expect(themes.get("dark")?.source).toBe("builtin");
   });
+});
+
+describe("watchThemes", () => {
+  let t: Awaited<ReturnType<typeof temp>>;
+  beforeEach(async () => { t = await temp(); });
+  afterEach(async () => { await t.clean(); });
+
+  it("invokes onChange after a theme file is added to the user dir", async () => {
+    const themesDir = join(t.root, "themes");
+    await fs.mkdir(themesDir, { recursive: true });
+
+    let received: ThemeIndex | undefined;
+    const watcher = await watchThemes({
+      cwd: t.root,
+      configRoot: t.root,
+      debounceMs: 100,
+      onChange: (idx) => {
+        received = idx;
+      },
+    });
+    // Let chokidar settle — initial scan on Windows can take a beat.
+    await new Promise((r) => setTimeout(r, 400));
+    try {
+      await fs.writeFile(
+        join(themesDir, "hotloaded.json"),
+        JSON.stringify({ name: "hotloaded", colors: BUILTIN_THEMES.dark?.colors }),
+      );
+      const start = Date.now();
+      while (Date.now() - start < 10_000 && !received?.themes.has("hotloaded")) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(received?.themes.has("hotloaded")).toBe(true);
+      expect(received?.themes.get("hotloaded")?.source).toBe("user");
+    } finally {
+      await watcher.close();
+    }
+  }, 20_000);
 });
 
 describe("hexToRgb", () => {
