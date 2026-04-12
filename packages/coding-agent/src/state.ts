@@ -110,7 +110,12 @@ export type CodingAgentState = {
    * slices (permissions, subagents). Graph routes to `loop_halt` when
    * non-null. Additive — S02 adds `"unrecoverable_error"`.
    */
-  halt_reason: "turn_cap" | "loop_detected" | "unrecoverable_error" | null;
+  halt_reason:
+    | "turn_cap"
+    | "loop_detected"
+    | "unrecoverable_error"
+    | "overflow_after_compact"
+    | null;
   /**
    * Optional structured payload describing the halt — e.g.
    * `{tool, hash}` for `loop_detected` or `{max, role}` for `turn_cap`.
@@ -133,6 +138,29 @@ export type CodingAgentState = {
    * resets to 0.
    */
   skill_depth: number;
+  /**
+   * S08 — current compaction escalation level within the active turn.
+   * `0` = no overflow compaction yet (normal state). Each subsequent
+   * overflow-triggered compaction bumps the level by 1 (see
+   * `src/compaction-escalation.ts`). `compaction` node aborts the turn
+   * when a bump would exceed 3 (emits `compaction_aborted` +
+   * `halt_reason: "overflow_after_compact"`). The runtime resets the
+   * channel back to 0 at turn_end in `prompt()`.
+   */
+  compact_escalation_level: number;
+  /**
+   * S08 — result brief produced by a subagent compaction, in parent-consumable
+   * structured-prose form (`- task: ... - completed: ... - findings: ... - blockers: ...`).
+   * Populated only when `agent_role === "subagent"` AND a compaction actually
+   * ran; consumed by the S12 subagent finalizer. `null` on root/coordinator
+   * paths.
+   */
+  subagent_brief: string | null;
+  /**
+   * S08 — reserved for S13 coordinator compaction (worker-index status lines).
+   * `null` in S08 — the channel exists so S13 does not need a schema change.
+   */
+  coordinator_brief: string | null;
 };
 
 /**
@@ -161,4 +189,7 @@ export const codingAgentChannels = {
   halt_detail: lastValue<Record<string, unknown> | null>(() => null),
   file_freshness: mergeFreshnessRecord(() => ({})),
   skill_depth: lastValue<number>(() => 0),
+  compact_escalation_level: lastValue<number>(() => 0),
+  subagent_brief: lastValue<string | null>(() => null),
+  coordinator_brief: lastValue<string | null>(() => null),
 };

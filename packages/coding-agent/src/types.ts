@@ -183,6 +183,20 @@ export type Settings = {
     enabled: boolean;
     reserve_tokens: number;
     keep_recent_tokens: number;
+    /** S08 — cap for summary output tokens; retry-with-stricter-prompt if exceeded (max 2 attempts). */
+    max_summary_tokens: number;
+    /** S08 — optional cheaper model override for summarization. When empty/undefined, the primary turn model is used. */
+    summary_model?: string;
+    /** S08 — how many of the most recently-touched files to restore as synthetic tool messages after compaction. */
+    restore_files_top_k: number;
+    /** S08 — per-restored-file snippet byte cap (head-slice). */
+    restore_file_max_bytes: number;
+    /** S08 — total bytes budget across all restored file snippets; lowest-ranked dropped if over. */
+    restore_bytes_budget: number;
+    /** S08 — escalation ladder multipliers applied to `keep_recent_tokens` at levels 1/2/3. */
+    escalation_steps: [number, number, number];
+    /** S08 — target cap for subagent result-brief output tokens. */
+    subagent_brief_max_tokens: number;
   };
 
   // branch summary

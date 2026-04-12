@@ -36,6 +36,15 @@ export function defaultSettings(): Settings {
       enabled: true,
       reserve_tokens: 4096,
       keep_recent_tokens: 16384,
+      // S08 — new keys (additive; see PRP §Settings schema additions).
+      max_summary_tokens: 800,
+      // summary_model: undefined — opt-in; when set, routes summarization
+      // through DispatchDriver.
+      restore_files_top_k: 3,
+      restore_file_max_bytes: 16384,
+      restore_bytes_budget: 32768,
+      escalation_steps: [1.0, 0.75, 0.5],
+      subagent_brief_max_tokens: 300,
     },
 
     branch_summary: {
