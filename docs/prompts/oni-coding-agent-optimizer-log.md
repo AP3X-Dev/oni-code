@@ -46,7 +46,7 @@
 | 5 | CLI provider/auth flow end-to-end via `resolveDriver()` + `AuthStorage` | 2026-04-12 | 9 | 399ffba | New src/driver-resolver.ts with pure `resolveProviderAndKey()` (priority: flag > env > auth.json) + `resolveDriver()` wrapper that calls pickDriver. main.ts runPrintTurn + runRpcTurn resolve when deps.driver absent; friendly stderr + exit 2 on no-key. 7 integration tests cover priority, defaults, unknowns, end-to-end. **Block 0 complete.** |
 | 6 | `watchThemes()` wired into App.tsx useEffect; live-reload ready | 2026-04-12 | 10 | c49073f | App gains `configRoot`/`themeWatchEnabled`/`onThemesChanged`/`watchFn` props. useEffect mounts watcher per cwd+configRoot, returns close() as cleanup. Cancellation-safe against async mount. 3 unit tests (mount, disabled gate, unmount cleanup) via injected stub per Decision 28. |
 | 7 | `checkVersionAndWarn()` helper + cli.ts startup hook; non-blocking, fetcher-agnostic | 2026-04-12 | 11 | 6dbb549 | New helper wraps `maybeCheckVersion()` with a Promise.race timeout (default 500ms) and a mismatch→stderr notice. cli.ts kicks off in parallel with main(), awaits in finally so bounded. 6 unit tests (notice on mismatch, silent on match, ONI_OFFLINE, ONI_SKIP_VERSION_CHECK, swallow errors, timeout). Default npm-registry fetcher intentionally deferred — no real HTTPS call wired yet. |
-| 8 | `makeTimer()` / ONI_TIMING wired through runtime + llm-call + tool-executor | 2026-04-12 | 12 | _pending_ | GraphDeps/LLMCallDeps/ToolExecutorDeps/AgentRuntime gained optional `timer` field. AgentRuntime instruments outer `turn` phase; llm-call instruments `llm_call`; tool-executor instruments `tool:<name>`. main.ts creates one timer via `makeTimer({ sink: io.stderr })` and threads to both compile + runtime. 2 integration tests (enabled → timing lines; disabled → silent). |
+| 8 | `makeTimer()` / ONI_TIMING wired through runtime + llm-call + tool-executor | 2026-04-12 | 12 | 71cbac5 | GraphDeps/LLMCallDeps/ToolExecutorDeps/AgentRuntime gained optional `timer` field. AgentRuntime instruments outer `turn` phase; llm-call instruments `llm_call`; tool-executor instruments `tool:<name>`. main.ts creates one timer via `makeTimer({ sink: io.stderr })` and threads to both compile + runtime. 2 integration tests (enabled → timing lines; disabled → silent). |
 
 ## Discovered Items (appended during Mode B)
 
@@ -58,7 +58,7 @@
 ## Session History
 
 ### Session 12 — 2026-04-12
-- **Commit:** _pending (this session)_ opt(12): wire makeTimer() / ONI_TIMING through runtime + nodes
+- **Commit:** 71cbac5 opt(12): wire makeTimer() / ONI_TIMING through runtime + nodes
 - **Backlog item:** #8 — ONI_TIMING instrumentation — **COMPLETED**
 - **Mode B discoveries:** 0 new backlog items.
 - **Discovery fixes:** 0 inline.
