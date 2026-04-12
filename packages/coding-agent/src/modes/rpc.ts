@@ -90,6 +90,21 @@ export type RpcContext = {
     reason?: string;
   }) => Promise<{ rolled_back_files: string[] }>;
   /**
+   * S04 — background bash task introspection + control. Runtime wiring
+   * delegates to `runtime.bashRegistry.{list,get,kill}`. When unwired,
+   * the corresponding command reports a clear "not implemented" error
+   * via `requireGraphHook`.
+   */
+  onBashTaskList?: (args: {
+    agent_id?: string;
+    state?: "running" | "finished";
+  }) => Promise<{ tasks: Array<Record<string, unknown>> }>;
+  onBashTaskGet?: (args: { task_id: string }) => Promise<{ task: Record<string, unknown> | null }>;
+  onBashTaskKill?: (args: {
+    task_id: string;
+    signal?: "SIGTERM" | "SIGKILL";
+  }) => Promise<{ killed: boolean; reason?: string }>;
+  /**
    * Called after a session-mutation command (`new_session`, `switch_session`,
    * `fork`) changed `currentSessionId`. The caller wires this to
    * `runtime.setThreadId()` so the runtime's Pregel thread follows the RPC
@@ -278,6 +293,28 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       if (typeof args.turn_index === "number") payload.turn_index = args.turn_index;
       if (typeof args.reason === "string") payload.reason = args.reason;
       return ctx.onRollbackTurn(payload);
+    },
+    // S04 — background bash task introspection.
+    async bash_task_list(args, ctx) {
+      requireGraphHook(ctx.onBashTaskList, "bash_task_list");
+      const payload: { agent_id?: string; state?: "running" | "finished" } = {};
+      if (typeof args.agent_id === "string") payload.agent_id = args.agent_id;
+      if (args.state === "running" || args.state === "finished") payload.state = args.state;
+      return ctx.onBashTaskList(payload);
+    },
+    async bash_task_get(args, ctx) {
+      requireGraphHook(ctx.onBashTaskGet, "bash_task_get");
+      const task_id = typeof args.task_id === "string" ? args.task_id : "";
+      if (!task_id) throw new Error('"task_id" is required');
+      return ctx.onBashTaskGet({ task_id });
+    },
+    async bash_task_kill(args, ctx) {
+      requireGraphHook(ctx.onBashTaskKill, "bash_task_kill");
+      const task_id = typeof args.task_id === "string" ? args.task_id : "";
+      if (!task_id) throw new Error('"task_id" is required');
+      const payload: { task_id: string; signal?: "SIGTERM" | "SIGKILL" } = { task_id };
+      if (args.signal === "SIGTERM" || args.signal === "SIGKILL") payload.signal = args.signal;
+      return ctx.onBashTaskKill(payload);
     },
   };
 }

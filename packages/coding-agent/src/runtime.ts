@@ -13,8 +13,37 @@ import { createRollbackLedger, type RollbackLedger } from "./rollback-ledger.js"
 import {
   createBackgroundBashRegistry,
   type BackgroundBashRegistry,
+  type BackgroundTask,
 } from "./tools/background-bash-registry.js";
 import { tmpdir } from "node:os";
+
+/**
+ * S04 — redact a `BackgroundTask` for transport over RPC. `rolling_output`
+ * is a Buffer (not JSON-safe); collapse to `rolling_output_size` + retain
+ * the tail as UTF-8 for preview. Full output lives in the temp file or
+ * streams via `bash_output_chunk` events.
+ */
+function redactTaskForRpc(task: BackgroundTask): Record<string, unknown> {
+  return {
+    task_id: task.task_id,
+    agent_id: task.agent_id,
+    cmd: task.cmd,
+    cwd: task.cwd,
+    started_at: task.started_at,
+    pid: task.pid ?? null,
+    state: task.state,
+    rolling_output_size: task.rolling_output.length,
+    rolling_output_tail: task.rolling_output.toString("utf8"),
+    temp_file_path: task.temp_file_path,
+    output_seq: task.output_seq,
+    exit_code: task.exit_code,
+    exit_signal: task.exit_signal,
+    error: task.error,
+    finished_at: task.finished_at,
+    duration_ms: task.duration_ms,
+    truncated: task.truncated,
+  };
+}
 
 export type AgentRole = "root" | "subagent" | "coordinator";
 
@@ -604,4 +633,21 @@ export function wireRpcContext(ctx: RpcContext, runtime: AgentRuntime): void {
     runtime.setThreadId(newSessionId);
   };
   ctx.onRollbackTurn = async (args) => runtime.rollbackTurn(args);
+  // S04 — background bash task RPC hooks.
+  ctx.onBashTaskList = async (args) => {
+    const filter: { agent_id?: string; state?: "running" | "finished" } = {};
+    if (args.agent_id) filter.agent_id = args.agent_id;
+    if (args.state) filter.state = args.state;
+    const tasks = runtime.bashRegistry.list(filter);
+    return { tasks: tasks.map(redactTaskForRpc) };
+  };
+  ctx.onBashTaskGet = async (args) => {
+    const task = runtime.bashRegistry.get(args.task_id);
+    return { task: task ? redactTaskForRpc(task) : null };
+  };
+  ctx.onBashTaskKill = async (args) => {
+    const opts: { signal?: "SIGTERM" | "SIGKILL" } = {};
+    if (args.signal) opts.signal = args.signal;
+    return runtime.bashRegistry.kill(args.task_id, opts);
+  };
 }
