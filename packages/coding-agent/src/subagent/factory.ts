@@ -18,6 +18,7 @@ import { compileCodingAgentGraph } from "../graph.js";
 import { AgentRuntime, type CompiledGraphLike } from "../runtime.js";
 import { createRollbackLedger } from "../rollback-ledger.js";
 import { createLoopDetector } from "../loop-detector.js";
+import { DeferredToolRegistry } from "../tools/deferred-registry.js";
 import type {
   SubagentSpawnRequest,
   SubagentFactoryResult,
@@ -26,6 +27,7 @@ import type { PermissionManager } from "../permissions/manager.js";
 import type { HooksEngine } from "../hooks/index.js";
 import type { SessionStore } from "../session-store.js";
 import type { LLMStreamDriver } from "../llm-driver.js";
+import type { McpBridge, McpBridgeView, McpPermissionCheck } from "../mcp/bridge.js";
 
 export type SubagentFactoryDeps = {
   cwd: string;
@@ -37,6 +39,21 @@ export type SubagentFactoryDeps = {
   driver: LLMStreamDriver;
   dispatchDriver?: { getDriver(m: string): LLMStreamDriver };
   sessionStore: SessionStore;
+  /**
+   * Slice E — parent's MCP bridge. When provided, each subagent gets
+   * its own `DeferredToolRegistry` populated via `bridge.view()` so it
+   * can invoke the parent's MCP tools against the shared subprocesses.
+   * Omit for subagents that should have no MCP access.
+   */
+  parentMcpBridge?: McpBridge;
+  /**
+   * Optional permission gate evaluated for every subagent MCP tool
+   * call before it's forwarded to the parent's client. Denied calls
+   * surface `EMCP_PERMISSION_DENIED` without touching the parent.
+   * Typically wraps the parent `PermissionManager` with
+   * `op: "mcp_call"` + per-server rules.
+   */
+  childMcpPermissionCheck?: McpPermissionCheck;
 };
 
 export function createSubagentFactory(
@@ -77,6 +94,19 @@ export function createSubagentFactory(
       readOnlyTools: new Set(req.settings.loop.read_only_tools),
     });
 
+    // --- Slice E: MCP view on parent bridge (shared subprocesses) ---------
+    let childMcpBridge: McpBridgeView | undefined;
+    let childDeferredTools: DeferredToolRegistry | undefined;
+    if (deps.parentMcpBridge) {
+      childDeferredTools = new DeferredToolRegistry();
+      const viewOpts: {
+        childDeferred: DeferredToolRegistry;
+        permissionCheck?: McpPermissionCheck;
+      } = { childDeferred: childDeferredTools };
+      if (deps.childMcpPermissionCheck) viewOpts.permissionCheck = deps.childMcpPermissionCheck;
+      childMcpBridge = deps.parentMcpBridge.view(viewOpts);
+    }
+
     // --- compiled graph ---------------------------------------------------
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost: childHost,
@@ -115,6 +145,8 @@ export function createSubagentFactory(
       agentIdProvider: () => req.subagent_id,
       agentRole: req.agent_role,
       parentAgentId: req.parent_agent_id,
+      ...(childMcpBridge ? { mcpBridge: childMcpBridge } : {}),
+      ...(childDeferredTools ? { deferredTools: childDeferredTools } : {}),
     });
 
     // --- runPromise: resolve on turn_end / halt / abort -------------------
@@ -150,6 +182,15 @@ export function createSubagentFactory(
       runtime: childRuntime,
       cleanup: async () => {
         await childRuntime.destroy();
+        // Slice E — drop the view's child deferred entries. Parent
+        // subprocesses are untouched.
+        if (childMcpBridge) {
+          try {
+            await childMcpBridge.close();
+          } catch {
+            /* */
+          }
+        }
         try {
           checkpointer.close();
         } catch {

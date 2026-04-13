@@ -291,7 +291,7 @@ export class AgentRuntime {
        * S19-minimal — MCP bridge. When provided, `mcp_list_servers` and
        * `mcp_list_tools` RPC hooks are wired.
        */
-      mcpBridge?: import("./mcp/bridge.js").McpBridge;
+      mcpBridge?: import("./mcp/bridge.js").McpBridge | import("./mcp/bridge.js").McpBridgeView;
       /**
        * S09 — permission manager, used by `resume({strategy:"retry_tool"})`
        * to re-run the S05 evaluate() gate fresh (OQ-3). When absent, retry
@@ -438,7 +438,7 @@ export class AgentRuntime {
   }
 
   /** S19-minimal — MCP bridge. Present when wired via deps. */
-  get mcpBridge(): import("./mcp/bridge.js").McpBridge | undefined {
+  get mcpBridge(): import("./mcp/bridge.js").McpBridge | import("./mcp/bridge.js").McpBridgeView | undefined {
     return this.deps.mcpBridge;
   }
 
