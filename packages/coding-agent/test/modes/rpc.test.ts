@@ -268,6 +268,59 @@ describe("runRpcServer — stream loop", () => {
     expect(stateEvents[0]?.value).toBe("openai/gpt-4o");
   });
 
+  it("S13 — run_swarm dispatches to ctx.onRunSwarm with the full args envelope", async () => {
+    const cap = captureSink();
+    const ctx = makeCtx(fs.store);
+    let received: unknown = null;
+    ctx.onRunSwarm = async (args) => {
+      received = args;
+      return {
+        swarm_id: "swarm_test",
+        topology: args.topology,
+        status: "completed",
+        tasks: [],
+        duration_ms: 1,
+      };
+    };
+    await runRpcServer({
+      stdin: lines([
+        JSON.stringify({
+          id: "1",
+          type: "run_swarm",
+          topology: "fan_out",
+          tasks: [{ prompt: "p1" }, { prompt: "p2" }],
+        }),
+      ]),
+      stdout: cap.sink,
+      ctx,
+    });
+    const out = cap.lines();
+    const resp = out.find((l) => l.id === "1") as RpcResponse | undefined;
+    expect(resp?.success).toBe(true);
+    expect((resp?.data as { topology: string }).topology).toBe("fan_out");
+    expect((received as { topology: string }).topology).toBe("fan_out");
+    expect((received as { tasks: unknown[] }).tasks).toHaveLength(2);
+  });
+
+  it("S13 — run_swarm rejects unknown topology", async () => {
+    const cap = captureSink();
+    const ctx = makeCtx(fs.store);
+    ctx.onRunSwarm = async () => {
+      throw new Error("should not be called");
+    };
+    await runRpcServer({
+      stdin: lines([
+        JSON.stringify({ id: "1", type: "run_swarm", topology: "bogus", tasks: [] }),
+      ]),
+      stdout: cap.sink,
+      ctx,
+    });
+    const out = cap.lines();
+    const resp = out.find((l) => l.id === "1") as RpcResponse | undefined;
+    expect(resp?.success).toBe(false);
+    expect(resp?.error).toContain("topology");
+  });
+
   it("emits agent_start/agent_end bookends and processes multiple commands in order", async () => {
     const cap = captureSink();
     const ctx = makeCtx(fs.store);

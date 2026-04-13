@@ -41,6 +41,7 @@ import {
   LIST_SUBAGENTS_PARAMETERS,
   PRUNE_SUBAGENT_PARAMETERS,
 } from "./subagent.js";
+import { makeSwarmTool, SWARM_PARAMETERS } from "./swarm.js";
 import type { AgentRuntime } from "../runtime.js";
 import type { SkillRegistry } from "../skills/registry.js";
 import { getStreamWriter } from "@oni.bot/core";
@@ -661,6 +662,22 @@ export function registerBuiltinTools(
           description:
             "Drop a terminal subagent's handle from the in-memory map. remove_worktree: true additionally runs `git worktree remove --force` when the handle was spawned with execution_mode: 'worktree'.",
           parameters: PRUNE_SUBAGENT_PARAMETERS,
+        },
+      );
+
+      // S13 — Swarm tool. Registers when subagent surface is enabled
+      // (subagent foundation is a prereq).
+      const swarmHandler = makeSwarmTool({
+        runtime: ctx.subagentRuntime,
+        getSettings: ctx.subagentGetSettings,
+      });
+      registry.register(
+        "Swarm",
+        async (args) => swarmHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "Run a multi-topology swarm of subagents (fan_out, sequential, race, debate). Composes on top of SpawnSubagent + WaitSubagent. Returns aggregated SwarmResult; lifecycle events bubble through the parent's event stream.",
+          parameters: SWARM_PARAMETERS,
         },
       );
     }

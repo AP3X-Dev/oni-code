@@ -1011,6 +1011,7 @@ export class AgentRuntime {
   }
 
   abort(): void {
+    this._isAborted = true;
     if (this.abortController && !this.abortController.signal.aborted) {
       this.abortController.abort();
     }
@@ -1054,7 +1055,23 @@ export class AgentRuntime {
       void handle.markTerminal("aborted", "parent_abort");
       void id; // silence unused
     }
+    // S13 — fire any registered abort listeners (used by `runSwarm` so
+    // mid-swarm aborts propagate even when the abort fires DURING a
+    // worker spawn — i.e. before the worker handle is in `_subagents`).
+    for (const fn of this._abortListeners) {
+      try { fn(); } catch { /* */ }
+    }
   }
+
+  /** S13 — register a callback fired on every `runtime.abort()`. Returns an unsubscribe fn. */
+  registerAbortListener(fn: () => void): () => void {
+    this._abortListeners.add(fn);
+    return () => { this._abortListeners.delete(fn); };
+  }
+  /** S13 — true after any `runtime.abort()` call this lifetime. */
+  get isAborted(): boolean { return this._isAborted; }
+  private _isAborted = false;
+  private readonly _abortListeners: Set<() => void> = new Set();
 
   /**
    * S05 — register a pending permission prompt and await its resolution.
@@ -3011,6 +3028,19 @@ export class AgentRuntime {
   }
 
   /**
+   * S13 — declarative N-worker swarm topologies. Composes on top of
+   * spawnSubagent / waitSubagent / abortSubagent. Topologies: fan_out,
+   * sequential, race, debate. See `src/subagent/swarm.ts` for full
+   * lifecycle event vocabulary and per-topology semantics.
+   */
+  async runSwarm(
+    args: import("./types.js").SwarmArgs,
+  ): Promise<import("./types.js").SwarmResult> {
+    const { runSwarm } = await import("./subagent/swarm.js");
+    return runSwarm(this, args);
+  }
+
+  /**
    * S12-extended — return the full in-memory handle by id. Unknown id
    * raises ESUBAGENT_NOT_FOUND.
    */
@@ -3435,6 +3465,8 @@ export function wireRpcContext(
     const sub = await runtime.resumeSubagent({ subagent_id: args.subagent_id });
     return { subagent: sub };
   };
+  // S13 — multi-topology swarm orchestration RPC.
+  ctx.onRunSwarm = async (args) => runtime.runSwarm(args);
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};
