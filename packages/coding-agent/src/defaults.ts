@@ -174,6 +174,15 @@ export function defaultSettings(): Settings {
       enabled: true,
     },
 
+    // S10 — plan-mode defaults
+    plan_mode: {
+      enabled: true,
+      plan_file_path: ".oni/plan.md",
+      writable_paths: [".oni/plan.md"],
+      auto_checkpoint_on_exit: true,
+      require_explicit_exit: true,
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",

@@ -161,6 +161,17 @@ export type CodingAgentState = {
    * `null` in S08 — the channel exists so S13 does not need a schema change.
    */
   coordinator_brief: string | null;
+  /**
+   * S10 — true while the runtime's PermissionManager is in plan mode. Set on
+   * EnterPlanMode, cleared on ExitPlanMode. Consumed by the system-prompt
+   * builder (banner) and by the cache key (so prompt rebuilds on transition).
+   */
+  plan_mode_active: boolean;
+  /**
+   * S10 — plan_id of the currently-active plan, or null when not in plan
+   * mode. Stamped into plan_mode_* SessionEntries and the plan file frontmatter.
+   */
+  active_plan_id: string | null;
 };
 
 /**
@@ -192,4 +203,6 @@ export const codingAgentChannels = {
   compact_escalation_level: lastValue<number>(() => 0),
   subagent_brief: lastValue<string | null>(() => null),
   coordinator_brief: lastValue<string | null>(() => null),
+  plan_mode_active: lastValue<boolean>(() => false),
+  active_plan_id: lastValue<string | null>(() => null),
 };

@@ -399,6 +399,23 @@ export type Settings = {
     enabled: boolean;
   };
 
+  // S10 — plan-mode settings. Controls the two-phase plan→execute workflow:
+  // EnterPlanMode locks writes, ExitPlanMode restores mode and (if approved)
+  // anchors a checkpoint for rollback. Exempt paths (default `.oni/plan.md`)
+  // are the only writable targets while plan mode is active.
+  plan_mode: {
+    /** When false, EnterPlanMode/ExitPlanMode tools are not registered. */
+    enabled: boolean;
+    /** Relative to cwd. Default `.oni/plan.md`. */
+    plan_file_path: string;
+    /** Glob patterns; when mode is "plan", write_file/edit_file targeting one of these is allowed. */
+    writable_paths: string[];
+    /** When true, ExitPlanMode({approved:true}) writes a `plan_execute_anchor` checkpoint SessionEntry. */
+    auto_checkpoint_on_exit: boolean;
+    /** When true, write-denial reasons guide the model to call ExitPlanMode. */
+    require_explicit_exit: boolean;
+  };
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -471,7 +488,50 @@ export type SessionEntryKind =
   // S09 — durable queues + intra-turn checkpoints.
   | "queue_enqueue"
   | "queue_drain"
-  | "checkpoint";
+  | "checkpoint"
+  // S10 — plan-mode lifecycle entries.
+  | "plan_mode_start"
+  | "plan_mode_end"
+  | "plan_rollback";
+
+// ---------------------------------------------------------------------------
+// S10 — Plan mode
+// ---------------------------------------------------------------------------
+
+/**
+ * S10 — plan-file frontmatter metadata. Written via `writePlanFile`, parsed
+ * via `readPlanFile` (gray-matter). `status` mutates across the plan
+ * lifecycle: drafting → approved | aborted → executed | rolled_back.
+ */
+export interface PlanMetadata {
+  plan_id: string;
+  agent_id: string;
+  thread_id: string;
+  cwd: string;
+  created_at: string;
+  status: "drafting" | "approved" | "aborted" | "executed" | "rolled_back";
+}
+
+/** S10 — summary returned by `list_plans`. */
+export interface PlanSummary {
+  plan_id: string;
+  status: string;
+  agent_id: string;
+  created_at: number;
+  approved_at?: number;
+  rolled_back_at?: number;
+  plan_file_path?: string;
+}
+
+/** S10 — result of `rollbackPlan`. */
+export interface PlanRollbackResult {
+  plan_id: string;
+  reverted_entry_ids: string[];
+  files_reverted: string[];
+  unreverted_files?: string[];
+  reason?: string;
+  incomplete: boolean;
+}
 
 export type SessionEntry = {
   id: string;
