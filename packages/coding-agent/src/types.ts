@@ -441,6 +441,11 @@ export type Settings = {
   // also falls back to "not wired" errors.
   swarm: SwarmSettings;
 
+  // S14 — coordinator mode. Supervisor pattern on top of S13 swarm topologies
+  // with declarative worker profiles, sibling-shared scratchpad, and auto-
+  // background-worker defaults. Composes on top of S12+S13 surfaces.
+  coordinator: CoordinatorSettings;
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -864,6 +869,121 @@ export interface SwarmSettings {
   allow_nested: boolean;
   /** Default debate-judge prompt; `{N}` and `{ANSWERS}` are substituted. */
   debate_judge_prompt_template: string;
+}
+
+// ---------------------------------------------------------------------------
+// S14 — Coordinator Mode (supervisor pattern + worker profiles + scratchpad)
+// ---------------------------------------------------------------------------
+
+/**
+ * S14 — a reusable, named worker configuration referenced by
+ * CoordinatorWorkerSpec.profile. Profiles are declared in
+ * `settings.coordinator.worker_profiles` and can be overridden per call.
+ */
+export interface WorkerProfile {
+  name: string;
+  description?: string;
+  /**
+   * Explicit tool set. When omitted, the coordinator uses the parent's
+   * live-tools set filtered through `tool_denylist`. Must be a subset of
+   * the parent's live tools (enforced at spawn time).
+   */
+  tool_allowlist?: string[];
+  /** Applied AFTER `tool_allowlist`. Removes even inherited tools. */
+  tool_denylist?: string[];
+  permission_mode?: PermissionMode;
+  /** Narrow-only permission rule additions. Widening → EPERMISSION_ESCALATION. */
+  permission_rules_patch?: Rule[];
+  /** Appended to the worker's system prompt (per-profile addendum). */
+  system_prompt_suffix?: string;
+  model?: string;
+  default_timeout_ms?: number;
+  /** When set, overrides coordinator default auto-bg. `null` disables. */
+  auto_background_after_ms?: number | null;
+}
+
+/**
+ * S14 — coordinator settings subtree. All additive; canonical values in
+ * `src/defaults.ts`. Seeded profiles: `researcher`, `implementer`, `reviewer`.
+ */
+export interface CoordinatorSettings {
+  /** Profile map keyed by name. Built-ins seeded in defaults.ts. */
+  worker_profiles: Record<string, WorkerProfile>;
+  /** Default auto-background threshold for coordinator workers (ms). */
+  default_auto_background_after_ms: number | null;
+  /** Overall coordinator cap when caller omits `coordinator_timeout_ms`. */
+  default_timeout_ms: number;
+  /** Scratchpad size cap (bytes sum of values + keys). */
+  scratchpad_max_bytes: number;
+  /** Scratchpad key-count cap. */
+  scratchpad_max_keys: number;
+  /** When false, workers can read scratchpad but not write / append / delete. */
+  allow_worker_scratchpad_write: boolean;
+  /**
+   * When false, workers cannot spawn nested coordinators. Profile tool_allowlist
+   * containing `StartCoordinator` → validation error.
+   */
+  allow_nested_coordinators: boolean;
+}
+
+/**
+ * S14 — per-worker spec inside a `CoordinatorArgs.workers` array.
+ */
+export interface CoordinatorWorkerSpec {
+  profile: string;
+  prompt: string;
+  /** Optional display name (defaults to `<profile>_<index>`). */
+  name?: string;
+  /** Per-call override. `null` disables. */
+  auto_background_after_ms?: number | null;
+  worktree_path?: string;
+  metadata?: Record<string, unknown>;
+  /** Per-call tool_allowlist override. MUST be ⊆ profile's set (narrowing). */
+  tool_allowlist?: string[];
+  /** Per-call additive patch. Widening → EPERMISSION_ESCALATION. */
+  permission_rules_patch?: Rule[];
+  /** Per-call model override; wins over profile.model (S12 precedent). */
+  model?: string;
+}
+
+/** S14 — args to `runtime.startCoordinator` / `StartCoordinator` tool / `start_coordinator` RPC. */
+export interface CoordinatorArgs {
+  /** Sets the `coordinator_brief` state channel + appended to every worker prompt. */
+  brief: string;
+  workers: CoordinatorWorkerSpec[];
+  /** Default `fan_out`. Race/debate go through `Swarm` directly. */
+  topology?: "fan_out" | "sequential";
+  continue_on_error?: boolean;
+  /** Keys seeded into the scratchpad before workers spawn. */
+  scratchpad_init?: Record<string, string>;
+  /** Defaults to `settings.coordinator.default_timeout_ms`. */
+  coordinator_timeout_ms?: number;
+  /** Auto-generated if absent. */
+  coordinator_id?: string;
+}
+
+/** S14 — per-worker terminal record inside a CoordinatorResult. */
+export interface CoordinatorWorkerResult {
+  index: number;
+  profile: string;
+  subagent_id: string;
+  status:
+    | "completed"
+    | "failed"
+    | "aborted"
+    | "backgrounded"
+    | "cancelled";
+  halt_reason?: string;
+  summary?: string;
+}
+
+/** S14 — return from `runtime.startCoordinator`. */
+export interface CoordinatorResult {
+  coordinator_id: string;
+  status: "completed" | "failed" | "aborted" | "timed_out";
+  workers: CoordinatorWorkerResult[];
+  scratchpad_final: Record<string, string>;
+  duration_ms: number;
 }
 
 // ---------------------------------------------------------------------------
