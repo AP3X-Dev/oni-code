@@ -56,6 +56,38 @@ import {
   SCRATCHPAD_APPEND_PARAMETERS,
   SCRATCHPAD_DELETE_PARAMETERS,
 } from "./scratchpad.js";
+import {
+  makeLspGotoDefinitionTool,
+  makeLspFindReferencesTool,
+  makeLspHoverTool,
+  makeLspWorkspaceSymbolsTool,
+  LSP_GOTO_DEFINITION_PARAMETERS,
+  LSP_FIND_REFERENCES_PARAMETERS,
+  LSP_HOVER_PARAMETERS,
+  LSP_WORKSPACE_SYMBOLS_PARAMETERS,
+  type LspToolDeps,
+} from "./lsp.js";
+import {
+  makeWebFetchTool,
+  makeWebSearchTool,
+  WEB_FETCH_PARAMETERS,
+  WEB_SEARCH_PARAMETERS,
+  type WebToolDeps,
+} from "./web.js";
+import {
+  makeMonitorTool,
+  makeBackgroundBashListTool,
+  makeBackgroundBashKillTool,
+  MONITOR_PARAMETERS,
+  BACKGROUND_BASH_LIST_PARAMETERS,
+  BACKGROUND_BASH_KILL_PARAMETERS,
+  type BackgroundTasksToolDeps,
+} from "./background-tasks.js";
+import {
+  makeToolSearchTool,
+  TOOL_SEARCH_PARAMETERS,
+  type ToolSearchDeps,
+} from "./tool-search.js";
 import type { AgentRuntime } from "../runtime.js";
 import type { SkillRegistry } from "../skills/registry.js";
 import { getStreamWriter } from "@oni.bot/core";
@@ -233,6 +265,29 @@ export type ToolRegistrationContext = {
    * running coordinator's id, if any).
    */
   scratchpadDeps?: import("./scratchpad.js").ScratchpadToolDeps;
+  /**
+   * S15 — LSP tool deps. When provided, registers LspGotoDefinition /
+   * LspFindReferences / LspHover / LspWorkspaceSymbols.
+   */
+  lspDeps?: LspToolDeps;
+  /** Default `limit` for LspWorkspaceSymbols when the caller omits it. Defaults to 50. */
+  lspWorkspaceSymbolsLimit?: number;
+  /**
+   * S16 — Web tool deps. When provided, registers WebFetch + WebSearch.
+   * Individual tool activation gates on `settings.web.enabled` at call time.
+   */
+  webDeps?: WebToolDeps;
+  /**
+   * S17 — Background-tasks deps. When provided, registers Monitor +
+   * BackgroundBashList + BackgroundBashKill.
+   */
+  backgroundTasksDeps?: BackgroundTasksToolDeps;
+  /**
+   * S18 — ToolSearch deps. When provided, registers the ToolSearch tool.
+   * Promotion target is a `DynamicToolRegistry`/`ToolHost` accessor; in
+   * practice `() => registry` (self-reference) is the typical wiring.
+   */
+  toolSearchDeps?: ToolSearchDeps;
 };
 
 export type RegisteredTools = {
@@ -749,6 +804,130 @@ export function registerBuiltinTools(
       "ScratchpadDelete",
       async (args) => deleteHandler((args ?? {}) as Record<string, unknown>),
       { description: "Delete a scratchpad key. Returns silently if absent.", parameters: SCRATCHPAD_DELETE_PARAMETERS },
+    );
+  }
+
+  // S15 — LSP tools. Registered when `lspDeps` is wired; individual calls
+  // fail recoverable with `ELSP_NOT_STARTED` when the resolver returns null,
+  // so the tool list is always complete and enablement is call-time.
+  if (ctx.lspDeps) {
+    const defaultLimit = ctx.lspWorkspaceSymbolsLimit ?? 50;
+    const lspDeps = ctx.lspDeps;
+    const gotoDef = makeLspGotoDefinitionTool(lspDeps);
+    const findRefs = makeLspFindReferencesTool(lspDeps);
+    const hover = makeLspHoverTool(lspDeps);
+    const workspaceSymbols = makeLspWorkspaceSymbolsTool(lspDeps, defaultLimit);
+    registry.register(
+      "LspGotoDefinition",
+      async (args) => gotoDef((args ?? {}) as Record<string, unknown>),
+      {
+        description:
+          "Jump to the definition(s) of a symbol at (file, line, column). 1-based position. Returns normalized Location list.",
+        parameters: LSP_GOTO_DEFINITION_PARAMETERS,
+      },
+    );
+    registry.register(
+      "LspFindReferences",
+      async (args) => findRefs((args ?? {}) as Record<string, unknown>),
+      {
+        description:
+          "Find all references to the symbol at (file, line, column). `include_declaration` toggles declaration inclusion.",
+        parameters: LSP_FIND_REFERENCES_PARAMETERS,
+      },
+    );
+    registry.register(
+      "LspHover",
+      async (args) => hover((args ?? {}) as Record<string, unknown>),
+      {
+        description: "Return hover contents (signature/doc) for a symbol at (file, line, column).",
+        parameters: LSP_HOVER_PARAMETERS,
+      },
+    );
+    registry.register(
+      "LspWorkspaceSymbols",
+      async (args) => workspaceSymbols((args ?? {}) as Record<string, unknown>),
+      {
+        description: "Search workspace symbols matching `query`. Optional `limit` (default 50, max 500).",
+        parameters: LSP_WORKSPACE_SYMBOLS_PARAMETERS,
+      },
+    );
+  }
+
+  // S16 — Web tools. Registration always succeeds; the enabled flag is
+  // checked at call-time so toggling `settings.web.enabled` doesn't require
+  // re-registering tools.
+  if (ctx.webDeps) {
+    const webDeps = ctx.webDeps;
+    const fetchHandler = makeWebFetchTool(webDeps);
+    const searchHandler = makeWebSearchTool(webDeps);
+    registry.register(
+      "WebFetch",
+      async (args) => fetchHandler((args ?? {}) as Record<string, unknown>),
+      {
+        description:
+          "Fetch a URL; HTML auto-converted to markdown, JSON pretty-printed, binaries refused. Disabled by default via settings.web.enabled.",
+        parameters: WEB_FETCH_PARAMETERS,
+      },
+    );
+    registry.register(
+      "WebSearch",
+      async (args) => searchHandler((args ?? {}) as Record<string, unknown>),
+      {
+        description:
+          "Search the web via the configured provider (Brave / DuckDuckGo HTML / etc). Disabled by default via settings.web.enabled.",
+        parameters: WEB_SEARCH_PARAMETERS,
+      },
+    );
+  }
+
+  // S17 — background-tasks tools (Monitor + list + kill).
+  if (ctx.backgroundTasksDeps) {
+    const bgDeps = ctx.backgroundTasksDeps;
+    const monitor = makeMonitorTool(bgDeps);
+    const listBg = makeBackgroundBashListTool(bgDeps);
+    const killBg = makeBackgroundBashKillTool(bgDeps);
+    registry.register(
+      "Monitor",
+      async (args) => monitor((args ?? {}) as Record<string, unknown>),
+      {
+        description:
+          "Cursor-based tail of a background bash task. Pass prior next_cursor to drain incremental output; follow:true blocks up to timeout_ms.",
+        parameters: MONITOR_PARAMETERS,
+      },
+    );
+    registry.register(
+      "BackgroundBashList",
+      async (args, state) => listBg((args ?? {}) as Record<string, unknown>, state),
+      {
+        description:
+          "List background bash tasks. scope:'mine' (default) filters to caller agent_id; scope:'all' returns every task. Optional state filter.",
+        parameters: BACKGROUND_BASH_LIST_PARAMETERS,
+      },
+    );
+    registry.register(
+      "BackgroundBashKill",
+      async (args) => killBg((args ?? {}) as Record<string, unknown>),
+      {
+        description:
+          "Kill a background bash task by task_id. SIGTERM default with kill-ladder escalation; signal:'SIGKILL' skips grace.",
+        parameters: BACKGROUND_BASH_KILL_PARAMETERS,
+      },
+    );
+  }
+
+  // S18 — ToolSearch. Promotes deferred tools onto the active registry when
+  // matched. Free text / select:A,B / +required token forms.
+  if (ctx.toolSearchDeps) {
+    const tsDeps = ctx.toolSearchDeps;
+    const toolSearch = makeToolSearchTool(tsDeps);
+    registry.register(
+      "ToolSearch",
+      async (args) => toolSearch((args ?? {}) as Record<string, unknown>),
+      {
+        description:
+          "Search deferred tools and surface their schemas (matches become callable). Forms: 'select:A,B' (exact names), free text (token-overlap rank), '+token' (required).",
+        parameters: TOOL_SEARCH_PARAMETERS,
+      },
     );
   }
 
