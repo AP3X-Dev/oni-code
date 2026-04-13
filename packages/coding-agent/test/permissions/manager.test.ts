@@ -261,4 +261,37 @@ describe("S05 — PermissionManager", () => {
     );
     expect(d.effect).toBe("prompt");
   });
+
+  // S10 — plan mode writable-path exemption.
+  it("evaluate — plan mode: edit_file on exempt writable_paths is allowed", async () => {
+    const { manager } = makeManager({ settings: settingsWith({ mode: "plan" }) });
+    const d = await manager.evaluate(
+      "edit_file",
+      { path: ".oni/plan.md" },
+      baseCtx({ tool: "edit_file", args: { path: ".oni/plan.md" } }),
+    );
+    expect(d.effect).toBe("allow");
+    expect(d.reason).toContain("plan_mode_writable");
+  });
+
+  it("evaluate — plan mode: edit_file on non-exempt path denies with exit-plan guidance", async () => {
+    const { manager } = makeManager({ settings: settingsWith({ mode: "plan" }) });
+    const d = await manager.evaluate(
+      "edit_file",
+      { path: "src/foo.ts" },
+      baseCtx({ tool: "edit_file", args: { path: "src/foo.ts" } }),
+    );
+    expect(d.effect).toBe("deny");
+    expect(d.reason).toContain("ExitPlanMode");
+  });
+
+  it("evaluate — plan mode: bash stays denied even when it would target plan file", async () => {
+    const { manager } = makeManager({ settings: settingsWith({ mode: "plan" }) });
+    const d = await manager.evaluate(
+      "bash",
+      { command: "echo hi > .oni/plan.md" },
+      baseCtx({ tool: "bash", args: { command: "echo hi > .oni/plan.md" } }),
+    );
+    expect(d.effect).toBe("deny");
+  });
 });

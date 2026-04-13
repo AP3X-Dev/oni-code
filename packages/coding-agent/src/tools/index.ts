@@ -11,6 +11,13 @@ import type { RollbackLedger } from "../rollback-ledger.js";
 import type { BackgroundBashRegistry } from "./background-bash-registry.js";
 import { parseBashSafety, type CustomPattern, type SafetyMode } from "./bash-safety.js";
 import { makeSkillTool, type SkillToolDeps } from "./skill.js";
+import {
+  makeEnterPlanModeTool,
+  makeExitPlanModeTool,
+  ENTER_PLAN_MODE_PARAMETERS,
+  EXIT_PLAN_MODE_PARAMETERS,
+} from "./plan-mode.js";
+import type { AgentRuntime } from "../runtime.js";
 import type { SkillRegistry } from "../skills/registry.js";
 import { getStreamWriter } from "@oni.bot/core";
 import { randomUUID } from "node:crypto";
@@ -146,6 +153,19 @@ export type ToolRegistrationContext = {
   skillRegistry?: SkillRegistry;
   skillsGetSettings?: SkillToolDeps["getSettings"];
   skillsEmitDirect?: SkillToolDeps["emitDirect"];
+  /**
+   * S10 — late-bound runtime accessor. When provided along with a plan_mode
+   * -enabled settings snapshot, the plan-mode tools are registered. Tools
+   * register before the runtime is constructed; the accessor is invoked at
+   * tool-call time so the runtime reference is always fresh.
+   */
+  planModeRuntime?: () => AgentRuntime | null;
+  /**
+   * S10 — settings thunk used at registration time to decide whether to
+   * register plan-mode tools. When absent or `plan_mode.enabled === false`,
+   * the tools are not registered.
+   */
+  planModeGetSettings?: () => import("../types.js").Settings;
 };
 
 export type RegisteredTools = {
@@ -456,6 +476,33 @@ export function registerBuiltinTools(
       description: spec.description,
       parameters: spec.parameters,
     });
+  }
+
+  // S10 — register plan-mode tools when enabled + runtime accessor wired.
+  if (ctx.planModeRuntime && ctx.planModeGetSettings) {
+    const planSettings = ctx.planModeGetSettings().plan_mode;
+    if (planSettings?.enabled !== false) {
+      const enterHandler = makeEnterPlanModeTool({ runtime: ctx.planModeRuntime });
+      const exitHandler = makeExitPlanModeTool({ runtime: ctx.planModeRuntime });
+      registry.register(
+        "EnterPlanMode",
+        async (args) => enterHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "Enter plan mode. Locks write-side tools to the plan file; agent drafts a plan; call ExitPlanMode to proceed or abandon.",
+          parameters: ENTER_PLAN_MODE_PARAMETERS,
+        },
+      );
+      registry.register(
+        "ExitPlanMode",
+        async (args) => exitHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "Exit plan mode. approved:true restores prior mode + anchors a checkpoint for rollback; approved:false abandons the plan.",
+          parameters: EXIT_PLAN_MODE_PARAMETERS,
+        },
+      );
+    }
   }
 
   return { bashController };

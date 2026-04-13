@@ -26,6 +26,14 @@ export type BuildSystemPromptInput = {
    * section is skipped.
    */
   activeSkillsV2?: readonly SkillV2[];
+  /**
+   * S10 — plan mode flags surfaced from state channels. When `planModeActive`
+   * is true, the builder injects the "Plan Mode Active" banner telling the
+   * model what it can and can't do and pointing to the plan file path.
+   */
+  planModeActive?: boolean;
+  /** S10 — resolved plan file path; shown in the banner. */
+  planFilePath?: string;
 };
 
 async function readIfExists(path: string): Promise<string | undefined> {
@@ -195,6 +203,18 @@ export async function buildSystemPrompt(input: BuildSystemPromptInput): Promise<
   // Step 10: tool-use guidelines.
   const toolBlock = renderToolBlock(input.tools);
   if (toolBlock) parts.push(toolBlock);
+
+  // Step 10b (S10): plan-mode banner.
+  if (input.planModeActive === true) {
+    const planPath = input.planFilePath ?? ".oni/plan.md";
+    parts.push(
+      [
+        "## Plan Mode Active",
+        "",
+        `You are currently in plan mode. Write-side tools (bash, edit_file, write_file) are RESTRICTED to the plan file at ${planPath}. Use read-side tools (read_file, grep, find, ls) freely to investigate. When the plan is complete, call \`ExitPlanMode\` with \`approved: true\` to proceed with execution, or \`approved: false\` to abandon.`,
+      ].join("\n"),
+    );
+  }
 
   // Step 11: footer.
   parts.push(renderFooter(input));

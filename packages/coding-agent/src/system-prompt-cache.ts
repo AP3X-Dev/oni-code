@@ -25,6 +25,9 @@ function fingerprint(input: BuildSystemPromptInput): string {
     // settings.system_prompt.override/append change the base text, so include them.
     systemPromptOverride: input.settings.system_prompt?.override ?? null,
     systemPromptAppend: input.settings.system_prompt?.append ?? null,
+    // S10 — plan-mode banner: flips the rendered prompt; must force a rebuild.
+    planModeActive: input.planModeActive === true,
+    planFilePath: input.planFilePath ?? null,
   });
 }
 

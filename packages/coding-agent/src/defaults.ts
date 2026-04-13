@@ -174,6 +174,18 @@ export function defaultSettings(): Settings {
       enabled: true,
     },
 
+    // S10 — plan-mode defaults. `writable_paths` globs are tested against the
+    // path arg extracted from edit_file/write_file; both literal relative
+    // forms and absolute `**/.oni/plan.md` match. Also accept the same path
+    // as a bare tail so agents passing either form land correctly.
+    plan_mode: {
+      enabled: true,
+      plan_file_path: ".oni/plan.md",
+      writable_paths: [".oni/plan.md", "**/.oni/plan.md"],
+      auto_checkpoint_on_exit: true,
+      require_explicit_exit: true,
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",

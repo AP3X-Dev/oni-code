@@ -396,6 +396,11 @@ async function runPrintTurn(
     bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
   });
 
+  // S06 + S07 + S10 — late-bound runtime reference. Declared before
+  // `registerBuiltinTools` so plan-mode tools (S10) can capture it at
+  // registration time.
+  const printRuntimeRef: { runtime: AgentRuntime | null } = { runtime: null };
+
   const { bashController } = registerBuiltinTools(toolHost, {
     cwd,
     rollbackLedger,
@@ -403,12 +408,14 @@ async function runPrintTurn(
     skillRegistry: printSkillRegistry,
     skillsGetSettings: () => ctx.settings,
     skillsEmitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
+    // S10 — plan-mode tools (late-bound runtime accessor).
+    planModeRuntime: () => printRuntimeRef.runtime,
+    planModeGetSettings: () => ctx.settings,
   });
 
   // S06 + S07 — hooks engine. getSettings composes base settings with
   // active-skill hook declarations so HooksEngine needs no change. The
   // agent_role read at dispatch time comes from the runtime (late-bound).
-  const printRuntimeRef: { runtime: AgentRuntime | null } = { runtime: null };
   const hooksEngine = createHooksEngine({
     getSettings: () =>
       mergeHooksWithSkills(ctx.settings, printSkillRegistry, {
@@ -614,6 +621,10 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
   });
   await rpcSkillRegistry.reload(cwd);
 
+  // S06 + S07 + S10 — late-bound runtime reference. Declared before
+  // `registerBuiltinTools` so plan-mode tools (S10) can capture it.
+  const rpcRuntimeRef: { runtime: AgentRuntime | null } = { runtime: null };
+
   const { bashController } = registerBuiltinTools(toolHost, {
     cwd,
     rollbackLedger,
@@ -621,6 +632,9 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     skillRegistry: rpcSkillRegistry,
     skillsGetSettings: () => sessionCtx.settings,
     skillsEmitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
+    // S10 — plan-mode tools.
+    planModeRuntime: () => rpcRuntimeRef.runtime,
+    planModeGetSettings: () => sessionCtx.settings,
   });
 
   // S05 — permissions. Same pattern as print mode.
@@ -654,7 +668,7 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
   });
 
   // S06 + S07 — hooks engine for RPC mode. Skill-aware getSettings thunk.
-  const rpcRuntimeRef: { runtime: AgentRuntime | null } = { runtime: null };
+  // (rpcRuntimeRef declared above for S10 plan-mode tool registration.)
   const hooksEngine = createHooksEngine({
     getSettings: () =>
       mergeHooksWithSkills(sessionCtx.settings, rpcSkillRegistry, {

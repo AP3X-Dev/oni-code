@@ -64,6 +64,7 @@ describe("codingAgentChannels", () => {
     expect(keys).toEqual(
       [
         "aborted",
+        "active_plan_id",
         "agent_id",
         "agent_role",
         "available_tools",
@@ -79,6 +80,7 @@ describe("codingAgentChannels", () => {
         "overflow_attempted",
         "parent_agent_id",
         "pending_tools",
+        "plan_mode_active",
         "settings",
         "skill_depth",
         "skills",

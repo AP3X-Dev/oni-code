@@ -8,6 +8,8 @@ import type {
   ResumeStrategy,
   ResumeResult,
   InterruptedTurnReport,
+  PlanSummary,
+  PlanRollbackResult,
 } from "../types.js";
 import type { ModelRecord } from "../model-resolver.js";
 import type { SkillRegistry } from "../skills/registry.js";
@@ -186,6 +188,25 @@ export type RpcContext = {
   onClearQueue?: (args: {
     queue: "steering" | "follow_up";
   }) => Promise<{ cleared_item_ids: string[] }>;
+
+  /**
+   * S10 — plan-mode RPC hooks. Wire to `runtime.enterPlanMode` /
+   * `runtime.exitPlanMode` / `runtime.rollbackPlan`. list_plans and get_plan
+   * run directly against the session store (no runtime wiring needed).
+   */
+  onEnterPlanMode?: (args: { plan_description?: string }) => Promise<{
+    plan_id: string;
+    previous_mode: PermissionMode;
+    plan_file_path: string;
+  }>;
+  onExitPlanMode?: (args: {
+    approved: boolean;
+    plan_summary?: string;
+  }) => Promise<{ plan_id: string; approved: boolean; new_mode: PermissionMode }>;
+  onRollbackPlan?: (args: {
+    plan_id?: string;
+    reason?: string;
+  }) => Promise<PlanRollbackResult>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -603,6 +624,115 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
         throw new Error('"queue" must be "steering" or "follow_up"');
       }
       return ctx.onClearQueue({ queue });
+    },
+
+    // ---------------------------------------------------------- S10 plan mode
+    async enter_plan_mode(args, ctx) {
+      requireGraphHook(ctx.onEnterPlanMode, "enter_plan_mode");
+      const payload: { plan_description?: string } = {};
+      if (typeof args.plan_description === "string") {
+        payload.plan_description = args.plan_description;
+      }
+      return ctx.onEnterPlanMode(payload);
+    },
+    async exit_plan_mode(args, ctx) {
+      requireGraphHook(ctx.onExitPlanMode, "exit_plan_mode");
+      const approved = args.approved === true;
+      const payload: { approved: boolean; plan_summary?: string } = { approved };
+      if (typeof args.plan_summary === "string") {
+        payload.plan_summary = args.plan_summary;
+      }
+      return ctx.onExitPlanMode(payload);
+    },
+    async rollback_plan(args, ctx) {
+      requireGraphHook(ctx.onRollbackPlan, "rollback_plan");
+      const payload: { plan_id?: string; reason?: string } = {};
+      if (typeof args.plan_id === "string") payload.plan_id = args.plan_id;
+      if (typeof args.reason === "string") payload.reason = args.reason;
+      return ctx.onRollbackPlan(payload);
+    },
+    async list_plans(args, ctx) {
+      const threadId = typeof args.thread_id === "string" ? args.thread_id : ctx.currentSessionId;
+      if (!threadId) return { plans: [] };
+      const statusFilter =
+        typeof args.status === "string" ? (args.status as string) : undefined;
+      const entries = ctx.sessionStore.entries(threadId);
+      // Build plan snapshots keyed by plan_id from plan_mode_start entries;
+      // walk subsequent entries for status transitions.
+      const plans = new Map<string, PlanSummary>();
+      for (const e of entries) {
+        if (e.kind === "plan_mode_start") {
+          const p = e.payload as Record<string, unknown>;
+          const plan_id = typeof p.plan_id === "string" ? p.plan_id : "";
+          if (!plan_id) continue;
+          plans.set(plan_id, {
+            plan_id,
+            status: "drafting",
+            agent_id: typeof p.agent_id === "string" ? p.agent_id : "",
+            created_at: e.created_at,
+            ...(typeof p.plan_file_path === "string"
+              ? { plan_file_path: p.plan_file_path }
+              : {}),
+          });
+        } else if (e.kind === "plan_mode_end") {
+          const p = e.payload as Record<string, unknown>;
+          const plan_id = typeof p.plan_id === "string" ? p.plan_id : "";
+          const target = plans.get(plan_id);
+          if (!target) continue;
+          const approved = p.approved === true;
+          target.status = approved ? "approved" : "aborted";
+          if (approved) target.approved_at = e.created_at;
+        } else if (e.kind === "plan_rollback") {
+          const p = e.payload as Record<string, unknown>;
+          const plan_id = typeof p.plan_id === "string" ? p.plan_id : "";
+          const target = plans.get(plan_id);
+          if (!target) continue;
+          target.status = "rolled_back";
+          target.rolled_back_at = e.created_at;
+        }
+      }
+      const out = Array.from(plans.values());
+      return {
+        plans: statusFilter ? out.filter((p) => p.status === statusFilter) : out,
+      };
+    },
+    async get_plan(args, ctx) {
+      const plan_id = typeof args.plan_id === "string" ? args.plan_id : "";
+      if (!plan_id) throw new Error('"plan_id" is required');
+      const threadId = typeof args.thread_id === "string" ? args.thread_id : ctx.currentSessionId;
+      if (!threadId) throw new Error("no active session");
+      const entries = ctx.sessionStore.entries(threadId);
+      const start = entries.find(
+        (e) =>
+          e.kind === "plan_mode_start" &&
+          (e.payload as Record<string, unknown>).plan_id === plan_id,
+      );
+      if (!start) {
+        return { plan_id, metadata: null, body: null, found: false };
+      }
+      const startPayload = start.payload as Record<string, unknown>;
+      const planPath =
+        typeof startPayload.plan_file_path === "string"
+          ? startPayload.plan_file_path
+          : null;
+      let body: string | null = null;
+      let metadata: Record<string, unknown> | null = null;
+      if (planPath) {
+        const { readPlanFile } = await import("../plan-mode/plan-file.js");
+        const parsed = await readPlanFile(planPath);
+        if (parsed) {
+          body = parsed.body;
+          metadata = parsed.metadata as unknown as Record<string, unknown>;
+        }
+      }
+      return {
+        plan_id,
+        metadata,
+        body,
+        plan_file_path: planPath,
+        start_entry: start,
+        found: true,
+      };
     },
 
     async permission_decide(args, ctx) {

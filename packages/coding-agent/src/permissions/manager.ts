@@ -27,7 +27,7 @@ import type {
 } from "../types.js";
 import type { SafetyResult, CustomPattern, SafetyMode } from "../tools/bash-safety.js";
 import type { SessionStore } from "../session-store.js";
-import { matchesRule } from "./rules.js";
+import { matchesRule, globMatch, extractPathArg } from "./rules.js";
 import { detectSensitive } from "./sensitive.js";
 
 // ---------------------------------------------------------------------------
@@ -190,6 +190,17 @@ export function createPermissionManager(opts: PermissionManagerOpts): Permission
     opts2: { skipInheritance?: boolean } = {},
   ): Promise<PermissionDecision> {
     const m = mode;
+
+    // S10 — plan-mode control tools are read-side by classification and never
+    // blocked. They carry their own idempotency / EPLAN_NOT_ACTIVE semantics
+    // and must not be gated by the S05 mode default (interactive → prompt).
+    if (ctx.tool === "EnterPlanMode" || ctx.tool === "ExitPlanMode") {
+      return {
+        effect: "allow",
+        reason: "plan_mode_control_tool",
+        source: "mode_default",
+      };
+    }
     const matched = firstMatchingRule(ctx);
 
     // Pre-compute sensitive hits once; used by rule and mode-default paths.
@@ -264,11 +275,37 @@ export function createPermissionManager(opts: PermissionManagerOpts): Permission
     }
 
     // No rule matched → mode default.
-    const defaultEffect = modeDefault(m, ctx.tool);
-    let effect: "allow" | "deny" | "prompt" = defaultEffect;
+    let defaultEffect = modeDefault(m, ctx.tool);
     let reason = `mode_default: ${m}`;
     let source: PermissionDecision["source"] = "mode_default";
-    if (sensitive.length > 0 && effect !== "deny") {
+    // S10 — plan-mode writable-path exemption. When mode is plan AND the tool
+    // is `edit_file` or `write_file` (NOT bash — path-agnostic deny stands),
+    // check `settings.plan_mode.writable_paths` globs against the target path
+    // argument. A match flips deny→allow; otherwise the denial reason gains
+    // guidance text nudging the model to exit plan mode.
+    let planWritableAllow = false;
+    if (m === "plan" && (ctx.tool === "edit_file" || ctx.tool === "write_file")) {
+      const planMode = s.plan_mode;
+      const path = extractPathArg(ctx.args);
+      const writablePaths = planMode?.writable_paths ?? [];
+      if (
+        path !== undefined &&
+        writablePaths.some((pat) => globMatch(pat, path))
+      ) {
+        defaultEffect = "allow";
+        reason = `plan_mode_writable: ${path}`;
+        source = "mode_default";
+        planWritableAllow = true;
+      } else if (defaultEffect === "deny" && planMode?.require_explicit_exit !== false) {
+        reason =
+          "Write denied: currently in plan mode. Call ExitPlanMode with approved: true to unlock writes.";
+      }
+    }
+    let effect: "allow" | "deny" | "prompt" = defaultEffect;
+    // Sensitive-bump is suppressed for the plan-mode writable-path allow — the
+    // exempt path list is an explicit opt-in, equivalent to an explicit allow
+    // rule (which S05 already treats as an escape hatch over sensitive hits).
+    if (sensitive.length > 0 && effect !== "deny" && !planWritableAllow) {
       effect = "prompt";
       reason = `sensitive_hit: ${sensitive[0]}`;
       source = "sensitive";
