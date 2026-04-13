@@ -14,13 +14,15 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import {
   SessionPool,
   SessionPoolBusyError,
   type PoolRuntimeLike,
   type PooledEvent,
 } from "./session-pool.js";
+import { computeAcceptKey, WsConnection } from "./websocket.js";
 
 export interface HttpServerPromptingRuntime extends PoolRuntimeLike {
   prompt(args: { text: string }): Promise<unknown>;
@@ -179,12 +181,44 @@ function parseJsonBody(buf: Buffer): Record<string, unknown> | null {
 
 const TASK_RE = /^\/v1\/task\/?$/;
 const SESSION_RE = /^\/v1\/session\/([A-Za-z0-9_-]+)\/(message|abort|events)\/?$/;
+const WS_RE = /^\/v1\/session\/([A-Za-z0-9_-]+)\/ws\/?$/;
+
+/**
+ * Reject a WS upgrade with a minimal HTTP error response on the raw
+ * socket. The upgrade path bypasses the high-level ServerResponse, so
+ * we synthesize the wire bytes directly. Always closes the socket.
+ */
+function rejectUpgrade(socket: Duplex, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  const phrase =
+    status === 401 ? "Unauthorized"
+    : status === 403 ? "Forbidden"
+    : status === 404 ? "Not Found"
+    : status === 429 ? "Too Many Requests"
+    : "Bad Request";
+  const headers =
+    `HTTP/1.1 ${status} ${phrase}\r\n` +
+    `Content-Type: application/json; charset=utf-8\r\n` +
+    `Content-Length: ${Buffer.byteLength(payload, "utf8")}\r\n` +
+    `Connection: close\r\n\r\n`;
+  try {
+    socket.write(headers + payload);
+  } catch {
+    /* */
+  }
+  try {
+    (socket as Socket).destroy?.();
+  } catch {
+    /* */
+  }
+}
 
 export function createHttpServer<R extends HttpServerPromptingRuntime>(
   opts: HttpServerOpts<R>,
 ): HttpServerHandle {
   const maxBody = Math.max(1024, opts.maxBodyBytes ?? 1024 * 1024);
   const sseResponses = new Set<ServerResponse>();
+  const wsConnections = new Set<WsConnection>();
   let server: Server | null = null;
   let port: number | null = null;
   let address: string | null = null;
@@ -380,6 +414,130 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
     sendJson(res, 404, { error: "route_not_found", url });
   }
 
+  /**
+   * WebSocket upgrade handler for `GET /v1/session/:id/ws`. Shares the
+   * same auth / scope / rate-limit gates as the REST surface above.
+   * On success, attaches a `WsConnection` to the pool subscriber and
+   * routes inbound JSON `{ type: "prompt"|"message"|"abort", text? }`
+   * frames to the runtime methods.
+   */
+  function handleUpgrade(req: IncomingMessage, socket: Duplex): void {
+    const url = req.url ?? "/";
+    const wsMatch = WS_RE.exec(url);
+    if (!wsMatch) {
+      rejectUpgrade(socket, 404, { error: "route_not_found", url });
+      return;
+    }
+    const id = wsMatch[1]!;
+
+    // Validate WebSocket handshake headers (RFC 6455 §4.2.1).
+    const upgradeHeader = String(req.headers["upgrade"] ?? "").toLowerCase();
+    const versionHeader = String(req.headers["sec-websocket-version"] ?? "");
+    const wsKey = req.headers["sec-websocket-key"];
+    const wsKeyStr = Array.isArray(wsKey) ? wsKey[0] : wsKey;
+    if (upgradeHeader !== "websocket" || versionHeader !== "13" || !wsKeyStr) {
+      rejectUpgrade(socket, 400, { error: "invalid_websocket_handshake" });
+      return;
+    }
+
+    // Auth (X-Api-Key on the upgrade request).
+    const apiKey = req.headers["x-api-key"];
+    const keyStr = Array.isArray(apiKey) ? apiKey[0] ?? "" : apiKey ?? "";
+    const matched = timingSafeKeyMatch(keyStr, keys);
+    if (!matched) {
+      rejectUpgrade(socket, 401, { error: "unauthorized" });
+      return;
+    }
+
+    // Rate limit (consume 1 token per upgrade; the WS itself is a free
+    // channel within the session).
+    const bucket = buckets.get(matched.key);
+    if (bucket && !tryConsume(bucket)) {
+      rejectUpgrade(socket, 429, { error: "rate_limited" });
+      return;
+    }
+
+    // Session must exist — WS is a transport for an existing session,
+    // not a creation surface.
+    const runtime = opts.pool.get(id);
+    if (!runtime) {
+      rejectUpgrade(socket, 404, { error: "session_not_found", session_id: id });
+      return;
+    }
+
+    // Scope gate — "own" keys may only attach to sessions they created.
+    if (matched.scope === "own") {
+      const owner = sessionOwner.get(id);
+      if (owner !== matched.key) {
+        rejectUpgrade(socket, 403, { error: "forbidden", reason: "session_scope" });
+        return;
+      }
+    }
+
+    // Handshake: 101 Switching Protocols + Sec-WebSocket-Accept.
+    const accept = computeAcceptKey(wsKeyStr);
+    const responseHeaders =
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+      "Upgrade: websocket\r\n" +
+      "Connection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`;
+    try {
+      socket.write(responseHeaders);
+    } catch {
+      try { (socket as Socket).destroy?.(); } catch { /* */ }
+      return;
+    }
+
+    const conn = new WsConnection(socket);
+    wsConnections.add(conn);
+
+    // Replay buffered tail before live subscribe so reconnecting clients
+    // don't miss frames emitted between subscribe()s.
+    for (const ev of opts.pool.bufferedEvents(id)) {
+      try {
+        conn.send(JSON.stringify(ev));
+      } catch {
+        /* */
+      }
+    }
+    const unsub = opts.pool.subscribe(id, (ev) => {
+      try {
+        conn.send(JSON.stringify(ev));
+      } catch {
+        /* */
+      }
+    });
+
+    conn.onMessage((text) => {
+      let msg: { type?: unknown; text?: unknown };
+      try {
+        msg = JSON.parse(text) as typeof msg;
+      } catch {
+        return;
+      }
+      const t = msg && typeof msg === "object" ? msg.type : undefined;
+      if (t === "prompt" && typeof msg.text === "string") {
+        void runtime.prompt({ text: msg.text }).catch((e) => {
+          opts.pool.emit(id, {
+            type: "prompt_error",
+            error: (e as Error).message,
+          });
+        });
+      } else if (t === "message" && typeof msg.text === "string") {
+        runtime.followUpMsg(msg.text);
+      } else if (t === "abort") {
+        runtime.abort();
+      }
+    });
+
+    const cleanup = () => {
+      unsub();
+      wsConnections.delete(conn);
+    };
+    conn.onClose(cleanup);
+    conn.onError(cleanup);
+  }
+
   return {
     get port() {
       return port;
@@ -405,6 +563,13 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
           ) as unknown as Server)
         : createServer(listener);
       server = s;
+      s.on("upgrade", (req, socket) => {
+        try {
+          handleUpgrade(req, socket as Duplex);
+        } catch {
+          try { (socket as Socket).destroy?.(); } catch { /* */ }
+        }
+      });
       await new Promise<void>((resolve) => s.listen(desiredPort, host, resolve));
       const addr = s.address() as AddressInfo;
       port = addr.port;
@@ -423,6 +588,11 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
         }
       }
       sseResponses.clear();
+      // Send a close frame to all attached WS connections (SC-5).
+      for (const c of wsConnections) {
+        try { c.close(1001, "server_closing"); } catch { /* */ }
+      }
+      wsConnections.clear();
       const s = server;
       server = null;
       await new Promise<void>((resolve) => s.close(() => resolve()));
