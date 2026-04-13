@@ -381,6 +381,24 @@ export type Settings = {
     }>>;
   };
 
+  // S09 — intra-turn checkpoint emission (every tool-result boundary) +
+  // interrupted-turn detection on runtime construction. All additive and
+  // default-on; disable `detection_on_startup` for ephemeral CI stores.
+  checkpoint: {
+    /** When false, `emitCheckpoint` is a no-op; no `checkpoint` SessionEntries written. */
+    enabled: boolean;
+    /** Write a checkpoint every Nth tool result (1 = every). `0` disables; `>=1` honored. */
+    every_n_tool_results: number;
+    /** When true, runtime construction / `setThreadId` runs `detectInterruptedTurns` scoped to the thread. */
+    detection_on_startup: boolean;
+  };
+
+  // S09 — per-thread durable queues for steer / follow_up. When disabled,
+  // queues revert to pre-S09 in-memory-only behavior (escape hatch for tests).
+  queue_durability: {
+    enabled: boolean;
+  };
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -449,7 +467,11 @@ export type SessionEntryKind =
   | "halt"
   | "rollback"
   | "permission_decision"
-  | "custom";
+  | "custom"
+  // S09 — durable queues + intra-turn checkpoints.
+  | "queue_enqueue"
+  | "queue_drain"
+  | "checkpoint";
 
 export type SessionEntry = {
   id: string;
@@ -459,6 +481,52 @@ export type SessionEntry = {
   payload: Record<string, unknown>;
   created_at: number;
 };
+
+// ---------------------------------------------------------------------------
+// S09 — queue durability + interrupted-turn resume
+// ---------------------------------------------------------------------------
+
+/**
+ * S09 — durable queued item (steering / follow-up). `id` is the item id used
+ * for idempotent drain accounting; `text` is the user-facing payload;
+ * `enqueued_at` is the wall-clock time at enqueue.
+ */
+export interface QueuedItem {
+  id: string;
+  text: string;
+  enqueued_at?: number;
+}
+
+/**
+ * S09 — report produced by `SessionStore.detectInterruptedTurns`. Describes
+ * a single thread whose most recent turn has an orphan `tool_call` without a
+ * matching `tool_result` and no terminating `turn_end` / `halt` entry.
+ */
+export interface InterruptedTurnReport {
+  thread_id: string;
+  agent_id: string;
+  turn_index: number;
+  orphan_tool_call_id: string;
+  orphan_tool_name: string;
+  orphan_tool_args?: Record<string, unknown>;
+  last_checkpoint_id: string | null;
+  last_checkpoint_at: number | null;
+  enqueued_messages_since_checkpoint: QueuedItem[];
+  /** True when multiple orphan tool_calls exist in the turn — caller must halt with EINTERRUPTED_MULTI_ORPHAN. */
+  multi_orphan?: boolean;
+}
+
+/** S09 — `resume` RPC strategy. */
+export type ResumeStrategy = "retry_tool" | "abandon_tool" | "inspect";
+
+/** S09 — returned by `resume` RPC / `runtime.resume()`. */
+export interface ResumeResult {
+  strategy: ResumeStrategy;
+  thread_id: string;
+  turn_index: number;
+  applied_entries: SessionEntry[];
+  halt_reason?: string;
+}
 
 // ---------------------------------------------------------------------------
 // Agent events (emitted in print-json + RPC + SDK modes)

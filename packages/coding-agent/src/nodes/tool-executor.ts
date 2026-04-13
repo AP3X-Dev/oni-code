@@ -94,6 +94,25 @@ export type ToolExecutorDeps = {
    *     exception (observation only).
    */
   hooksEngine?: HooksEngine;
+  /**
+   * S09 — intra-turn checkpoint callback. Called AFTER the tool result
+   * lands in state (or AFTER auto-rollback has resolved). Runtime supplier
+   * applies `every_n_tool_results` gating + state_hash + SessionEntry write
+   * + `checkpoint_written` emit. Absent = no checkpoints (legacy).
+   */
+  emitCheckpoint?: (info: {
+    turn_index: number;
+    agent_id: string;
+    last_tool_call_id: string | null;
+    messages_length: number;
+    state_subset: {
+      turn_count: number;
+      compact_escalation_level: number;
+      skill_depth: number;
+      halt_reason: string | null;
+      aborted: boolean;
+    };
+  }) => void;
 };
 
 // S05 — write a permission_decision session entry (best-effort).
@@ -557,6 +576,25 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
     }
 
     stopTimer?.();
+
+    // ----------------------------------------------------- S09 checkpoint --
+    // After the tool result is persisted (message entry above) and before
+    // any S06 post-hooks / unrecoverable halt routing. The runtime-supplied
+    // callback computes state_hash + writes a `checkpoint` SessionEntry +
+    // emits `checkpoint_written` (honors `every_n_tool_results`).
+    deps.emitCheckpoint?.({
+      turn_index: state.turn_count,
+      agent_id: state.agent_id,
+      last_tool_call_id: head.id,
+      messages_length: state.messages.length + 1,
+      state_subset: {
+        turn_count: state.turn_count,
+        compact_escalation_level: state.compact_escalation_level,
+        skill_depth: state.skill_depth,
+        halt_reason: state.halt_reason,
+        aborted: state.aborted,
+      },
+    });
 
     // ------------------------------------------------------ S06 PostToolUse
     // Fires AFTER the tool ran (successfully or not). Observational — any

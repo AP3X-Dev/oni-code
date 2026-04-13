@@ -163,6 +163,17 @@ export function defaultSettings(): Settings {
       events: {},
     },
 
+    // S09 — checkpoint + queue durability defaults. All on by default;
+    // checkpoint-per-tool-result and startup detection match the PRP spec.
+    checkpoint: {
+      enabled: true,
+      every_n_tool_results: 1,
+      detection_on_startup: true,
+    },
+    queue_durability: {
+      enabled: true,
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",

@@ -1,6 +1,14 @@
 import { OutputGuard, type StdoutLike } from "../output-guard.js";
 import type { SessionStore } from "../session-store.js";
-import type { ThinkingLevel, PermissionMode, Rule, RuleSource } from "../types.js";
+import type {
+  ThinkingLevel,
+  PermissionMode,
+  Rule,
+  RuleSource,
+  ResumeStrategy,
+  ResumeResult,
+  InterruptedTurnReport,
+} from "../types.js";
 import type { ModelRecord } from "../model-resolver.js";
 import type { SkillRegistry } from "../skills/registry.js";
 import type { SkillSource, SkillSummary } from "../skills/types.js";
@@ -160,6 +168,24 @@ export type RpcContext = {
   runtimeCwd?: string;
   /** S07 — current agent role for activation filtering. */
   agentRole?: "root" | "subagent" | "coordinator";
+
+  /**
+   * S09 — resume an interrupted turn per the runtime's stashed report.
+   * Wired in main.ts / wireRpcContext to `runtime.resume(strategy)`. Absent
+   * → command errors via `requireGraphHook`.
+   */
+  onResume?: (args: {
+    thread_id?: string;
+    strategy: ResumeStrategy;
+  }) => Promise<ResumeResult>;
+
+  /**
+   * S09 — synthesize a drain entry without consuming items into a prompt.
+   * Wired to `runtime.clearQueue(queue)`. Absent → command errors.
+   */
+  onClearQueue?: (args: {
+    queue: "steering" | "follow_up";
+  }) => Promise<{ cleared_item_ids: string[] }>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -538,6 +564,45 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
         throw new Error(`missing required args: ${sub.missing_required.join(", ")}`);
       }
       return { content: sub.substituted };
+    },
+
+    // ----------------------------------------------------------- S09 resume
+    async resume(args, ctx) {
+      requireGraphHook(ctx.onResume, "resume");
+      const strategy = args.strategy;
+      if (strategy !== "retry_tool" && strategy !== "abandon_tool" && strategy !== "inspect") {
+        throw new Error(`invalid resume strategy: ${String(strategy)}`);
+      }
+      const payload: { thread_id?: string; strategy: ResumeStrategy } = { strategy };
+      if (typeof args.thread_id === "string") payload.thread_id = args.thread_id;
+      return ctx.onResume(payload);
+    },
+    async list_interrupted_turns(_args, ctx) {
+      const reports: InterruptedTurnReport[] = ctx.sessionStore.detectInterruptedTurns({});
+      return { reports };
+    },
+    async list_queue(args, ctx) {
+      const threadId = typeof args.thread_id === "string" ? args.thread_id : ctx.currentSessionId;
+      if (!threadId) return { steering: [], follow_up: [] };
+      const which = args.queue === "steering" || args.queue === "follow_up" || args.queue === "both"
+        ? args.queue
+        : "both";
+      const out: { steering?: unknown; follow_up?: unknown } = {};
+      if (which === "steering" || which === "both") {
+        out.steering = ctx.sessionStore.getActiveQueue(threadId, "steering");
+      }
+      if (which === "follow_up" || which === "both") {
+        out.follow_up = ctx.sessionStore.getActiveQueue(threadId, "follow_up");
+      }
+      return out;
+    },
+    async clear_queue(args, ctx) {
+      requireGraphHook(ctx.onClearQueue, "clear_queue");
+      const queue = args.queue;
+      if (queue !== "steering" && queue !== "follow_up") {
+        throw new Error('"queue" must be "steering" or "follow_up"');
+      }
+      return ctx.onClearQueue({ queue });
     },
 
     async permission_decide(args, ctx) {

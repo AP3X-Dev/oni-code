@@ -483,6 +483,8 @@ async function runPrintTurn(
       hooksEngine,
       skillRegistry: printSkillRegistry,
       getRuntimeCwd: () => printRuntimeRef.runtime?.cwd ?? cwd,
+      // S09 — intra-turn checkpoint emission. Late-bound via `printRuntimeRef`.
+      emitCheckpoint: (info) => printRuntimeRef.runtime?.emitCheckpoint(info),
       // S08 — compaction summary_model override + file restoration wiring.
       ...(dispatchDriver ? { dispatchDriver } : {}),
       readFile: async (p) => {
@@ -529,6 +531,9 @@ async function runPrintTurn(
         hooksEngine,
         skillRegistry: printSkillRegistry,
         systemPromptCache,
+        // S09 — resume retry path re-invokes via tool host + fresh S05/S06 gates.
+        toolHost,
+        permissionManager,
       });
       printRuntimeRef.runtime = runtime;
       // S07 — wire skill-registry events into the main stream.
@@ -758,6 +763,8 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       hooksEngine,
       skillRegistry: rpcSkillRegistry,
       getRuntimeCwd: () => rpcRuntimeRef.runtime?.cwd ?? cwd,
+      // S09 — intra-turn checkpoint emission. Late-bound via rpcRuntimeRef.
+      emitCheckpoint: (info) => rpcRuntimeRef.runtime?.emitCheckpoint(info),
       // S08 — compaction summary_model override + file restoration wiring.
       ...(dispatchDriver ? { dispatchDriver } : {}),
       readFile: async (p) => {
@@ -863,6 +870,9 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         hooksEngine,
         skillRegistry: rpcSkillRegistry,
         systemPromptCache,
+        // S09 — resume retry path re-invokes via tool host + fresh S05/S06 gates.
+        toolHost,
+        permissionManager,
       });
       rpcRuntimeRef.runtime = runtime;
       // S07 — wire skill-registry events into ctx.emitEvent + RPC ctx.

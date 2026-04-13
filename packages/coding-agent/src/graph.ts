@@ -140,6 +140,24 @@ export type GraphDeps = {
    * mutations propagate to the system prompt.
    */
   getRuntimeCwd?: () => string;
+  /**
+   * S09 — intra-turn checkpoint callback forwarded to tool-executor. Wired
+   * in main.ts to `(info) => runtime.emitCheckpoint(info)`. Absent = no
+   * checkpoint SessionEntries written (legacy path / tests without runtime).
+   */
+  emitCheckpoint?: (info: {
+    turn_index: number;
+    agent_id: string;
+    last_tool_call_id: string | null;
+    messages_length: number;
+    state_subset: {
+      turn_count: number;
+      compact_escalation_level: number;
+      skill_depth: number;
+      halt_reason: string | null;
+      aborted: boolean;
+    };
+  }) => void;
 };
 
 export function routeAfterLLM(state: CodingAgentState): string {
@@ -210,6 +228,7 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.awaitPrompt ? { awaitPrompt: deps.awaitPrompt } : {}),
     ...(deps.emitDirect ? { emitDirect: deps.emitDirect } : {}),
     ...(deps.hooksEngine ? { hooksEngine: deps.hooksEngine } : {}),
+    ...(deps.emitCheckpoint ? { emitCheckpoint: deps.emitCheckpoint } : {}),
     defaultCwd: deps.cwd,
   }));
   graph.addNode("hitl", makeHITLNode());
