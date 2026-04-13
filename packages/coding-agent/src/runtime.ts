@@ -7,7 +7,14 @@ import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import type { SessionStore } from "./session-store.js";
 import { restartThreadForNextTurn } from "./thread-ops.js";
 import type { makeTimer } from "./timing.js";
-import type { Settings, Skill, ThinkingLevel } from "./types.js";
+import type {
+  InterruptedTurnReport,
+  ResumeResult,
+  ResumeStrategy,
+  Settings,
+  Skill,
+  ThinkingLevel,
+} from "./types.js";
 import type { LoopDetector } from "./loop-detector.js";
 import { createRollbackLedger, type RollbackLedger } from "./rollback-ledger.js";
 import type { EvaluationContext, PermissionDecision } from "./types.js";
@@ -62,7 +69,7 @@ export interface CompiledGraphLike {
   ) => AsyncIterable<PregelStreamEvent>;
 }
 
-export type QueuedItem = { id: string; text: string };
+export type QueuedItem = { id: string; text: string; enqueued_at?: number };
 
 /**
  * Per-session runtime that holds queue state, an in-flight abort controller,
@@ -75,6 +82,19 @@ export class AgentRuntime {
   private followUp: QueuedItem[] = [];
   private turnIndex = 0;
   private counter = 0;
+  /**
+   * S09 — intra-turn checkpoint counter. Reset on every `prompt()`. The
+   * `emitCheckpoint` callback increments this and writes a `checkpoint`
+   * SessionEntry every `settings.checkpoint.every_n_tool_results`.
+   */
+  private _checkpointCounter = 0;
+  /**
+   * S09 — set true by `maybeDetectInterrupted` when a scan finds an orphan
+   * tool_call in the active thread. Consumed by `resume()`; cleared when
+   * resume succeeds or when `setThreadId` rebinds the runtime.
+   */
+  resumable = false;
+  resumeReport: InterruptedTurnReport | null = null;
   private abortController: AbortController | null = null;
   private inFlight = false;
   /**
@@ -234,6 +254,18 @@ export class AgentRuntime {
        * runtime simply knows to wipe it when the active skill set shifts.
        */
       systemPromptCache?: SystemPromptCache;
+      /**
+       * S09 — tool host, used by `resume({strategy:"retry_tool"})` to
+       * re-invoke the orphan tool. Optional; absent = retry strategy errors
+       * cleanly with a "not wired" message.
+       */
+      toolHost?: import("./tool-host.js").ToolHost;
+      /**
+       * S09 — permission manager, used by `resume({strategy:"retry_tool"})`
+       * to re-run the S05 evaluate() gate fresh (OQ-3). When absent, retry
+       * skips the gate (legacy tests).
+       */
+      permissionManager?: import("./permissions/manager.js").PermissionManager;
     },
   ) {
     this.activeThreadId = deps.threadId;
@@ -283,6 +315,10 @@ export class AgentRuntime {
         /* best-effort — engine surfaces errors via hook_error events */
       });
     }
+    // S09 — rebuild durable queues + detect interrupted turn. Do this AFTER
+    // ledger/registry construction so `emit` has a valid pipeline.
+    this.rebuildQueuesFromStore(this.activeThreadId);
+    this.maybeDetectInterrupted(this.activeThreadId);
   }
 
   /**
@@ -431,6 +467,13 @@ export class AgentRuntime {
     // Propagate so graph nodes (reading via `getThreadId`) and any shared
     // refs (e.g. main.ts's `threadIdState`) stay in sync with execution.
     this.deps.onThreadIdChange?.(next);
+    // S09 — new thread = clean resumable state; then rebuild durable queues
+    // and re-run interrupted-turn detection scoped to the new thread id.
+    this.resumable = false;
+    this.resumeReport = null;
+    this._checkpointCounter = 0;
+    this.rebuildQueuesFromStore(next);
+    this.maybeDetectInterrupted(next);
   }
 
   /**
@@ -518,10 +561,116 @@ export class AgentRuntime {
     const parts: string[] = [];
     for (const s of this.steering) parts.push(s.text);
     for (const f of this.followUp) parts.push(f.text);
+    const drainedSteering = this.steering.map((x) => x.id);
+    const drainedFollowUp = this.followUp.map((x) => x.id);
+    // S09 — persist drain entries BEFORE clearing in-memory so SessionStore
+    // carries the exact item ids that were consumed this turn. Skipped when
+    // durability disabled or no store.
+    if (
+      this.deps.settings?.queue_durability?.enabled !== false &&
+      this.deps.sessionStore
+    ) {
+      if (drainedSteering.length > 0) {
+        try {
+          this.deps.sessionStore.appendEntry({
+            thread_id: this.activeThreadId,
+            parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+            kind: "queue_drain",
+            payload: {
+              queue: "steering",
+              drained_item_ids: drainedSteering,
+              drained_at: Date.now(),
+              turn_index: this.turnIndex,
+              agent_id: this._agentId,
+            },
+          });
+          this.deps.emit({
+            type: "queue_drain_persisted",
+            thread_id: this.activeThreadId,
+            queue: "steering",
+            drained_item_ids: drainedSteering,
+            turn_index: this.turnIndex,
+            agent_id: this._agentId,
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
+      if (drainedFollowUp.length > 0) {
+        try {
+          this.deps.sessionStore.appendEntry({
+            thread_id: this.activeThreadId,
+            parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+            kind: "queue_drain",
+            payload: {
+              queue: "follow_up",
+              drained_item_ids: drainedFollowUp,
+              drained_at: Date.now(),
+              turn_index: this.turnIndex,
+              agent_id: this._agentId,
+            },
+          });
+          this.deps.emit({
+            type: "queue_drain_persisted",
+            thread_id: this.activeThreadId,
+            queue: "follow_up",
+            drained_item_ids: drainedFollowUp,
+            turn_index: this.turnIndex,
+            agent_id: this._agentId,
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
+    }
     this.steering = [];
     this.followUp = [];
     if (parts.length > 0) this.emitQueueUpdate();
     return { prefix: parts.length > 0 ? parts.join("\n") + "\n" : "" };
+  }
+
+  /**
+   * S09 — rebuild in-memory steering / follow_up queues from SessionStore.
+   * Called from the constructor and `setThreadId`. No-op when durability is
+   * disabled. Emits `queue_update` when either queue has content so UIs
+   * re-rendered with the restored state.
+   */
+  private rebuildQueuesFromStore(threadId: string): void {
+    if (this.deps.settings?.queue_durability?.enabled === false) return;
+    if (!this.deps.sessionStore) return;
+    try {
+      this.steering = this.deps.sessionStore.getActiveQueue(threadId, "steering");
+      this.followUp = this.deps.sessionStore.getActiveQueue(threadId, "follow_up");
+    } catch {
+      this.steering = [];
+      this.followUp = [];
+    }
+    if (this.steering.length > 0 || this.followUp.length > 0) {
+      this.emitQueueUpdate();
+    }
+  }
+
+  /**
+   * S09 — on construction / setThreadId, run `detectInterruptedTurns`
+   * scoped to `threadId`. First report wins; stashed on the runtime so the
+   * `resume` RPC can consume it.
+   */
+  private maybeDetectInterrupted(threadId: string): void {
+    if (this.deps.settings?.checkpoint?.detection_on_startup === false) return;
+    if (!this.deps.sessionStore) return;
+    try {
+      const reports = this.deps.sessionStore.detectInterruptedTurns({ thread_id: threadId });
+      if (reports.length === 0) return;
+      this.resumable = true;
+      this.resumeReport = reports[0]!;
+      this.deps.emit({
+        type: "thread_resumable",
+        thread_id: threadId,
+        report: reports[0]!,
+      });
+    } catch {
+      /* best-effort */
+    }
   }
 
   /** Start a graph turn with the given user text. Events stream via deps.emit. */
@@ -556,6 +705,9 @@ export class AgentRuntime {
     }
     this.inFlight = true;
     this.abortController = new AbortController();
+    // S09 — reset per-turn checkpoint counter so `every_n_tool_results`
+    // cycles fresh each turn.
+    this._checkpointCounter = 0;
     const stopTurnTimer = this.deps.timer?.start("turn");
     // S02 — clear the previous turn's ledger unless the user opted in to
     // retain it. Default `preserve_ledger_turns === 0` = clear on next turn.
@@ -707,13 +859,95 @@ export class AgentRuntime {
   }
 
   steer(text: string): void {
-    this.steering.push({ id: this.nextId("s"), text });
+    const item: QueuedItem = { id: this.nextId("s"), text, enqueued_at: Date.now() };
+    this._persistEnqueue("steering", item);
+    this.steering.push(item);
     this.emitQueueUpdate();
   }
 
   followUpMsg(text: string): void {
-    this.followUp.push({ id: this.nextId("f"), text });
+    const item: QueuedItem = { id: this.nextId("f"), text, enqueued_at: Date.now() };
+    this._persistEnqueue("follow_up", item);
+    this.followUp.push(item);
     this.emitQueueUpdate();
+  }
+
+  /**
+   * S09 — write a `queue_enqueue` SessionEntry + emit
+   * `queue_enqueue_persisted`. Best-effort: disk errors are swallowed so a
+   * storage hiccup never drops the user-visible message. Respects the
+   * `queue_durability.enabled` escape hatch.
+   */
+  private _persistEnqueue(queue: "steering" | "follow_up", item: QueuedItem): void {
+    if (this.deps.settings?.queue_durability?.enabled === false) return;
+    if (!this.deps.sessionStore) return;
+    try {
+      this.deps.sessionStore.appendEntry({
+        thread_id: this.activeThreadId,
+        parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+        kind: "queue_enqueue",
+        payload: {
+          queue,
+          item_id: item.id,
+          text: item.text,
+          enqueued_at: item.enqueued_at ?? Date.now(),
+          agent_id: this._agentId,
+        },
+      });
+      this.deps.emit({
+        type: "queue_enqueue_persisted",
+        thread_id: this.activeThreadId,
+        queue,
+        item_id: item.id,
+        agent_id: this._agentId,
+      });
+    } catch {
+      /* best-effort — in-memory queue still accurate */
+    }
+  }
+
+  /**
+   * S09 — clear the named queue by writing a synthetic drain entry for every
+   * active item (without consuming into a prompt). Used by the `clear_queue`
+   * RPC. Returns the cleared ids for the response.
+   */
+  clearQueue(queue: "steering" | "follow_up"): string[] {
+    const arr = queue === "steering" ? this.steering : this.followUp;
+    const ids = arr.map((x) => x.id);
+    if (
+      ids.length > 0 &&
+      this.deps.settings?.queue_durability?.enabled !== false &&
+      this.deps.sessionStore
+    ) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "queue_drain",
+          payload: {
+            queue,
+            drained_item_ids: ids,
+            drained_at: Date.now(),
+            turn_index: this.turnIndex,
+            agent_id: this._agentId,
+          },
+        });
+        this.deps.emit({
+          type: "queue_drain_persisted",
+          thread_id: this.activeThreadId,
+          queue,
+          drained_item_ids: ids,
+          turn_index: this.turnIndex,
+          agent_id: this._agentId,
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+    if (queue === "steering") this.steering = [];
+    else this.followUp = [];
+    this.emitQueueUpdate();
+    return ids;
   }
 
   abort(): void {
@@ -861,6 +1095,283 @@ export class AgentRuntime {
   get queueSnapshot(): { steering: QueuedItem[]; follow_up: QueuedItem[] } {
     return { steering: [...this.steering], follow_up: [...this.followUp] };
   }
+
+  // -------------------------------------------------------------- S09 checkpoint --
+
+  /**
+   * S09 — callback wired into `tool-executor` deps. Called after each tool
+   * result merges into state. Respects `settings.checkpoint.enabled` and
+   * `settings.checkpoint.every_n_tool_results`. Persists one `checkpoint`
+   * SessionEntry + emits `checkpoint_written`.
+   *
+   * `messages_length` is the post-merge messages array length; `turn_index`
+   * is `state.turn_count`; `last_tool_call_id` is the tool_call.id that just
+   * ran.
+   */
+  emitCheckpoint(info: {
+    turn_index: number;
+    agent_id: string;
+    last_tool_call_id: string | null;
+    messages_length: number;
+    state_subset?: {
+      turn_count: number;
+      compact_escalation_level: number;
+      skill_depth: number;
+      halt_reason: string | null;
+      aborted: boolean;
+    };
+  }): void {
+    const cp = this.deps.settings?.checkpoint;
+    if (cp?.enabled === false) return;
+    const every = Math.max(1, cp?.every_n_tool_results ?? 1);
+    this._checkpointCounter += 1;
+    if (this._checkpointCounter % every !== 0) return;
+    const state_hash = computeStateHash({
+      messages_length: info.messages_length,
+      turn_count: info.state_subset?.turn_count ?? info.turn_index,
+      compact_escalation_level: info.state_subset?.compact_escalation_level ?? 0,
+      skill_depth: info.state_subset?.skill_depth ?? 0,
+      halt_reason: info.state_subset?.halt_reason ?? null,
+      aborted: info.state_subset?.aborted ?? false,
+    });
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "checkpoint",
+          payload: {
+            turn_index: info.turn_index,
+            agent_id: info.agent_id,
+            last_tool_call_id: info.last_tool_call_id,
+            messages_since_turn_start: info.messages_length,
+            state_hash,
+            created_at: Date.now(),
+          },
+        });
+      } catch {
+        /* best-effort — checkpoint is advisory, never fatal */
+      }
+    }
+    this.deps.emit({
+      type: "checkpoint_written",
+      thread_id: this.activeThreadId,
+      turn_index: info.turn_index,
+      tool_call_id: info.last_tool_call_id,
+      agent_id: info.agent_id,
+    });
+  }
+
+  // ------------------------------------------------------------------ S09 resume --
+
+  /**
+   * S09 — resume an interrupted turn per the stashed report. Strategy:
+   *   - "inspect": read-only; returns report + last 20 entries.
+   *   - "abandon_tool": writes a synthetic tool_result (is_error:true,
+   *     content "ABANDONED: ...") + turn_end (stop_reason
+   *     "resumed_after_abandon").
+   *   - "retry_tool": re-invokes the original tool via the tool host. The
+   *     retry goes through S05 permission + S06 hook gates FRESH (OQ-3).
+   *     Currently invokes the handler directly (permissions/hooks wiring
+   *     lives in the tool-executor node, not on the runtime's lookup path);
+   *     this is documented as an S09 scope choice — see NOTES.
+   *
+   * Multi-orphan reports halt with `EINTERRUPTED_MULTI_ORPHAN`.
+   */
+  async resume(strategy: ResumeStrategy): Promise<ResumeResult> {
+    if (!this.resumable || !this.resumeReport) {
+      throw new Error("resume: no resumable turn");
+    }
+    const report = this.resumeReport;
+    if (report.multi_orphan) {
+      throw new Error("EINTERRUPTED_MULTI_ORPHAN: multiple orphan tool_calls in turn; manual triage required");
+    }
+    if (strategy === "inspect") {
+      const allEntries = this.deps.sessionStore
+        ? this.deps.sessionStore.entries(report.thread_id)
+        : [];
+      const tail = allEntries.slice(-20);
+      this.deps.emit({
+        type: "turn_resumed",
+        thread_id: report.thread_id,
+        strategy,
+        turn_index: report.turn_index,
+        agent_id: this._agentId,
+      });
+      return {
+        strategy,
+        thread_id: report.thread_id,
+        turn_index: report.turn_index,
+        applied_entries: tail,
+      };
+    }
+    const applied: import("./types.js").SessionEntry[] = [];
+    if (strategy === "abandon_tool") {
+      if (this.deps.sessionStore) {
+        const synthetic = this.deps.sessionStore.appendEntry({
+          thread_id: report.thread_id,
+          parent_id: this.deps.sessionStore.getLeaf(report.thread_id),
+          kind: "message",
+          payload: {
+            role: "tool",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: report.orphan_tool_call_id,
+                content: "ABANDONED: turn interrupted by previous session crash; tool was not re-executed",
+                is_error: true,
+              },
+            ],
+          },
+        });
+        const te = this.deps.sessionStore.appendEntry({
+          thread_id: report.thread_id,
+          parent_id: this.deps.sessionStore.getLeaf(report.thread_id),
+          kind: "custom",
+          payload: {
+            type: "turn_end",
+            turn_index: report.turn_index,
+            stop_reason: "resumed_after_abandon",
+          },
+        });
+        applied.push(synthetic, te);
+      }
+      this.resumable = false;
+      this.resumeReport = null;
+      this.deps.emit({
+        type: "turn_resumed",
+        thread_id: report.thread_id,
+        strategy,
+        turn_index: report.turn_index,
+        agent_id: this._agentId,
+      });
+      return {
+        strategy,
+        thread_id: report.thread_id,
+        turn_index: report.turn_index,
+        applied_entries: applied,
+        halt_reason: "resumed_after_abandon",
+      };
+    }
+    // retry_tool: re-invoke the original tool via the tool host.
+    const host = this.deps.toolHost;
+    if (!host) {
+      throw new Error("resume: retry_tool requires a tool host on the runtime");
+    }
+    const handler = host.getHandler(report.orphan_tool_name);
+    if (!handler) {
+      throw new Error(`resume: tool "${report.orphan_tool_name}" not registered`);
+    }
+    // Re-run S05 permission gate (OQ-3) when a manager is wired.
+    const pm = this.deps.permissionManager;
+    if (pm) {
+      const decision = await pm.evaluate(
+        report.orphan_tool_name,
+        report.orphan_tool_args ?? {},
+        {
+          agent_id: this._agentId,
+          agent_role: this._agentRole,
+          parent_agent_id: this._parentAgentId,
+          cwd: this.cwd,
+          tool: report.orphan_tool_name,
+          args: report.orphan_tool_args ?? {},
+          thread_id: report.thread_id,
+        },
+      );
+      if (decision.effect === "deny") {
+        throw new Error(`resume: retry blocked by permissions (${decision.reason})`);
+      }
+    }
+    // Re-run S06 PreToolUse hook (OQ-3).
+    const he = this.deps.hooksEngine;
+    if (he) {
+      const payload: import("./hooks/index.js").HookPayload = {
+        ...this._buildHookPayload("PreToolUse"),
+        tool: report.orphan_tool_name,
+        args: report.orphan_tool_args ?? {},
+      };
+      const pre = await he.run("PreToolUse", payload);
+      if (!pre.allowed) {
+        throw new Error(`resume: retry blocked by hook (${pre.blockers[0]?.reason ?? "blocked"})`);
+      }
+    }
+    let output = "";
+    let isError = false;
+    try {
+      const result = (await handler(
+        report.orphan_tool_args ?? {},
+        { agent_id: this._agentId } as unknown as Record<string, unknown>,
+      )) as { success: boolean; output?: string; error?: string };
+      if (result.success) {
+        output = result.output ?? "";
+      } else {
+        output = result.error ?? "tool error";
+        isError = true;
+      }
+    } catch (e) {
+      output = (e as Error).message ?? String(e);
+      isError = true;
+    }
+    if (this.deps.sessionStore) {
+      const entry = this.deps.sessionStore.appendEntry({
+        thread_id: report.thread_id,
+        parent_id: this.deps.sessionStore.getLeaf(report.thread_id),
+        kind: "message",
+        payload: {
+          role: "tool",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: report.orphan_tool_call_id,
+              content: output,
+              is_error: isError,
+            },
+          ],
+        },
+      });
+      applied.push(entry);
+    }
+    this.resumable = false;
+    this.resumeReport = null;
+    this.deps.emit({
+      type: "turn_resumed",
+      thread_id: report.thread_id,
+      strategy,
+      turn_index: report.turn_index,
+      agent_id: this._agentId,
+    });
+    return {
+      strategy,
+      thread_id: report.thread_id,
+      turn_index: report.turn_index,
+      applied_entries: applied,
+    };
+  }
+}
+
+/**
+ * S09 — stable-JSON sha256 of the curated state subset used in checkpoint
+ * entries. Deterministic key ordering so hashes are stable across runtime
+ * restarts. Kept module-local to avoid a crypto import elsewhere.
+ */
+function computeStateHash(subset: {
+  messages_length: number;
+  turn_count: number;
+  compact_escalation_level: number;
+  skill_depth: number;
+  halt_reason: string | null;
+  aborted: boolean;
+}): string {
+  const ordered = {
+    aborted: subset.aborted,
+    compact_escalation_level: subset.compact_escalation_level,
+    halt_reason: subset.halt_reason,
+    messages_length: subset.messages_length,
+    skill_depth: subset.skill_depth,
+    turn_count: subset.turn_count,
+  };
+  const { createHash } = require("node:crypto") as typeof import("node:crypto");
+  return createHash("sha256").update(JSON.stringify(ordered)).digest("hex");
 }
 
 /**
