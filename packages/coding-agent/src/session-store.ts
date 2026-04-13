@@ -497,7 +497,7 @@ export class SessionStore {
         `SELECT id, thread_id, parent_id, kind, payload_json, created_at
            FROM session_entries
           WHERE thread_id = ? AND kind = 'checkpoint'
-          ORDER BY created_at DESC, id DESC
+          ORDER BY rowid DESC
           LIMIT 1`,
       )
       .get(thread_id) as EntryRow | undefined;
