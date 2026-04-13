@@ -101,4 +101,18 @@ describe("McpBridge", () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("EMCP_DISCONNECTED");
   }, 15_000);
+
+  it("disconnect(): drops unpromoted deferred entries owned by the server", async () => {
+    await bridge.connect({
+      id: "fixture",
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "normal" },
+    });
+    expect(reg.has("mcp_fixture_echo")).toBe(true);
+    // Intentionally NOT promoting — ensure the deferred entry is dropped
+    // by disconnect (pool-budget reclaim, no zombie entries).
+    await bridge.disconnect("fixture");
+    expect(reg.has("mcp_fixture_echo")).toBe(false);
+  }, 15_000);
 });
