@@ -307,6 +307,47 @@ export function defaultSettings(): Settings {
       allow_nested_coordinators: false,
     },
 
+    // S15 — language-server-protocol client defaults. Seed `servers` targets
+    // common system binaries. Tools lazy-spawn on first reference; missing
+    // binary surfaces as `ELSP_SERVER_UNAVAILABLE` at call time, so we can
+    // ship broad defaults without making the agent unusable when no language
+    // server is installed. `max_concurrent_servers` caps memory pressure; LRU
+    // eviction fires when the (N+1)th distinct language is touched.
+    lsp: {
+      servers: {
+        typescript: {
+          name: "typescript",
+          command: "npx",
+          args: ["-y", "typescript-language-server", "--stdio"],
+          extensions: [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"],
+        },
+        python: {
+          name: "python",
+          command: "pyright-langserver",
+          args: ["--stdio"],
+          extensions: [".py"],
+        },
+        rust: {
+          name: "rust",
+          command: "rust-analyzer",
+          args: [],
+          extensions: [".rs"],
+        },
+        go: {
+          name: "go",
+          command: "gopls",
+          args: [],
+          extensions: [".go"],
+        },
+      },
+      default_timeout_ms: 10_000,
+      default_spawn_timeout_ms: 15_000,
+      max_stderr_bytes: 32 * 1024,
+      shutdown_grace_ms: 3_000,
+      max_concurrent_servers: 4,
+      workspace_symbols_limit: 50,
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",
