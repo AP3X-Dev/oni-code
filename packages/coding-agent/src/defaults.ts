@@ -348,6 +348,24 @@ export function defaultSettings(): Settings {
       workspace_symbols_limit: 50,
     },
 
+    // S16 — web tools defaults. Disabled by default (opt-in). Users enable
+    // via project/global settings; `search.provider` additionally must be
+    // configured to a non-"none" value before WebSearch becomes usable.
+    web: {
+      enabled: false,
+      default_fetch_timeout_ms: 20_000,
+      hard_fetch_timeout_ms: 60_000,
+      default_max_bytes: 256 * 1024,
+      hard_max_bytes: 2 * 1024 * 1024,
+      allowed_schemes: ["https", "http"],
+      user_agent: "oni-coding-agent/0.1",
+      search: {
+        provider: "none",
+        default_limit: 10,
+        hard_limit: 50,
+      },
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",

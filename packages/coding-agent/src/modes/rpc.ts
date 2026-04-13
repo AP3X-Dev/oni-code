@@ -398,6 +398,23 @@ export type RpcContext = {
   }>;
   /** S15 — LSP: force-stop a single named language server. */
   onLspShutdownServer?: (args: { name: string }) => Promise<{ stopped: boolean }>;
+
+  /** S16 — WebFetch: HTTP GET with truncation + content normalization. */
+  onWebFetch?: (args: {
+    url: string;
+    max_bytes?: number;
+    timeout_ms?: number;
+  }) => Promise<import("../types.js").WebFetchResult>;
+  /** S16 — WebSearch: provider-abstracted search returning canonical results. */
+  onWebSearch?: (args: {
+    query: string;
+    limit?: number;
+    country?: string;
+    language?: string;
+  }) => Promise<{
+    provider: string;
+    results: import("../types.js").WebSearchResult[];
+  }>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -1204,6 +1221,31 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const name = typeof args.name === "string" ? args.name : "";
       if (!name) throw new Error('"name" is required');
       return ctx.onLspShutdownServer({ name });
+    },
+
+    async web_fetch(args, ctx) {
+      requireGraphHook(ctx.onWebFetch, "web_fetch");
+      const url = typeof args.url === "string" ? args.url : "";
+      if (!url) throw new Error('"url" is required');
+      const payload: { url: string; max_bytes?: number; timeout_ms?: number } = { url };
+      if (typeof args.max_bytes === "number") payload.max_bytes = args.max_bytes;
+      if (typeof args.timeout_ms === "number") payload.timeout_ms = args.timeout_ms;
+      return ctx.onWebFetch(payload);
+    },
+    async web_search(args, ctx) {
+      requireGraphHook(ctx.onWebSearch, "web_search");
+      const query = typeof args.query === "string" ? args.query : "";
+      if (!query) throw new Error('"query" is required');
+      const payload: {
+        query: string;
+        limit?: number;
+        country?: string;
+        language?: string;
+      } = { query };
+      if (typeof args.limit === "number") payload.limit = args.limit;
+      if (typeof args.country === "string") payload.country = args.country;
+      if (typeof args.language === "string") payload.language = args.language;
+      return ctx.onWebSearch(payload);
     },
 
     async permission_decide(args, ctx) {
