@@ -264,3 +264,21 @@ Scope narrowed per `clean-room/parity/s12a-prp.md`. Task ordering for S12a resum
 **Deferred T-tasks (S12b):** original T7 (worktree module); the `setThreadId` + `subagent_resumable` portion of T8; crash-resume-specific portion of T6; worktree integration T11 cases.
 
 Expected test delta: **+~20** (down from original +~30 because worktree/resume tests deferred). Final target: **~975+1**.
+
+## S12-minimal Narrowing (2026-04-12)
+
+Further narrowed per `clean-room/parity/s12-minimal-prp.md`. T1+T2s+T3s already landed; remaining tasks retuned as **T4m–T12m**:
+
+- **T4m** — Subagent spawn module (`src/subagent/spawn.ts`, `handle.ts`); state isolation, permission narrowing, allowlist subset check (~5 unit tests).
+- **T5m** — Event bridge (`src/subagent/event-bridge.ts`); parent-tagged emit + cleanup on terminal (~3 unit tests).
+- **T6m** — Runtime surface: `spawnSubagent`, `abortSubagent`, `_walkLineage`, `_subagents`; abort propagation (~4 unit tests).
+- **T7m** — S11 closure: swap `_cancelSubagentTasksOnAbort` to `_walkLineage` + new real-walk verification test (~2 tests).
+- **T8m** — Tools (SpawnSubagent, AbortSubagent) + RPCs registered + live-graph integration (~2 tests).
+- **T9m** — System-prompt banner + cache key factor `agent_role` (~1 test).
+- **T10m** — N=2 full integration (parent → subagent) covering SC 1-9 (~1 scenario).
+- **T11m** — main.ts wiring + smoke.
+- **T12m** — Advisor log + merge.
+
+**Scope deferred to S12-extended:** async mode, SendMessage/WaitSubagent/List/Prune/Get, grandparent dual-emit, N=3 test. **Deferred to S12b (unchanged):** worktree, crash-resume, auto-bg timer.
+
+Expected test delta: **+~18** (down from S12a's +~20). Target: **~985 green**.

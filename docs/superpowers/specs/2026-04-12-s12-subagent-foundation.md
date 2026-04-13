@@ -425,3 +425,13 @@ This spec was originally scoped for the full S12. Per `clean-room/parity/s12a-pr
 Everything else in this spec lands in S12a including: spawn (sync + async), tool allowlist + permission narrowing, event bubbling + lineage dual-emit, lineage walk via SQL recursive CTE, abort propagation, SendMessage / WaitSubagent / AbortSubagent / ListSubagents / PruneSubagent / GetSubagent, caps, SubagentStart hook veto, system-prompt banners, **S11 `_cancelSubagentTasksOnAbort` swap to real walk**, and the N=3 integration test.
 
 Deferred SCs (scheduled for S12b): #7 (auto-background timeout), #18 (prune+remove_worktree), #19 (worktree spawn), #20 (worktree conflict), #24 (crash-resume reconstructable).
+
+## S12-minimal Narrowing (2026-04-12)
+
+Further narrowed per `clean-room/parity/s12-minimal-prp.md`. After T1 (types+channels), T2s (CTE), T3s (fork helpers) landed on the slice branch, the remaining scope closes with a minimal end-to-end loop:
+
+- **Ships:** `SpawnSubagent` (sync only) + `AbortSubagent` tools + RPCs; allowlist enforcement; permission narrowing validation; event bubbling parent←subagent (direct tag only); parent abort propagates via real CTE `walkAgentLineage`; S11 `_cancelSubagentTasksOnAbort` swap to real walk; SubagentStart hook veto; caps (`max_concurrent_direct`, `max_lineage_depth`); system-prompt banner; N=2 integration test (parent → ONE subagent).
+- **Defers to S12-extended:** `execution_mode: "async"` → `ENOT_IMPLEMENTED_YET`; `SendMessage`, `WaitSubagent`, `ListSubagents`, `PruneSubagent`, `GetSubagent` RPCs+tools not registered; grandparent dual-emit; N=3 test.
+- **Defers to S12b (unchanged):** worktree mode; crash-resume; auto-background timer.
+
+Task ordering continues at T4m → T12m. See `s12-minimal-prp.md` for the 12 SCs and test breakdown (~18 new tests).
