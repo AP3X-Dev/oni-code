@@ -2189,8 +2189,20 @@ export class AgentRuntime {
       (err) => markTerminalFn("failed", (err as Error).message ?? "factory_error"),
     );
 
-    // --- 13. Sync mode: await terminal with timeout. --------------------
-    // In S12-minimal only sync mode exists; all other modes rejected above.
+    // --- 13. Async mode: return running handle immediately. -------------
+    // S12-extended — async spawn returns {status: "running"} without
+    // blocking the parent turn. Events continue bubbling via the bridge;
+    // the handle transitions to terminal in the background via the
+    // factory's runPromise coupling installed above.
+    if (execMode === "async") {
+      return {
+        subagent_id: ids.subagent_id,
+        subagent_thread_id: ids.subagent_thread_id,
+        status: "running",
+      };
+    }
+
+    // --- 14. Sync mode: await terminal with timeout. --------------------
     const timeoutMs = args.timeout_ms ?? subSettings.default_timeout_ms;
     const timeout = new Promise<"timeout">((resolve) =>
       setTimeout(() => resolve("timeout"), timeoutMs),

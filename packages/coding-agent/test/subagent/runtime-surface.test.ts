@@ -207,14 +207,71 @@ describe("AgentRuntime subagent surface (S12-minimal T6m)", () => {
     expect(ctx.runtime.subagents.size).toBe(0);
   });
 
-  it("async execution_mode returns ENOT_IMPLEMENTED_YET", async () => {
+  it("worktree execution_mode returns ENOT_IMPLEMENTED_YET", async () => {
     await expect(
       ctx.runtime.spawnSubagent({
         prompt: "go",
-        execution_mode: "async",
+        execution_mode: "worktree",
         timeout_ms: 1_000,
       }),
     ).rejects.toThrow(/ENOT_IMPLEMENTED_YET/);
+  });
+
+  // S12-extended T1e — async spawn tests.
+  it("async spawn returns {status: running} without awaiting turn_end", async () => {
+    const before = Date.now();
+    const result = await ctx.runtime.spawnSubagent({
+      prompt: "async-go",
+      execution_mode: "async",
+      timeout_ms: 60_000,
+    });
+    const elapsed = Date.now() - before;
+    expect(result.status).toBe("running");
+    expect(result.subagent_id).toMatch(/[0-9a-f-]{36}/);
+    // Must return well under the sync timeout budget — proves we did not await.
+    expect(elapsed).toBeLessThan(2_000);
+    // Handle registered on parent.
+    expect(ctx.runtime.subagents.size).toBe(1);
+    // No subagent_end yet (factory has not settled).
+    expect(ctx.emitted.find((e) => e.type === "subagent_end")).toBeUndefined();
+    // Clean up so afterEach's destroy doesn't hang on the unresolved factory.
+    ctx.fake.settleNext({ status: "completed", summary: "async done" });
+  });
+
+  it("async spawn's subagent transitions to terminal in background", async () => {
+    const result = await ctx.runtime.spawnSubagent({
+      prompt: "async-go",
+      execution_mode: "async",
+      timeout_ms: 60_000,
+    });
+    expect(result.status).toBe("running");
+    // Settle the factory → runtime should transition the handle.
+    ctx.fake.settleNext({ status: "completed", summary: "done" });
+    // Poll for terminal status.
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+      const h = ctx.runtime.subagents.get(result.subagent_id);
+      if (h?.meta.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(ctx.runtime.subagents.get(result.subagent_id)!.meta.status).toBe("completed");
+    expect(ctx.emitted.find((e) => e.type === "subagent_end")).toBeDefined();
+  });
+
+  it("async spawn still persists thread_create + subagent_spawn entries", async () => {
+    const result = await ctx.runtime.spawnSubagent({
+      prompt: "async-persist",
+      execution_mode: "async",
+      timeout_ms: 60_000,
+    });
+    expect(result.status).toBe("running");
+    const entries = ctx.store.entries(ctx.thread.id);
+    const kinds = entries.map((e) => e.kind);
+    expect(kinds).toContain("thread_create");
+    expect(kinds).toContain("subagent_spawn");
+    // subagent_end NOT yet written — async still running.
+    expect(kinds).not.toContain("subagent_end");
+    ctx.fake.settleNext({ status: "completed" });
   });
 
   it("abortSubagent + parent.abort() cascade transition handle to 'aborted'", async () => {

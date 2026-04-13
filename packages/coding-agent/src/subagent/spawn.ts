@@ -127,19 +127,14 @@ export function validateCaps(input: CapsCheckInput): void {
 }
 
 /**
- * SC 6 — execution_mode gate. Only "sync" is supported in S12-minimal; the
- * other two are deferred. Kept as a standalone check so the spawn tool can
- * emit a stable error code without touching runtime state.
+ * S12-extended — execution_mode gate. `sync` and `async` are supported;
+ * `worktree` is still deferred (S12b). Kept as a standalone check so the
+ * spawn tool can emit a stable error code without touching runtime state.
  */
 export function validateExecutionMode(mode: SubagentExecutionMode | undefined): SubagentExecutionMode {
   const requested = mode ?? "sync";
   if (requested === "sync") return "sync";
-  if (requested === "async") {
-    throw new SpawnValidationError(
-      "ENOT_IMPLEMENTED_YET",
-      'ENOT_IMPLEMENTED_YET: execution_mode: "async" is deferred to S12-extended',
-    );
-  }
+  if (requested === "async") return "async";
   if (requested === "worktree") {
     throw new SpawnValidationError(
       "ENOT_IMPLEMENTED_YET",
