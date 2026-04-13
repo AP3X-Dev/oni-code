@@ -372,6 +372,31 @@ describe("S10 — plan mode integration", () => {
     }
   });
 
+  it("SC#15: system prompt contains Plan Mode Active banner when active; absent otherwise", async () => {
+    const { buildSystemPrompt } = await import("../../src/system-prompt.js");
+    const settings = defaultSettings();
+    // No-op tools list to keep output compact.
+    const baseInput = {
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      settings,
+      skills: [],
+      tools: [],
+      flags: {},
+      modelName: "mock",
+      thinkingLevel: "off" as const,
+    };
+    const off = await buildSystemPrompt(baseInput);
+    expect(off).not.toContain("Plan Mode Active");
+    const on = await buildSystemPrompt({
+      ...baseInput,
+      planModeActive: true,
+      planFilePath: ".oni/plan.md",
+    });
+    expect(on).toContain("## Plan Mode Active");
+    expect(on).toContain(".oni/plan.md");
+  });
+
   it("SC#14: RPC enter_plan_mode produces the same SessionEntry as the tool path", async () => {
     const b = await buildRuntime({
       cwd: t.cwd,

@@ -69,7 +69,13 @@ export function makeEnterPlanModeTool(deps: PlanModeToolDeps) {
         "",
         `plan_id: ${result.plan_id}`,
       ].join("\n");
-      return { tool_name: "EnterPlanMode", success: true, output, class: "ok" };
+      return {
+        tool_name: "EnterPlanMode",
+        success: true,
+        output,
+        class: "ok",
+        state_delta: { plan_mode_active: true, active_plan_id: result.plan_id },
+      };
     } catch (e) {
       const msg = (e as Error).message ?? String(e);
       return {
@@ -106,7 +112,13 @@ export function makeExitPlanModeTool(deps: PlanModeToolDeps) {
       const output = approved
         ? `Plan approved. Mode restored to ${res.new_mode}. Execution begins. To rollback this plan, call rollback_plan RPC.`
         : `Plan abandoned. Mode restored to ${res.new_mode}.`;
-      return { tool_name: "ExitPlanMode", success: true, output, class: "ok" };
+      return {
+        tool_name: "ExitPlanMode",
+        success: true,
+        output,
+        class: "ok",
+        state_delta: { plan_mode_active: false, active_plan_id: null },
+      };
     } catch (e) {
       const msg = (e as Error).message ?? String(e);
       return {

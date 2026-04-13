@@ -74,6 +74,13 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
         })
       : undefined;
 
+    // S10 — plan-mode banner factors. When active, resolve the plan file
+    // path from state.settings for the banner text + cache key.
+    const planModeActive = state.plan_mode_active === true;
+    const planFilePath = planModeActive
+      ? state.settings.plan_mode?.plan_file_path ?? ".oni/plan.md"
+      : undefined;
+
     const buildInput = {
       cwd: runtimeCwd,
       configRoot: deps.configRoot,
@@ -84,6 +91,7 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
       modelName: effectiveModel,
       thinkingLevel: effectiveThinking,
       ...(activeSkillsV2 !== undefined ? { activeSkillsV2 } : {}),
+      ...(planModeActive ? { planModeActive: true, planFilePath } : {}),
     };
     const system = deps.cache
       ? await deps.cache.get(buildInput, buildSystemPrompt)
