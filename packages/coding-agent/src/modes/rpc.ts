@@ -304,6 +304,15 @@ export type RpcContext = {
   onGetSubagent?: (args: {
     subagent_id: string;
   }) => Promise<{ subagent: import("../types.js").SubagentHandle }>;
+
+  /**
+   * S12b — reconstruct a previously-spawned subagent whose runtime instance
+   * was lost (crash-resume). The caller invokes this AFTER receiving a
+   * `subagent_resumable` event on `setThreadId` or runtime construction.
+   */
+  onResumeSubagent?: (args: {
+    subagent_id: string;
+  }) => Promise<{ subagent: import("../types.js").SubagentHandle }>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -975,6 +984,12 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
       if (!subagent_id) throw new Error('"subagent_id" is required');
       return ctx.onGetSubagent({ subagent_id });
+    },
+    async resume_subagent(args, ctx) {
+      requireGraphHook(ctx.onResumeSubagent, "resume_subagent");
+      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+      if (!subagent_id) throw new Error('"subagent_id" is required');
+      return ctx.onResumeSubagent({ subagent_id });
     },
 
     async permission_decide(args, ctx) {

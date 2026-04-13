@@ -363,6 +363,9 @@ export class AgentRuntime {
       this.deps.sessionStore,
       this.activeThreadId,
     );
+    // S12b — scan for orphan subagent_spawn entries (crash-resume). Emits
+    // `subagent_resumable` per orphan; populates `_resumableSubagents`.
+    this._scanForResumableSubagents(this.activeThreadId);
   }
 
   /**
@@ -524,6 +527,13 @@ export class AgentRuntime {
     // the same shape.
     this._activeTasks = reconstructTaskState(this.deps.sessionStore, next);
     this._lastEmittedCounts = null;
+    // S12b — re-scan for orphan subagent_spawn entries on the new thread.
+    // Drop any stale resumable slots bound to the previous thread so UIs
+    // don't see cross-thread ghosts.
+    for (const [id, slot] of this._resumableSubagents.entries()) {
+      if (slot.parent_thread_id !== next) this._resumableSubagents.delete(id);
+    }
+    this._scanForResumableSubagents(next);
   }
 
   /**
@@ -1917,6 +1927,296 @@ export class AgentRuntime {
   }
 
   /**
+   * S12b — orphan `subagent_spawn` entries discovered on
+   * construction / `setThreadId`. Populated by `_scanForResumableSubagents`;
+   * consumed by `resumeSubagent`. Not merged into `_subagents` until the
+   * caller explicitly reconstructs a runtime.
+   */
+  private readonly _resumableSubagents: Map<
+    string,
+    {
+      subagent_id: string;
+      subagent_thread_id: string;
+      parent_thread_id: string;
+      execution_mode: import("./types.js").SubagentExecutionMode;
+      agent_role: "subagent" | "coordinator";
+      prompt?: string;
+      tool_allowlist?: string[];
+      permission_mode?: import("./types.js").PermissionMode;
+      worktree_path?: string;
+      metadata?: Record<string, unknown>;
+      task_id?: string;
+      last_event_at?: string;
+    }
+  > = new Map();
+
+  /**
+   * S12b — walk the parent thread's SessionStore append log for
+   * `subagent_spawn` entries without a matching `subagent_end` or
+   * `subagent_aborted`. Each orphan gets (a) a slot in `_resumableSubagents`
+   * and (b) a `subagent_resumable` event on the parent emit. Does not
+   * auto-spawn — user/UI calls `resumeSubagent` to reconstruct a runtime.
+   */
+  private _scanForResumableSubagents(threadId: string): void {
+    if (!this.deps.sessionStore) return;
+    try {
+      const entries = this.deps.sessionStore.entries(threadId);
+      const terminated = new Set<string>();
+      for (const e of entries) {
+        if (e.kind === "subagent_end" || e.kind === "subagent_aborted") {
+          const sid = (e.payload as Record<string, unknown>).subagent_id;
+          if (typeof sid === "string") terminated.add(sid);
+        }
+      }
+      for (const e of entries) {
+        if (e.kind !== "subagent_spawn") continue;
+        const payload = e.payload as Record<string, unknown>;
+        const sid = typeof payload.subagent_id === "string" ? payload.subagent_id : null;
+        if (!sid || terminated.has(sid)) continue;
+        // Already live in this runtime — skip (crash-resume is for recovery
+        // across runtime instances).
+        if (this._subagents.has(sid) || this._resumableSubagents.has(sid)) continue;
+        const stid =
+          typeof payload.subagent_thread_id === "string" ? payload.subagent_thread_id : "";
+        const execRaw =
+          typeof payload.execution_mode === "string" ? payload.execution_mode : "sync";
+        const exec: import("./types.js").SubagentExecutionMode =
+          execRaw === "async" || execRaw === "worktree" || execRaw === "sync"
+            ? (execRaw as import("./types.js").SubagentExecutionMode)
+            : "sync";
+        const allow = Array.isArray(payload.tool_allowlist)
+          ? (payload.tool_allowlist as unknown[]).filter((v): v is string => typeof v === "string")
+          : undefined;
+        const pm = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined;
+        const prompt = typeof payload.prompt === "string" ? payload.prompt : undefined;
+        const wtPath = typeof payload.worktree_path === "string" ? payload.worktree_path : undefined;
+        const meta = (payload.metadata as Record<string, unknown> | undefined) ?? undefined;
+        const taskId = typeof payload.task_id === "string" ? payload.task_id : undefined;
+        const lastAt = e.created_at ? new Date(e.created_at).toISOString() : undefined;
+        const slot: {
+          subagent_id: string;
+          subagent_thread_id: string;
+          parent_thread_id: string;
+          execution_mode: import("./types.js").SubagentExecutionMode;
+          agent_role: "subagent" | "coordinator";
+          prompt?: string;
+          tool_allowlist?: string[];
+          permission_mode?: import("./types.js").PermissionMode;
+          worktree_path?: string;
+          metadata?: Record<string, unknown>;
+          task_id?: string;
+          last_event_at?: string;
+        } = {
+          subagent_id: sid,
+          subagent_thread_id: stid,
+          parent_thread_id: threadId,
+          execution_mode: exec,
+          agent_role: "subagent",
+        };
+        if (prompt !== undefined) slot.prompt = prompt;
+        if (allow !== undefined) slot.tool_allowlist = allow;
+        if (pm !== undefined) slot.permission_mode = pm as import("./types.js").PermissionMode;
+        if (wtPath !== undefined) slot.worktree_path = wtPath;
+        if (meta !== undefined) slot.metadata = meta;
+        if (taskId !== undefined) slot.task_id = taskId;
+        if (lastAt !== undefined) slot.last_event_at = lastAt;
+        this._resumableSubagents.set(sid, slot);
+        const ev: Record<string, unknown> = {
+          type: "subagent_resumable",
+          subagent_id: sid,
+          subagent_thread_id: stid,
+          needs_resume: true,
+        };
+        if (lastAt !== undefined) ev.last_event_at = lastAt;
+        this.deps.emit(ev as unknown as import("./modes/rpc.js").RpcEvent);
+      }
+    } catch {
+      /* best-effort — crash-resume is opportunistic */
+    }
+  }
+
+  /**
+   * S12b — reconstruct a child AgentRuntime for a previously-spawned
+   * subagent whose runtime instance was lost (crash-resume). Binds the new
+   * runtime to the subagent's original thread so the SessionStore lineage
+   * carries through. Returns a fresh handle (status: running).
+   */
+  async resumeSubagent(args: {
+    subagent_id: string;
+  }): Promise<import("./types.js").SubagentHandle> {
+    if (!this.deps.subagentFactory) {
+      throw new Error("ESUBAGENT_NOT_WIRED: runtime.resumeSubagent requires a subagentFactory dep");
+    }
+    const slot = this._resumableSubagents.get(args.subagent_id);
+    if (!slot) {
+      throw new Error(
+        `ESUBAGENT_NOT_RESUMABLE: no pending subagent with id ${args.subagent_id}`,
+      );
+    }
+    const { buildHandleMeta } = await import("./subagent/spawn.js");
+    const { createEventBridge } = await import("./subagent/event-bridge.js");
+
+    // Build event bridge so resumed subagent events bubble to the parent.
+    const turnEndWaiters: Array<() => void> = [];
+    const bridge = createEventBridge({
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      parentEmit: this.deps.emit,
+      onEvent: (event) => {
+        if ((event as { type?: string }).type === "turn_end") {
+          const waiters = turnEndWaiters.splice(0, turnEndWaiters.length);
+          for (const fn of waiters) {
+            try { fn(); } catch { /* */ }
+          }
+        }
+      },
+    });
+
+    const metaArgs: {
+      subagent_id: string;
+      subagent_thread_id: string;
+      parent_agent_id: string;
+      parent_thread_id: string;
+      agent_role: "subagent" | "coordinator";
+      execution_mode: import("./types.js").SubagentExecutionMode;
+      metadata?: Record<string, unknown>;
+      task_id?: string;
+    } = {
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      parent_thread_id: slot.parent_thread_id,
+      agent_role: slot.agent_role,
+      execution_mode: slot.execution_mode,
+    };
+    if (slot.metadata !== undefined) metaArgs.metadata = slot.metadata;
+    if (slot.task_id !== undefined) metaArgs.task_id = slot.task_id;
+    const meta = buildHandleMeta(metaArgs);
+    if (slot.worktree_path !== undefined) meta.worktree_path = slot.worktree_path;
+
+    // Terminal plumbing.
+    let terminalResolve:
+      | ((v: {
+          status: "completed" | "failed" | "aborted";
+          halt_reason?: string;
+          summary?: string;
+        }) => void)
+      | null = null;
+    const terminalPromise = new Promise<{
+      status: "completed" | "failed" | "aborted";
+      halt_reason?: string;
+      summary?: string;
+    }>((resolve) => {
+      terminalResolve = resolve;
+    });
+    const markTerminalFn = async (
+      status: "completed" | "failed" | "aborted",
+      halt_reason?: string,
+      summary?: string,
+    ): Promise<void> => {
+      const h = this._subagents.get(slot.subagent_id);
+      if (!h) return;
+      if (
+        h.meta.status === "completed" ||
+        h.meta.status === "failed" ||
+        h.meta.status === "aborted"
+      ) {
+        return;
+      }
+      h.meta.status = status;
+      h.meta.last_event_at = new Date().toISOString();
+      if (halt_reason !== undefined) h.meta.halt_reason = halt_reason;
+      if (summary !== undefined) h.meta.summary = summary;
+      if (this.deps.sessionStore) {
+        try {
+          this.deps.sessionStore.appendEntry({
+            thread_id: this.activeThreadId,
+            parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+            kind: status === "aborted" ? "subagent_aborted" : "subagent_end",
+            payload: {
+              subagent_id: slot.subagent_id,
+              subagent_thread_id: slot.subagent_thread_id,
+              status,
+              ...(halt_reason !== undefined ? { halt_reason } : {}),
+              ...(summary !== undefined ? { summary } : {}),
+              ended_at: Date.now(),
+              resumed: true,
+            },
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
+      this.deps.emit({
+        type: status === "aborted" ? "subagent_aborted" : "subagent_end",
+        subagent_id: slot.subagent_id,
+        subagent_thread_id: slot.subagent_thread_id,
+        status,
+        ...(halt_reason !== undefined ? { halt_reason } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+      });
+      bridge.detach();
+      for (const fn of h.cleanup) {
+        try { await fn(); } catch { /* */ }
+      }
+      terminalResolve?.({
+        status,
+        ...(halt_reason !== undefined ? { halt_reason } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+      });
+    };
+
+    const settings = this.deps.settings as import("./types.js").Settings;
+    const parentMode =
+      this.deps.permissionManager?.getMode()
+      ?? settings?.permissions?.mode
+      ?? "interactive";
+    const factoryReq: import("./subagent/spawn.js").SubagentSpawnRequest = {
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      parent_thread_id: slot.parent_thread_id,
+      agent_role: slot.agent_role,
+      execution_mode: slot.execution_mode,
+      settings,
+      tool_allowlist: slot.tool_allowlist ?? (this.deps.listParentTools?.() ?? []).slice(),
+      permission_rules_patch: [],
+      permission_mode: slot.permission_mode ?? parentMode,
+      prompt: slot.prompt ?? "",
+      parentEmit: bridge.subagentEmit,
+      onTerminal: (status, halt_reason, summary) => {
+        void markTerminalFn(status, halt_reason, summary);
+      },
+      timeout_ms: settings?.subagent?.default_timeout_ms ?? 600_000,
+    };
+
+    const factoryResult = await this.deps.subagentFactory(factoryReq);
+    this._subagents.set(slot.subagent_id, {
+      meta,
+      runtime: factoryResult.runtime,
+      cleanup: [factoryResult.cleanup],
+      terminalPromise,
+      markTerminal: markTerminalFn,
+      turnEndWaiters,
+    });
+    void factoryResult.runPromise.then(
+      (res) => markTerminalFn(res.status, res.halt_reason, res.summary),
+      (err) => markTerminalFn("failed", (err as Error).message ?? "factory_error"),
+    );
+    // Remove the resumable slot once we've successfully reconstructed.
+    this._resumableSubagents.delete(slot.subagent_id);
+    // Emit a spawn-like event so observers can rebuild lineage trees.
+    this.deps.emit({
+      type: "subagent_resumed",
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      execution_mode: slot.execution_mode,
+    });
+    return { ...meta };
+  }
+
+  /**
    * S12-minimal — walk the agent lineage from this runtime via the T2s
    * SessionStore CTE. Returns `[self, child, grandchild, ...]`; falls back
    * to `[self]` when no store is wired. Used by `abort()` to cascade and by
@@ -3025,6 +3325,11 @@ export function wireRpcContext(
     return { pruned: typeof r === "object" && r !== null && "pruned" in r ? Boolean((r as { pruned: unknown }).pruned) : true };
   };
   ctx.onGetSubagent = async (args) => ({ subagent: runtime.getSubagent(args) });
+  // S12b — crash-resume reconstruction RPC.
+  ctx.onResumeSubagent = async (args) => {
+    const sub = await runtime.resumeSubagent({ subagent_id: args.subagent_id });
+    return { subagent: sub };
+  };
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};
