@@ -21,6 +21,7 @@ import type {
   McpResourceDefinition,
   McpServerInfo,
   McpToolDefinition,
+  ServerRequestHandler,
 } from "./client.js";
 
 // Re-export the shared surface so existing call-sites that import from
@@ -38,6 +39,7 @@ export type {
   McpResourceDefinition,
   McpServerInfo,
   McpToolDefinition,
+  ServerRequestHandler,
 } from "./client.js";
 
 export interface McpStdioClientOpts {
@@ -67,8 +69,14 @@ export class McpStdioClient implements McpClient {
   private closed = false;
   private _initialized = false;
   private buf = Buffer.alloc(0);
+  /** Slice D — handler for server-originated requests. */
+  private serverRequestHandler: ServerRequestHandler | null = null;
 
   constructor(private readonly opts: McpStdioClientOpts) {}
+
+  setServerRequestHandler(handler: ServerRequestHandler | null): void {
+    this.serverRequestHandler = handler;
+  }
 
   get initialized(): boolean {
     return this._initialized;
@@ -239,7 +247,13 @@ export class McpStdioClient implements McpClient {
   }
 
   private onBody(body: string): void {
-    let msg: { id?: number; result?: unknown; error?: { message?: string } };
+    let msg: {
+      id?: number;
+      method?: string;
+      params?: unknown;
+      result?: unknown;
+      error?: { message?: string };
+    };
     try {
       msg = JSON.parse(body);
     } catch {
@@ -255,6 +269,12 @@ export class McpStdioClient implements McpClient {
       }
       return;
     }
+    // Slice D — server-originated request: id present + method present.
+    // Route to the registered handler; reply with result or error frame.
+    if (typeof msg.id === "number" && typeof msg.method === "string") {
+      void this.handleInboundRequest(msg.id, msg.method, msg.params);
+      return;
+    }
     if (typeof msg.id !== "number") return; // notification; nothing to correlate.
     const p = this.pending.get(msg.id);
     if (!p) return;
@@ -265,6 +285,33 @@ export class McpStdioClient implements McpClient {
       return;
     }
     p.resolve(msg.result);
+  }
+
+  private async handleInboundRequest(
+    id: number,
+    method: string,
+    params: unknown,
+  ): Promise<void> {
+    const handler = this.serverRequestHandler;
+    if (!handler) {
+      this.writeFrame({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `method_not_found: ${method}` },
+      });
+      return;
+    }
+    try {
+      const result = await handler(method, params);
+      this.writeFrame({ jsonrpc: "2.0", id, result: result ?? null });
+    } catch (e) {
+      const message = (e as Error).message ?? String(e);
+      this.writeFrame({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32000, message },
+      });
+    }
   }
 
   private request(method: string, params: unknown): Promise<unknown> {

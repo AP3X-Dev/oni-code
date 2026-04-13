@@ -168,6 +168,17 @@ export type RpcContext = {
     }>;
   }>;
   /**
+   * Slice D — resolve a server-issued elicitation prompt. The host (TUI /
+   * SDK) collected a response and is routing it back to the bridge,
+   * which forwards it as a JSON-RPC result to the originating server.
+   * Returns `{ ok: true }` on success or `{ error: "unknown_prompt_id" }`
+   * if the prompt has timed out or never existed.
+   */
+  onMcpElicitationResolve?: (args: {
+    prompt_id: string;
+    response: unknown;
+  }) => Promise<{ ok: true } | { error: "unknown_prompt_id" }>;
+  /**
    * S18 — tool-search RPC. Routes to the deferred-tool registry; returns
    * matching schemas and promotes them onto the active tool host.
    */
@@ -818,6 +829,15 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
         payload.arguments = args.arguments as Record<string, unknown>;
       }
       return ctx.onMcpGetPrompt(payload);
+    },
+    // Slice D — resolve a previously emitted elicitation prompt.
+    async mcp_elicitation_resolve(args, ctx) {
+      requireGraphHook(ctx.onMcpElicitationResolve, "mcp_elicitation_resolve");
+      const prompt_id = typeof args.prompt_id === "string" ? args.prompt_id : "";
+      if (!prompt_id) throw new Error('"prompt_id" is required');
+      // `response` is forwarded verbatim to the server. Callers may pass any
+      // JSON-serializable value (object, array, string, number, null).
+      return ctx.onMcpElicitationResolve({ prompt_id, response: args.response });
     },
     // S18 — tool-search RPC (routes to deferred-tool registry).
     async tool_search(args, ctx) {

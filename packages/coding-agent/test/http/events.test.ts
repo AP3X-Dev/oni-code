@@ -125,6 +125,7 @@ function describeKnown(e: KnownRuntimeEvent): string {
     case "subagent_end": return "subagent_end";
     case "subagent_worktree_finalizable": return "subagent_worktree_finalizable";
     case "scratchpad_written": return "scratchpad_written";
+    case "elicitation_prompt": return `elicitation_prompt:${e.server_id}:${e.prompt_id}`;
     default: {
       const _exhaustive: never = e;
       return _exhaustive;

@@ -28,6 +28,7 @@ import type {
   McpResourceContent,
   McpResourceDefinition,
   McpToolDefinition,
+  ServerRequestHandler,
 } from "./client.js";
 
 export interface McpHttpClientOpts {
@@ -56,8 +57,14 @@ export class McpHttpClient implements McpClient {
    * reconnection means a fresh handshake.
    */
   private sessionId: string | null = null;
+  /** Slice D — handler for server-originated requests received on SSE. */
+  private serverRequestHandler: ServerRequestHandler | null = null;
 
   constructor(private readonly opts: McpHttpClientOpts) {}
+
+  setServerRequestHandler(handler: ServerRequestHandler | null): void {
+    this.serverRequestHandler = handler;
+  }
 
   /** Test/diagnostic accessor for the captured session id. */
   get currentSessionId(): string | null {
@@ -204,15 +211,33 @@ export class McpHttpClient implements McpClient {
             if (line.startsWith("data:")) data += line.slice(5).replace(/^ /, "");
           }
           if (!data) continue;
-          let frame: { id?: number; result?: unknown; error?: { message?: string } };
+          let frame: {
+            id?: number;
+            method?: string;
+            params?: unknown;
+            result?: unknown;
+            error?: { message?: string };
+          };
           try {
             frame = JSON.parse(data) as typeof frame;
           } catch {
             // Skip malformed frames — could be a comment / heartbeat.
             continue;
           }
+          // Slice D — server-originated request: id present + method present.
+          // Route to handler asynchronously and POST the response back when it
+          // resolves; do NOT block SSE drain since the eventual response to
+          // our original request may still be queued behind further frames.
+          if (
+            typeof frame.id === "number" &&
+            typeof frame.method === "string" &&
+            frame.id !== requestId
+          ) {
+            void this.handleInboundRequest(frame.id, frame.method, frame.params);
+            continue;
+          }
           if (frame.id === undefined || frame.id !== requestId) {
-            // Server-originated notification — Slice D will route it.
+            // Notification (no id) or unrelated correlation — drop.
             continue;
           }
           if (frame.error) {
@@ -289,6 +314,45 @@ export class McpHttpClient implements McpClient {
    * 202 Accepted. Failures are swallowed — notifications are
    * fire-and-forget by design (RFC 2119 SHOULD on the server side).
    */
+  /**
+   * Slice D — inbound server-originated request. Resolved value is
+   * POSTed back to the same endpoint as a JSON-RPC `result`; thrown
+   * errors POST a JSON-RPC `error` frame. If no handler is registered,
+   * `method_not_found` is returned per JSON-RPC §5.1.
+   */
+  private async handleInboundRequest(id: number, method: string, params: unknown): Promise<void> {
+    const handler = this.serverRequestHandler;
+    let envelope: Record<string, unknown>;
+    if (!handler) {
+      envelope = {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `method_not_found: ${method}` },
+      };
+    } else {
+      try {
+        const result = await handler(method, params);
+        envelope = { jsonrpc: "2.0", id, result: result ?? null };
+      } catch (e) {
+        envelope = {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32000, message: (e as Error).message ?? String(e) },
+        };
+      }
+    }
+    if (this.closed) return;
+    try {
+      await fetch(this.opts.url, {
+        method: "POST",
+        body: JSON.stringify(envelope),
+        headers: this.buildHeaders(),
+      });
+    } catch {
+      /* server may have torn down — surface only if a future call fails */
+    }
+  }
+
   private async notify(method: string, params: unknown): Promise<void> {
     if (this.closed) return;
     const body = JSON.stringify({ jsonrpc: "2.0", method, params });
