@@ -34,6 +34,23 @@ export type BuildSystemPromptInput = {
   planModeActive?: boolean;
   /** S10 — resolved plan file path; shown in the banner. */
   planFilePath?: string;
+  /**
+   * S11 — active (non-terminal) task count surfaced from the task_counts
+   * state channel. When > 0, the builder injects an "Active Tasks" banner
+   * pointing at TaskList/TaskUpdate. Driven by `activeTaskBreakdown` for
+   * labelled counts; the cache key only factors `activeTaskCount` +
+   * `activeTaskInProgress` (see `system-prompt-cache.ts`) so finer churn
+   * doesn't force rebuilds.
+   */
+  activeTaskCount?: number;
+  /** S11 — breakdown for the banner text ({N} pending, {M} in progress). */
+  activeTaskBreakdown?: {
+    pending: number;
+    in_progress: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+  };
 };
 
 async function readIfExists(path: string): Promise<string | undefined> {
@@ -212,6 +229,25 @@ export async function buildSystemPrompt(input: BuildSystemPromptInput): Promise<
         "## Plan Mode Active",
         "",
         `You are currently in plan mode. Write-side tools (bash, edit_file, write_file) are RESTRICTED to the plan file at ${planPath}. Use read-side tools (read_file, grep, find, ls) freely to investigate. When the plan is complete, call \`ExitPlanMode\` with \`approved: true\` to proceed with execution, or \`approved: false\` to abandon.`,
+      ].join("\n"),
+    );
+  }
+
+  // Step 10c (S11): active tasks banner. Shown whenever the non-terminal
+  // task count is greater than zero so the model stays aware of its
+  // outstanding todo list.
+  const activeTaskCount = input.activeTaskCount ?? 0;
+  if (activeTaskCount > 0) {
+    const b = input.activeTaskBreakdown;
+    const pending = b?.pending ?? 0;
+    const inProgress = b?.in_progress ?? 0;
+    const completed = b?.completed ?? 0;
+    parts.push(
+      [
+        `## Active Tasks (${activeTaskCount})`,
+        "",
+        `${pending} pending, ${inProgress} in progress, ${completed} complete.`,
+        "Use TaskList to inspect, TaskUpdate to change status. Mark your current work in_progress before starting.",
       ].join("\n"),
     );
   }

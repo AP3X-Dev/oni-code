@@ -28,6 +28,12 @@ function fingerprint(input: BuildSystemPromptInput): string {
     // S10 — plan-mode banner: flips the rendered prompt; must force a rebuild.
     planModeActive: input.planModeActive === true,
     planFilePath: input.planFilePath ?? null,
+    // S11 — active-tasks banner. We only key on the non-terminal total +
+    // in_progress split so background bookkeeping (completed tick-up) doesn't
+    // force a rebuild every turn; flipping the pending → in_progress split
+    // DOES rebuild because the banner copy changes.
+    activeTaskCount: input.activeTaskCount ?? 0,
+    activeTaskInProgress: input.activeTaskBreakdown?.in_progress ?? 0,
   });
 }
 

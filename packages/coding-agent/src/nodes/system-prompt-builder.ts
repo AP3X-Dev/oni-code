@@ -81,6 +81,15 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
       ? state.settings.plan_mode?.plan_file_path ?? ".oni/plan.md"
       : undefined;
 
+    // S11 — active tasks banner. Non-terminal total drives visibility;
+    // breakdown provides the pending/in_progress/completed fill-in. When no
+    // task_counts channel is wired (older tests), both fields stay undefined
+    // and the banner is suppressed.
+    const tc = state.task_counts;
+    const activeTaskCount =
+      tc !== undefined ? tc.pending + tc.in_progress : 0;
+    const activeTaskBreakdown = tc;
+
     const buildInput = {
       cwd: runtimeCwd,
       configRoot: deps.configRoot,
@@ -92,6 +101,9 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
       thinkingLevel: effectiveThinking,
       ...(activeSkillsV2 !== undefined ? { activeSkillsV2 } : {}),
       ...(planModeActive ? { planModeActive: true, planFilePath } : {}),
+      ...(activeTaskCount > 0
+        ? { activeTaskCount, activeTaskBreakdown }
+        : {}),
     };
     const system = deps.cache
       ? await deps.cache.get(buildInput, buildSystemPrompt)
