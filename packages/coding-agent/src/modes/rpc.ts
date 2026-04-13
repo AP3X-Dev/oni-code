@@ -326,6 +326,47 @@ export type RpcContext = {
   onRunSwarm?: (
     args: import("../types.js").SwarmArgs,
   ) => Promise<import("../types.js").SwarmResult>;
+
+  /**
+   * S14 — supervisor-pattern coordinator. Wired to `runtime.startCoordinator`.
+   * Worker profiles resolve from `settings.coordinator.worker_profiles`.
+   * Lifecycle events (`coordinator_started`, `coordinator_completed`,
+   * `coordinator_failed`, `coordinator_aborted`, `coordinator_timed_out`,
+   * `coordinator_worker_backgrounded`, `scratchpad_written`) bubble via
+   * `ctx.emitEvent` from inside the runtime — no dedicated handler.
+   */
+  onStartCoordinator?: (
+    args: import("../types.js").CoordinatorArgs,
+  ) => Promise<import("../types.js").CoordinatorResult>;
+  /** S14 — read one scratchpad key or (key omitted) full snapshot. */
+  onScratchpadRead?: (args: {
+    coordinator_id: string;
+    key?: string;
+  }) => Promise<{ value: string | Record<string, string> }>;
+  /** S14 — overwrite a scratchpad key. */
+  onScratchpadWrite?: (args: {
+    coordinator_id: string;
+    key: string;
+    value: string;
+  }) => Promise<{ ok: boolean }>;
+  /** S14 — append to a scratchpad key. */
+  onScratchpadAppend?: (args: {
+    coordinator_id: string;
+    key: string;
+    value: string;
+  }) => Promise<{ ok: boolean }>;
+  /** S14 — delete a scratchpad key. */
+  onScratchpadDelete?: (args: {
+    coordinator_id: string;
+    key: string;
+  }) => Promise<{ deleted: boolean }>;
+  /** S14 — live snapshot of a coordinator's worker set. */
+  onListCoordinatorWorkers?: (args: {
+    coordinator_id: string;
+  }) => Promise<{
+    coordinator_id: string;
+    workers: import("../types.js").CoordinatorWorkerResult[];
+  }>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -1022,6 +1063,58 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
         throw new Error('"tasks" must be an array');
       }
       return ctx.onRunSwarm(args as unknown as import("../types.js").SwarmArgs);
+    },
+
+    // ----------------------------------------------------------- S14 coordinator
+    async start_coordinator(args, ctx) {
+      requireGraphHook(ctx.onStartCoordinator, "start_coordinator");
+      if (typeof args.brief !== "string" || args.brief.length === 0) {
+        throw new Error('"brief" is required');
+      }
+      if (!Array.isArray(args.workers) || args.workers.length === 0) {
+        throw new Error('"workers" must be a non-empty array');
+      }
+      return ctx.onStartCoordinator(args as unknown as import("../types.js").CoordinatorArgs);
+    },
+    async scratchpad_read(args, ctx) {
+      requireGraphHook(ctx.onScratchpadRead, "scratchpad_read");
+      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
+      if (!coordinator_id) throw new Error('"coordinator_id" is required');
+      const payload: { coordinator_id: string; key?: string } = { coordinator_id };
+      if (typeof args.key === "string") payload.key = args.key;
+      return ctx.onScratchpadRead(payload);
+    },
+    async scratchpad_write(args, ctx) {
+      requireGraphHook(ctx.onScratchpadWrite, "scratchpad_write");
+      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
+      const key = typeof args.key === "string" ? args.key : "";
+      const value = typeof args.value === "string" ? args.value : "";
+      if (!coordinator_id) throw new Error('"coordinator_id" is required');
+      if (!key) throw new Error('"key" is required');
+      return ctx.onScratchpadWrite({ coordinator_id, key, value });
+    },
+    async scratchpad_append(args, ctx) {
+      requireGraphHook(ctx.onScratchpadAppend, "scratchpad_append");
+      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
+      const key = typeof args.key === "string" ? args.key : "";
+      const value = typeof args.value === "string" ? args.value : "";
+      if (!coordinator_id) throw new Error('"coordinator_id" is required');
+      if (!key) throw new Error('"key" is required');
+      return ctx.onScratchpadAppend({ coordinator_id, key, value });
+    },
+    async scratchpad_delete(args, ctx) {
+      requireGraphHook(ctx.onScratchpadDelete, "scratchpad_delete");
+      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
+      const key = typeof args.key === "string" ? args.key : "";
+      if (!coordinator_id) throw new Error('"coordinator_id" is required');
+      if (!key) throw new Error('"key" is required');
+      return ctx.onScratchpadDelete({ coordinator_id, key });
+    },
+    async list_coordinator_workers(args, ctx) {
+      requireGraphHook(ctx.onListCoordinatorWorkers, "list_coordinator_workers");
+      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
+      if (!coordinator_id) throw new Error('"coordinator_id" is required');
+      return ctx.onListCoordinatorWorkers({ coordinator_id });
     },
 
     async permission_decide(args, ctx) {

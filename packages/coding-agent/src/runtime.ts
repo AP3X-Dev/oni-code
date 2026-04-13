@@ -3564,6 +3564,52 @@ export function wireRpcContext(
   };
   // S13 — multi-topology swarm orchestration RPC.
   ctx.onRunSwarm = async (args) => runtime.runSwarm(args);
+  // S14 — coordinator mode + scratchpad RPCs.
+  ctx.onStartCoordinator = async (args) => runtime.startCoordinator(args);
+  ctx.onListCoordinatorWorkers = async (args) => ({
+    coordinator_id: args.coordinator_id,
+    workers: runtime.listCoordinatorWorkers({ coordinator_id: args.coordinator_id }),
+  });
+  ctx.onScratchpadRead = async (args) => {
+    const sp = runtime.getScratchpad(args.coordinator_id);
+    if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    if (args.key !== undefined) {
+      return { value: sp.read(args.key) };
+    }
+    return { value: sp.snapshot() };
+  };
+  ctx.onScratchpadWrite = async (args) => {
+    const sp = runtime.getScratchpad(args.coordinator_id);
+    if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    sp.write(args.key, args.value);
+    (runtime as unknown as { deps: { emit: (e: unknown) => void } }).deps.emit({
+      type: "scratchpad_written",
+      coordinator_id: args.coordinator_id,
+      key: args.key,
+      bytes: sp.size().bytes,
+      op: "write",
+    } as unknown as import("./modes/rpc.js").RpcEvent);
+    return { ok: true };
+  };
+  ctx.onScratchpadAppend = async (args) => {
+    const sp = runtime.getScratchpad(args.coordinator_id);
+    if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    sp.append(args.key, args.value);
+    (runtime as unknown as { deps: { emit: (e: unknown) => void } }).deps.emit({
+      type: "scratchpad_written",
+      coordinator_id: args.coordinator_id,
+      key: args.key,
+      bytes: sp.size().bytes,
+      op: "append",
+    } as unknown as import("./modes/rpc.js").RpcEvent);
+    return { ok: true };
+  };
+  ctx.onScratchpadDelete = async (args) => {
+    const sp = runtime.getScratchpad(args.coordinator_id);
+    if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    const deleted = sp.delete(args.key);
+    return { deleted };
+  };
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};

@@ -321,6 +321,96 @@ describe("runRpcServer — stream loop", () => {
     expect(resp?.error).toContain("topology");
   });
 
+  it("S14 — start_coordinator dispatches to ctx.onStartCoordinator", async () => {
+    const cap = captureSink();
+    const ctx = makeCtx(fs.store);
+    let received: unknown = null;
+    ctx.onStartCoordinator = async (args) => {
+      received = args;
+      return {
+        coordinator_id: "coord_test",
+        status: "completed",
+        workers: [
+          { index: 0, profile: "researcher", subagent_id: "sa_1", status: "completed" },
+        ],
+        scratchpad_final: {},
+        duration_ms: 1,
+      };
+    };
+    await runRpcServer({
+      stdin: lines([
+        JSON.stringify({
+          id: "1",
+          type: "start_coordinator",
+          brief: "B",
+          workers: [{ profile: "researcher", prompt: "r" }],
+        }),
+      ]),
+      stdout: cap.sink,
+      ctx,
+    });
+    const out = cap.lines();
+    const resp = out.find((l) => l.id === "1") as RpcResponse | undefined;
+    expect(resp?.success).toBe(true);
+    expect((resp?.data as { coordinator_id: string }).coordinator_id).toBe("coord_test");
+    expect((received as { brief: string }).brief).toBe("B");
+  });
+
+  it("S14 — scratchpad_read / write / append / delete dispatch to ctx callbacks", async () => {
+    const cap = captureSink();
+    const ctx = makeCtx(fs.store);
+    const calls: string[] = [];
+    ctx.onScratchpadRead = async (args) => {
+      calls.push(`read:${args.coordinator_id}:${args.key ?? "*"}`);
+      return { value: "hello" };
+    };
+    ctx.onScratchpadWrite = async (args) => {
+      calls.push(`write:${args.coordinator_id}:${args.key}`);
+      return { ok: true };
+    };
+    ctx.onScratchpadAppend = async (args) => {
+      calls.push(`append:${args.coordinator_id}:${args.key}`);
+      return { ok: true };
+    };
+    ctx.onScratchpadDelete = async (args) => {
+      calls.push(`delete:${args.coordinator_id}:${args.key}`);
+      return { deleted: true };
+    };
+    await runRpcServer({
+      stdin: lines([
+        JSON.stringify({ id: "1", type: "scratchpad_write", coordinator_id: "c", key: "k", value: "v" }),
+        JSON.stringify({ id: "2", type: "scratchpad_append", coordinator_id: "c", key: "k", value: "x" }),
+        JSON.stringify({ id: "3", type: "scratchpad_read", coordinator_id: "c", key: "k" }),
+        JSON.stringify({ id: "4", type: "scratchpad_delete", coordinator_id: "c", key: "k" }),
+      ]),
+      stdout: cap.sink,
+      ctx,
+    });
+    expect(calls).toEqual(["write:c:k", "append:c:k", "read:c:k", "delete:c:k"]);
+  });
+
+  it("S14 — list_coordinator_workers dispatches to ctx callback", async () => {
+    const cap = captureSink();
+    const ctx = makeCtx(fs.store);
+    ctx.onListCoordinatorWorkers = async (args) => ({
+      coordinator_id: args.coordinator_id,
+      workers: [{ index: 0, profile: "researcher", subagent_id: "sa_1", status: "completed" }],
+    });
+    await runRpcServer({
+      stdin: lines([
+        JSON.stringify({ id: "1", type: "list_coordinator_workers", coordinator_id: "coord_X" }),
+      ]),
+      stdout: cap.sink,
+      ctx,
+    });
+    const out = cap.lines();
+    const resp = out.find((l) => l.id === "1") as RpcResponse | undefined;
+    expect(resp?.success).toBe(true);
+    const data = resp?.data as { coordinator_id: string; workers: unknown[] };
+    expect(data.coordinator_id).toBe("coord_X");
+    expect(data.workers).toHaveLength(1);
+  });
+
   it("emits agent_start/agent_end bookends and processes multiple commands in order", async () => {
     const cap = captureSink();
     const ctx = makeCtx(fs.store);
