@@ -282,6 +282,12 @@ export class AgentRuntime {
        */
       toolHost?: import("./tool-host.js").ToolHost;
       /**
+       * S18 — deferred-tool registry. When provided alongside a `toolHost`,
+       * the `onToolSearch` RPC hook is wired; `ToolSearch` can promote
+       * deferred tools onto the live host.
+       */
+      deferredTools?: import("./tools/deferred-registry.js").DeferredToolRegistry;
+      /**
        * S09 — permission manager, used by `resume({strategy:"retry_tool"})`
        * to re-run the S05 evaluate() gate fresh (OQ-3). When absent, retry
        * skips the gate (legacy tests).
@@ -414,6 +420,16 @@ export class AgentRuntime {
 
   get bashRegistry(): BackgroundBashRegistry {
     return this._bashRegistry;
+  }
+
+  /** S18 — deferred-tool registry. Present when wired via deps. */
+  get deferredTools(): import("./tools/deferred-registry.js").DeferredToolRegistry | undefined {
+    return this.deps.deferredTools;
+  }
+
+  /** S18 — live tool host. Present when wired via deps (used as ToolSearch promotion target). */
+  get toolHost(): import("./tool-host.js").ToolHost | undefined {
+    return this.deps.toolHost;
   }
 
   /** S02 — working directory; default used by test_command when settings.edit.test_cwd is null. */
@@ -3627,6 +3643,66 @@ export function wireRpcContext(
     if (args.signal) opts.signal = args.signal;
     return runtime.bashRegistry.kill(args.task_id, opts);
   };
+  // S18 — tool_search RPC. Only wired when both a deferred registry and a
+  // tool host are present on the runtime.
+  if (runtime.deferredTools && runtime.toolHost) {
+    const registry = runtime.deferredTools;
+    const host = runtime.toolHost;
+    ctx.onToolSearch = async (args) => {
+      const query = args.query;
+      const max_results = Math.max(1, Math.min(25, args.max_results ?? 5));
+      const tools: Array<{
+        name: string;
+        description: string;
+        parameters: Record<string, unknown>;
+        score?: number;
+      }> = [];
+      const missing: string[] = [];
+      if (query.toLowerCase().startsWith("select:")) {
+        const names = query
+          .slice("select:".length)
+          .split(",")
+          .map((n) => n.trim())
+          .filter((n) => n.length > 0);
+        for (const name of names) {
+          const d = registry.get(name);
+          if (d) {
+            tools.push({
+              name: d.name,
+              description: d.description,
+              parameters: d.parameters,
+              score: 1,
+            });
+          } else {
+            missing.push(name);
+          }
+        }
+        tools.splice(max_results);
+      } else {
+        const hits = registry.search(query, { max_results });
+        for (const h of hits) {
+          tools.push({
+            name: h.name,
+            description: h.description,
+            parameters: h.parameters,
+            score: h.score,
+          });
+        }
+      }
+      const promoted: string[] = [];
+      for (const t of tools) {
+        if (registry.promote(t.name, host)) promoted.push(t.name);
+      }
+      const result: {
+        tools: typeof tools;
+        missing?: string[];
+        promoted: string[];
+      } = { tools, promoted };
+      if (missing.length > 0) result.missing = missing;
+      return result;
+    };
+  }
+
   // S17 — cursor-based tail + optional follow on a background bash task.
   ctx.onMonitorBashTask = async (args) => {
     const task_id = args.task_id;
