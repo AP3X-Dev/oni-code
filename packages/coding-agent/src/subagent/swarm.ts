@@ -128,6 +128,16 @@ function emit(parent: AgentRuntime, event: RpcEvent): void {
   }
 }
 
+/** Pick the lifecycle event-type for a swarm aggregate status. */
+function endEventType(
+  status: "completed" | "failed" | "aborted" | "timed_out",
+): "swarm_completed" | "swarm_failed" | "swarm_aborted" | "swarm_timed_out" {
+  if (status === "completed") return "swarm_completed";
+  if (status === "aborted") return "swarm_aborted";
+  if (status === "timed_out") return "swarm_timed_out";
+  return "swarm_failed";
+}
+
 async function spawnAndTrack(
   parent: AgentRuntime,
   task: SwarmTaskSpec,
@@ -230,7 +240,7 @@ async function runFanOut(
     duration_ms: Date.now() - startedAt,
   };
   emit(parent, {
-    type: status === "completed" ? "swarm_completed" : "swarm_failed",
+    type: endEventType(status),
     swarm_id,
     status,
     ...(status !== "completed" ? { reason: status } : {}),
@@ -275,7 +285,7 @@ async function runSequential(
   };
   if (final_summary !== undefined) result.final_summary = final_summary;
   emit(parent, {
-    type: status === "completed" ? "swarm_completed" : "swarm_failed",
+    type: endEventType(status),
     swarm_id,
     status,
     ...(status !== "completed" ? { reason: status } : {}),
@@ -419,7 +429,7 @@ async function runRace(
     }
   }
   emit(parent, {
-    type: aggStatus === "completed" ? "swarm_completed" : "swarm_failed",
+    type: endEventType(aggStatus),
     swarm_id,
     status: aggStatus,
     ...(aggStatus !== "completed" ? { reason: aggStatus } : {}),
@@ -513,7 +523,7 @@ async function runDebate(
   };
   if (final_summary !== undefined) result.final_summary = final_summary;
   emit(parent, {
-    type: status === "completed" ? "swarm_completed" : "swarm_failed",
+    type: endEventType(status),
     swarm_id,
     status,
     winner_index,
@@ -564,13 +574,12 @@ export async function runSwarm(
   });
 
   // Install an abort listener — when the parent runtime aborts during the
-  // swarm, we propagate `aborted` status. The parent already cascades
-  // abort to direct-child subagents in `runtime.abort()`, so we mostly
-  // need to fold the result.
-  const abortDetector = (parent as unknown as {
-    abortController?: { signal?: { aborted?: boolean } };
-  }).abortController;
-  const initiallyAborted = abortDetector?.signal?.aborted === true;
+  // swarm, we propagate `aborted` status. The parent's `abort()` cascades
+  // to children already in `_subagents`, but a swarm worker spawned BETWEEN
+  // abort() and Promise registration still races. Using
+  // `registerAbortListener` makes the abort fire deterministically.
+  const initiallyAborted =
+    (parent as unknown as { isAborted: boolean }).isAborted === true;
   if (initiallyAborted) {
     const result: SwarmResult = {
       swarm_id,
@@ -622,30 +631,23 @@ export async function runSwarm(
   const timeoutP = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), swarmTimeoutMs);
   });
-  // Watch for parent abort during the swarm body — poll the abort signal.
-  let abortPollTimer: ReturnType<typeof setTimeout> | null = null;
+  // S13 — register a proper abort listener on the parent runtime; fires
+  // synchronously inside `runtime.abort()`. Avoids the race window where a
+  // worker spawn is in flight (not yet in _subagents) when abort() is called.
+  let abortResolve: (() => void) | null = null;
   const abortP = new Promise<"aborted">((resolve) => {
-    const checkAbort = (): void => {
-      if (abortDetector?.signal?.aborted === true) {
-        resolve("aborted");
-        return;
-      }
-      abortPollTimer = setTimeout(checkAbort, 10);
-    };
-    checkAbort();
+    abortResolve = () => resolve("aborted");
+  });
+  const unregisterAbort = (parent as unknown as {
+    registerAbortListener: (fn: () => void) => () => void;
+  }).registerAbortListener(() => {
+    abortResolve?.();
   });
   const stopAbortPoll = (): void => {
-    if (abortPollTimer) {
-      clearTimeout(abortPollTimer);
-      abortPollTimer = null;
-    }
+    unregisterAbort();
   };
   const bodyP = runBody();
-  const outcome = await Promise.race([
-    bodyP,
-    timeoutP,
-    abortP,
-  ]);
+  const outcome = await Promise.race([bodyP, timeoutP, abortP]);
   if (timer) clearTimeout(timer);
   stopAbortPoll();
   if (outcome === "timeout" || outcome === "aborted") {

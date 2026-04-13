@@ -1011,6 +1011,7 @@ export class AgentRuntime {
   }
 
   abort(): void {
+    this._isAborted = true;
     if (this.abortController && !this.abortController.signal.aborted) {
       this.abortController.abort();
     }
@@ -1054,7 +1055,23 @@ export class AgentRuntime {
       void handle.markTerminal("aborted", "parent_abort");
       void id; // silence unused
     }
+    // S13 — fire any registered abort listeners (used by `runSwarm` so
+    // mid-swarm aborts propagate even when the abort fires DURING a
+    // worker spawn — i.e. before the worker handle is in `_subagents`).
+    for (const fn of this._abortListeners) {
+      try { fn(); } catch { /* */ }
+    }
   }
+
+  /** S13 — register a callback fired on every `runtime.abort()`. Returns an unsubscribe fn. */
+  registerAbortListener(fn: () => void): () => void {
+    this._abortListeners.add(fn);
+    return () => { this._abortListeners.delete(fn); };
+  }
+  /** S13 — true after any `runtime.abort()` call this lifetime. */
+  get isAborted(): boolean { return this._isAborted; }
+  private _isAborted = false;
+  private readonly _abortListeners: Set<() => void> = new Set();
 
   /**
    * S05 — register a pending permission prompt and await its resolution.
