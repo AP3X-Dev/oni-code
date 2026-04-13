@@ -67,8 +67,16 @@ export type ToolResult =
 // Permissions (S05)
 // ---------------------------------------------------------------------------
 
-/** Where a rule was loaded from. Evaluation walks these in the listed order. */
-export type RuleSource = "cli" | "local" | "project" | "user" | "managed" | "builtin";
+/**
+ * Where a rule was loaded from. Evaluation walks these in the listed order.
+ *
+ * S12a — `"spawn"` is added for subagent forks: `PermissionManager.fork`
+ * appends `rules_patch` into a dedicated `spawn` bucket that sits between
+ * `cli` and `local` in precedence. Spawn rules cannot widen parent scope
+ * (enforced by `fork` — mode narrowing only; appended rules may only add
+ * constraints, effect evaluation already honors first-match-wins).
+ */
+export type RuleSource = "cli" | "spawn" | "local" | "project" | "user" | "managed" | "builtin";
 
 /** Permission mode set on `settings.permissions.mode`. */
 export type PermissionMode = "auto" | "interactive" | "plan" | "deny" | "allow";

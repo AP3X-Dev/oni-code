@@ -63,6 +63,20 @@ export interface HooksEngineOpts {
 export interface HooksEngine {
   run(event: HookEventName, payload: HookPayload): Promise<HookDispatchResult>;
   list(event?: HookEventName): Array<{ event: HookEventName; name: string; spec: HookSpec }>;
+  /**
+   * S12a — produce a new HooksEngine for a subagent runtime. By default the
+   * fork inherits the parent's `getSettings` so hook config stays reactive
+   * across hot-reload. Pass `{ inherit: false }` to return an engine whose
+   * settings report no hooks (empty events map). Callers may override
+   * `emit`, `emitDirect`, and `runShellCommand` to point at the child
+   * runtime's wires — defaults reuse the parent's hooks.
+   */
+  fork(overrides?: {
+    inherit?: boolean;
+    emit?: HooksEngineOpts["emit"];
+    emitDirect?: HooksEngineOpts["emitDirect"];
+    runShellCommand?: HooksEngineOpts["runShellCommand"];
+  }): HooksEngine;
 }
 
 // ---------------------------------------------------------------------------
@@ -271,5 +285,26 @@ export function createHooksEngine(opts: HooksEngineOpts): HooksEngine {
     return result;
   }
 
-  return { run: runImpl, list: listImpl };
+  function forkImpl(overrides?: {
+    inherit?: boolean;
+    emit?: HooksEngineOpts["emit"];
+    emitDirect?: HooksEngineOpts["emitDirect"];
+    runShellCommand?: HooksEngineOpts["runShellCommand"];
+  }): HooksEngine {
+    const inherit = overrides?.inherit !== false;
+    const childGetSettings: HooksEngineOpts["getSettings"] = inherit
+      ? opts.getSettings
+      : () => {
+          const s = opts.getSettings();
+          return { ...s, hooks: { ...(s.hooks ?? {}), events: {} as Settings["hooks"]["events"] } };
+        };
+    return createHooksEngine({
+      getSettings: childGetSettings,
+      emit: overrides?.emit ?? opts.emit,
+      emitDirect: overrides?.emitDirect ?? opts.emitDirect,
+      runShellCommand: overrides?.runShellCommand ?? opts.runShellCommand,
+    });
+  }
+
+  return { run: runImpl, list: listImpl, fork: forkImpl };
 }
