@@ -86,6 +86,8 @@ describe("codingAgentChannels", () => {
         "skill_depth",
         "skills",
         "subagent_brief",
+        "subagents_running",
+        "subagents_total",
         "system_prompt",
         "task_counts",
         "thinking_level",

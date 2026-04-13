@@ -195,6 +195,29 @@ export function defaultSettings(): Settings {
       cancel_subagent_tasks_on_parent_abort: true,
     },
 
+    // S12 — subagent foundation defaults. Enabled by default; caps match
+    // PRP OQ-5 (depth 3) and PRP §settings (5 concurrent). Sync-mode auto-
+    // background timer matches CC-9 (15_000ms). Default-strip set prevents
+    // recursive spawn + plan-mode meta-tools from leaking into subagents
+    // unless the caller opts back in via tool_allowlist.
+    subagent: {
+      enabled: true,
+      max_concurrent_direct: 5,
+      max_lineage_depth: 3,
+      default_timeout_ms: 600_000,
+      default_auto_background_ms: 15_000,
+      send_message_wait_ms: 120_000,
+      inherit_hooks: true,
+      inherit_permissions: true,
+      strip_tools_by_default: [
+        "SpawnSubagent",
+        "EnterPlanMode",
+        "ExitPlanMode",
+      ],
+      worktree_base_path: ".oni/worktrees",
+      worktree_auto_prune_on_merge: false,
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",
