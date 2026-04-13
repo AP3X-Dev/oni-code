@@ -3465,6 +3465,8 @@ export function wireRpcContext(
     const sub = await runtime.resumeSubagent({ subagent_id: args.subagent_id });
     return { subagent: sub };
   };
+  // S13 — multi-topology swarm orchestration RPC.
+  ctx.onRunSwarm = async (args) => runtime.runSwarm(args);
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};
