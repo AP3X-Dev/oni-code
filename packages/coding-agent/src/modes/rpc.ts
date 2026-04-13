@@ -172,6 +172,23 @@ function requireGraphHook(hook: unknown, name: string): asserts hook is (...args
   }
 }
 
+/**
+ * S08 — walk the thread's entries newest-first and return the last
+ * `compaction` entry, or null if none. `SessionStore.entries` returns
+ * oldest-first; we reverse-iterate without building a new array.
+ */
+function findLastCompactionEntry(
+  store: SessionStore,
+  threadId: string,
+): import("../types.js").SessionEntry | null {
+  const entries = store.entries(threadId);
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e && e.kind === "compaction") return e;
+  }
+  return null;
+}
+
 export function createRpcHandlers(): Record<string, RpcHandler> {
   return {
     async get_commands() {
@@ -332,7 +349,54 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       requireGraphHook(ctx.onCompact, "compact");
       const custom = typeof args.custom_instructions === "string" ? args.custom_instructions : undefined;
       await ctx.onCompact(custom);
-      return { compacted: true };
+      // S08 — extended return shape: surface the most recent compaction
+      // entry's restored files + escalation level when a session is active.
+      const threadId = ctx.currentSessionId;
+      const last = threadId ? findLastCompactionEntry(ctx.sessionStore, threadId) : null;
+      return {
+        compacted: true,
+        thread_id: threadId ?? null,
+        summary: last?.payload.summary ?? null,
+        restored_files: (last?.payload.restored_files as unknown) ?? [],
+        escalation_level: (last?.payload.escalation_level as number | undefined) ?? 0,
+      };
+    },
+    // S08 — lightweight inspector for UIs / hook scripts. Returns the most
+    // recent compaction entry's metadata plus a truncated summary preview.
+    async get_compaction_status(args, ctx) {
+      const threadId = (typeof args.thread_id === "string" && args.thread_id.length > 0)
+        ? args.thread_id
+        : ctx.currentSessionId;
+      if (!threadId) {
+        return {
+          last_compaction_at: null,
+          summary_preview: null,
+          escalation_level: 0,
+          restore_files_count: 0,
+        };
+      }
+      const last = findLastCompactionEntry(ctx.sessionStore, threadId);
+      if (!last) {
+        return {
+          last_compaction_at: null,
+          summary_preview: null,
+          escalation_level: 0,
+          restore_files_count: 0,
+        };
+      }
+      const summary = typeof last.payload.summary === "string" ? last.payload.summary : "";
+      const restored = Array.isArray(last.payload.restored_files)
+        ? (last.payload.restored_files as unknown[]).length
+        : 0;
+      const level = typeof last.payload.escalation_level === "number"
+        ? last.payload.escalation_level
+        : 0;
+      return {
+        last_compaction_at: last.created_at,
+        summary_preview: summary.slice(0, 200),
+        escalation_level: level,
+        restore_files_count: restored,
+      };
     },
     // S02 — explicit rollback of the current (or named) turn's ledger.
     async rollback_turn(args, ctx) {

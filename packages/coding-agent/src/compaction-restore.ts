@@ -76,15 +76,13 @@ export function selectRestoreFiles(
     if (b.at !== a.at) return b.at - a.at;
     return ka.localeCompare(kb);
   });
+  // Select by topK ordering only. Byte-budget enforcement is done at
+  // build time where we have actual on-disk sizes; selecting based on
+  // worst-case per-file caps would under-pick when files are small
+  // relative to the cap (which is the norm for real source files).
   const picked: FreshnessEntry[] = [];
-  let bytesUsed = 0;
   for (const [key, e] of entries) {
     if (picked.length >= opts.topK) break;
-    // Drop once we've already filled the bytes budget — higher-ranked
-    // picks get first dibs. Per-file truncation at read time enforces the
-    // per-file cap independently (so a 100KB budget can hold ~3 × 32KB
-    // files even if perFileMaxBytes is 32KB).
-    if (bytesUsed >= opts.bytesBudget) break;
     // Attach the resolved path on the returned shape so callers don't have
     // to re-parse the key. We use a shallow clone + a `__path` field for
     // internal use; buildRestoredMessages reads it via `pathFromKey` on the
@@ -93,7 +91,6 @@ export function selectRestoreFiles(
     // + the `path` injected on `FreshnessEntry` below.
     (e as FreshnessEntry & { __key?: string }).__key = key;
     picked.push(e);
-    bytesUsed += opts.perFileMaxBytes;
   }
   return picked;
 }
@@ -128,6 +125,7 @@ export async function buildRestoredMessages(
   const entries: RestoredFileEntry[] = [];
   const skipped: RestoreSkip[] = [];
   let idx = 0;
+  let bytesUsed = 0;
   for (const f of files) {
     const key = (f as FreshnessEntry & { __key?: string }).__key ?? "";
     const path = pathFromKey(key);
@@ -142,7 +140,16 @@ export async function buildRestoredMessages(
       skipped.push({ path, reason: "missing" });
       continue;
     }
-    const cap = Math.min(buf.length, opts.perFileMaxBytes);
+    // Budget enforcement: if we've already filled the budget, skip trailing
+    // entries (lowest-ranked drop first since input is rank-ordered).
+    if (bytesUsed >= opts.bytesBudget) {
+      skipped.push({ path, reason: "over_budget" });
+      continue;
+    }
+    // Per-file cap, further clipped by remaining budget so the last pick
+    // doesn't push cumulative usage past the total.
+    const remaining = opts.bytesBudget - bytesUsed;
+    const cap = Math.min(buf.length, opts.perFileMaxBytes, remaining);
     const head = buf.subarray(0, cap).toString("utf8");
     const toolCallId = `restore-${idx}`;
     const content =
@@ -162,6 +169,7 @@ export async function buildRestoredMessages(
       tool_call_id: toolCallId,
       reason: "read",
     });
+    bytesUsed += head.length;
     idx += 1;
   }
   return { messages, entries, skipped };

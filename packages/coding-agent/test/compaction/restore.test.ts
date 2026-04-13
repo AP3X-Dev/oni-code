@@ -33,16 +33,16 @@ describe("selectRestoreFiles", () => {
     expect(picked.map((p) => p.at)).toEqual([300, 200]);
   });
 
-  it("respects the bytes budget by dropping the lowest-ranked when total exceeds cap", () => {
-    // With per-file cap 100 and budget 150, only the top 1.5 files worth
-    // fits — we drop the lowest.
+  it("selects by topK ordering; budget enforcement is deferred to build time", () => {
+    // Selection is rank-only in S08 — actual byte enforcement happens in
+    // `buildRestoredMessages` where the on-disk size is known.
     const freshness: Record<string, FreshnessEntry> = {
       "a:/x/a.ts": entry("a", "/x/a.ts", 100),
       "a:/x/b.ts": entry("a", "/x/b.ts", 300),
       "a:/x/c.ts": entry("a", "/x/c.ts", 200),
     };
     const picked = selectRestoreFiles(freshness, 0, {
-      topK: 3,
+      topK: 2,
       perFileMaxBytes: 100,
       bytesBudget: 150,
     });
@@ -113,6 +113,29 @@ describe("buildRestoredMessages", () => {
     const snippetMatch = /<snippet[^>]*>([\s\S]*?)<\/snippet>/.exec(content);
     expect(snippetMatch).not.toBeNull();
     expect(snippetMatch![1]!.length).toBeLessThanOrEqual(100);
+  });
+
+  it("drops lowest-ranked with over_budget reason when cumulative bytes exceed budget", async () => {
+    const freshness: Record<string, FreshnessEntry> = {
+      "a:/x/a.ts": entry("a", "/x/a.ts", 100),
+      "a:/x/b.ts": entry("a", "/x/b.ts", 300),
+      "a:/x/c.ts": entry("a", "/x/c.ts", 200),
+    };
+    const picked = selectRestoreFiles(freshness, 0, {
+      topK: 3,
+      perFileMaxBytes: 100,
+      bytesBudget: 150,
+    });
+    const { entries, skipped } = await buildRestoredMessages(
+      picked,
+      { topK: 3, perFileMaxBytes: 100, bytesBudget: 150 },
+      async () => Buffer.from("y".repeat(100)),
+    );
+    // 1st uses 100 bytes, 2nd clipped to 50 bytes (remaining = 50),
+    // 3rd dropped because bytesUsed (150) is already at budget.
+    expect(entries.map((e) => e.bytes)).toEqual([100, 50]);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.reason).toBe("over_budget");
   });
 
   it("emits a skip entry when readFile returns null", async () => {

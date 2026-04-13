@@ -22,6 +22,19 @@ function baseState(partial: Partial<CodingAgentState> = {}): CodingAgentState {
     aborted: false,
     turn_index: 1,
     overflow_attempted: false,
+    model: "",
+    thinking_level: "",
+    agent_role: "root",
+    agent_id: "agent-test",
+    parent_agent_id: null,
+    turn_count: 0,
+    halt_reason: null,
+    halt_detail: null,
+    file_freshness: {},
+    skill_depth: 0,
+    compact_escalation_level: 0,
+    subagent_brief: null,
+    coordinator_brief: null,
     ...partial,
   };
 }
@@ -94,8 +107,8 @@ describe("compaction node — G13a: CompactionEntry persistence", () => {
   });
 });
 
-describe("compaction node — G13a: overflow retry budget", () => {
-  it("second consecutive overflow → aborts, no LLM call", async () => {
+describe("compaction node — S08 escalation ladder (supersedes G13a)", () => {
+  it("first overflow at level 0 → compacts; patch records escalation level 1, no compaction_escalated event", async () => {
     let driverCalls = 0;
     const driver = new (class {
       async *stream() {
@@ -109,35 +122,53 @@ describe("compaction node — G13a: overflow retry budget", () => {
       modelName: "mock",
       thinkingLevel: "off",
     });
-    // First overflow compaction (normal path).
-    const patch1 = await node(
-      baseState({ compact_reason: "overflow", overflow_attempted: false, messages: [msg("a", "x".repeat(500))] }),
+    const patch = await node(
+      baseState({ compact_reason: "overflow", compact_escalation_level: 0, messages: [msg("a", "x".repeat(500))] }),
       {},
     );
-    expect(patch1.overflow_attempted).toBe(true);
-    expect(patch1.aborted).toBeUndefined();
+    expect(patch.compact_escalation_level).toBe(1);
+    expect(patch.halt_reason).toBeFalsy();
     expect(driverCalls).toBe(1);
-
-    // Second overflow with the flag set — must abort and skip the summarizer.
-    const patch2 = await node(
-      baseState({ compact_reason: "overflow", overflow_attempted: true, messages: [msg("a", "x".repeat(500))] }),
-      {},
-    );
-    expect(patch2.aborted).toBe(true);
-    expect(patch2.compact_needed).toBe(false);
-    expect(driverCalls).toBe(1); // no second driver call
   });
 
-  it("non-overflow compactions don't mark overflow_attempted", async () => {
+  it("level 3 → level 4 aborts; halt_reason set; no driver call", async () => {
+    let driverCalls = 0;
+    const driver = new (class {
+      async *stream() {
+        driverCalls += 1;
+        yield { type: "text_delta" as const, text: "s" };
+        yield { type: "stop" as const, reason: "end_turn" as const };
+      }
+    })();
+    const node = makeCompactionNode({
+      driver,
+      modelName: "mock",
+      thinkingLevel: "off",
+    });
+    const patch = await node(
+      baseState({
+        compact_reason: "overflow",
+        compact_escalation_level: 3,
+        messages: [msg("a", "x".repeat(500))],
+      }),
+      {},
+    );
+    expect(patch.halt_reason).toBe("overflow_after_compact");
+    expect(patch.compact_needed).toBe(false);
+    expect(driverCalls).toBe(0);
+  });
+
+  it("non-overflow compactions don't bump escalation level", async () => {
     const node = makeCompactionNode({
       driver: new MockDriver([[{ type: "text_delta", text: "s" }, { type: "stop", reason: "end_turn" }]]),
       modelName: "mock",
       thinkingLevel: "off",
     });
     const patch = await node(
-      baseState({ compact_reason: "threshold", overflow_attempted: false, messages: [msg("a", "x".repeat(500))] }),
+      baseState({ compact_reason: "threshold", compact_escalation_level: 0, messages: [msg("a", "x".repeat(500))] }),
       {},
     );
-    expect(patch.overflow_attempted).toBe(false);
+    expect(patch.compact_escalation_level).toBe(0);
+    expect(patch.halt_reason).toBeFalsy();
   });
 });
