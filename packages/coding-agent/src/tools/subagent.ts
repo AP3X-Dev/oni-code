@@ -1,10 +1,9 @@
 /**
- * S12-minimal — SpawnSubagent + AbortSubagent built-in tools. Thin async
- * wrappers over `runtime.spawnSubagent` / `runtime.abortSubagent`. Both
- * registered behind `settings.subagent.enabled` (default true).
- *
- * Deferred tools (SendMessage, WaitSubagent, ListSubagents, PruneSubagent,
- * GetSubagent) are NOT registered in S12-minimal — they ship in S12-extended.
+ * S12-minimal + S12-extended — subagent built-in tools. Thin async wrappers
+ * over `runtime.spawnSubagent` / `abortSubagent` / `sendMessageToSubagent` /
+ * `listSubagents` / `pruneSubagent`. All registered behind
+ * `settings.subagent.enabled` (default true). `WaitSubagent` + `GetSubagent`
+ * remain RPC-only (no tool) per PRP.
  */
 
 import type { AgentRuntime } from "../runtime.js";
@@ -78,6 +77,47 @@ export const ABORT_SUBAGENT_PARAMETERS = {
   properties: {
     subagent_id: { type: "string" },
     reason: { type: "string" },
+  },
+  required: ["subagent_id"],
+  additionalProperties: false,
+};
+
+export const SEND_MESSAGE_PARAMETERS = {
+  type: "object" as const,
+  properties: {
+    subagent_id: { type: "string" },
+    message: { type: "string", description: "User-level follow-up text enqueued into the subagent's S09 queue." },
+    wait: {
+      type: "boolean",
+      description: "When true, blocks the parent until the subagent's next turn_end or timeout.",
+    },
+    timeout_ms: { type: "integer", minimum: 1 },
+  },
+  required: ["subagent_id", "message"],
+  additionalProperties: false,
+};
+
+export const LIST_SUBAGENTS_PARAMETERS = {
+  type: "object" as const,
+  properties: {
+    scope: {
+      type: "string",
+      enum: ["direct", "lineage"],
+      description:
+        'Defaults to "direct" (in-memory map scan). "lineage" walks the SessionStore CTE for full descendants.',
+    },
+  },
+  additionalProperties: false,
+};
+
+export const PRUNE_SUBAGENT_PARAMETERS = {
+  type: "object" as const,
+  properties: {
+    subagent_id: { type: "string" },
+    remove_worktree: {
+      type: "boolean",
+      description: "Deferred to S12b — setting true returns ENOT_IMPLEMENTED_YET.",
+    },
   },
   required: ["subagent_id"],
   additionalProperties: false,
@@ -169,6 +209,106 @@ export function makeSpawnSubagentTool(deps: SubagentToolDeps) {
       };
     } catch (e) {
       return toolError("SpawnSubagent", e);
+    }
+  };
+}
+
+export function makeSendMessageTool(deps: SubagentToolDeps) {
+  return async (args: Record<string, unknown>): Promise<CoreToolResult> => {
+    const runtime = deps.runtime();
+    if (!runtime) {
+      return toolError("SendMessage", new Error("subagent: runtime not wired"));
+    }
+    const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+    const message = typeof args.message === "string" ? args.message : "";
+    if (!subagent_id) {
+      return toolError("SendMessage", new Error("EINVALID_ARG: subagent_id is required"));
+    }
+    if (!message) {
+      return toolError("SendMessage", new Error("EINVALID_ARG: message is required"));
+    }
+    const wait = args.wait === true;
+    const timeout_ms = typeof args.timeout_ms === "number" ? args.timeout_ms : undefined;
+    try {
+      const payload: {
+        subagent_id: string;
+        message: string;
+        wait?: boolean;
+        timeout_ms?: number;
+      } = { subagent_id, message };
+      if (wait) payload.wait = true;
+      if (timeout_ms !== undefined) payload.timeout_ms = timeout_ms;
+      const r = await runtime.sendMessageToSubagent(payload);
+      const out = `Message sent to ${r.subagent_id}${r.enqueued_item_id ? ` (item ${r.enqueued_item_id})` : ""}${r.waited ? (r.timed_out ? " — wait timed out" : " — subagent turn complete") : ""}.`;
+      return {
+        tool_name: "SendMessage",
+        success: true,
+        output: out,
+        class: "ok",
+      };
+    } catch (e) {
+      return toolError("SendMessage", e);
+    }
+  };
+}
+
+export function makeListSubagentsTool(deps: SubagentToolDeps) {
+  return async (args: Record<string, unknown>): Promise<CoreToolResult> => {
+    const runtime = deps.runtime();
+    if (!runtime) {
+      return toolError("ListSubagents", new Error("subagent: runtime not wired"));
+    }
+    const scope = args.scope === "lineage" ? "lineage" : "direct";
+    try {
+      const list = runtime.listSubagents({ scope });
+      if (list.length === 0) {
+        return {
+          tool_name: "ListSubagents",
+          success: true,
+          output: `No subagents (scope: ${scope}).`,
+          class: "ok",
+        };
+      }
+      const lines = list.map(
+        (h) =>
+          `- ${h.subagent_id} (thread ${h.subagent_thread_id}) — status ${h.status}${h.halt_reason ? ` (${h.halt_reason})` : ""}, started ${h.started_at}`,
+      );
+      return {
+        tool_name: "ListSubagents",
+        success: true,
+        output: `Subagents (scope: ${scope}):\n${lines.join("\n")}`,
+        class: "ok",
+      };
+    } catch (e) {
+      return toolError("ListSubagents", e);
+    }
+  };
+}
+
+export function makePruneSubagentTool(deps: SubagentToolDeps) {
+  return async (args: Record<string, unknown>): Promise<CoreToolResult> => {
+    const runtime = deps.runtime();
+    if (!runtime) {
+      return toolError("PruneSubagent", new Error("subagent: runtime not wired"));
+    }
+    const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+    if (!subagent_id) {
+      return toolError("PruneSubagent", new Error("EINVALID_ARG: subagent_id is required"));
+    }
+    const remove_worktree = args.remove_worktree === true;
+    try {
+      const r = await runtime.pruneSubagent({
+        subagent_id,
+        ...(remove_worktree ? { remove_worktree: true } : {}),
+      });
+      return {
+        tool_name: "PruneSubagent",
+        success: r.pruned,
+        output: `Pruned ${r.subagent_id}.`,
+        class: "ok",
+      };
+    } catch (e) {
+      return toolError("PruneSubagent", e);
     }
   };
 }

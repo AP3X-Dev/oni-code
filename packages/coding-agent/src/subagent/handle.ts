@@ -30,4 +30,10 @@ export type SubagentHandleRuntime = {
   }>;
   /** Called by spawn.ts to mark the subagent terminal and fire cleanup. */
   markTerminal: (status: "completed" | "failed" | "aborted", halt_reason?: string, summary?: string) => Promise<void>;
+  /**
+   * S12-extended — one-shot waiters fired on the next `turn_end` observed
+   * on the subagent's event stream. Used by `SendMessage({wait: true})` so
+   * the parent can block until the subagent consumes the injected message.
+   */
+  turnEndWaiters: Array<() => void>;
 };

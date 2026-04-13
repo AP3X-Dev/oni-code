@@ -2020,6 +2020,18 @@ export class AgentRuntime {
     // --- 7. Persist thread_create + subagent_spawn SessionEntries. ------
     if (this.deps.sessionStore) {
       try {
+        // S12-extended — ensure the subagent's thread row exists in the
+        // sessions table BEFORE any entries reference it via FK. Sub-thread
+        // creation was implicit in S12-minimal (real factory happened to
+        // drive it via the child runtime's first prompt); explicit create
+        // makes SendMessage + sub-sub entries persistable without racing.
+        if (!this.deps.sessionStore.get(ids.subagent_thread_id)) {
+          this.deps.sessionStore.create({
+            id: ids.subagent_thread_id,
+            cwd: this.cwd,
+            model: "mock",
+          });
+        }
         this.deps.sessionStore.appendEntry({
           thread_id: this.activeThreadId,
           parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
@@ -2055,10 +2067,23 @@ export class AgentRuntime {
     }
 
     // --- 8. Build bridge + handle meta. ---------------------------------
+    // S12-extended — `onEvent` flushes `turnEndWaiters` on this handle
+    // whenever the subagent emits `turn_end`. Used by SendMessage(wait: true)
+    // to block the parent until the subagent consumes the injected message.
+    // Captured in a closure because the handle is registered below.
+    const turnEndWaiters: Array<() => void> = [];
     const bridge = createEventBridge({
       subagent_id: ids.subagent_id,
       subagent_thread_id: ids.subagent_thread_id,
       parentEmit: this.deps.emit,
+      onEvent: (event: import("./modes/rpc.js").RpcEvent) => {
+        if ((event as { type?: string }).type === "turn_end") {
+          const waiters = turnEndWaiters.splice(0, turnEndWaiters.length);
+          for (const fn of waiters) {
+            try { fn(); } catch { /* */ }
+          }
+        }
+      },
     });
     const meta = buildHandleMeta({
       subagent_id: ids.subagent_id,
@@ -2170,6 +2195,7 @@ export class AgentRuntime {
       cleanup: [factoryResult.cleanup],
       terminalPromise,
       markTerminal: markTerminalFn,
+      turnEndWaiters,
     });
 
     // Emit spawn event + counts.
@@ -2257,6 +2283,344 @@ export class AgentRuntime {
     }
     await handle.markTerminal("aborted", reason ?? "parent_abort");
     return true;
+  }
+
+  // -------------------------------------------------- S12-extended subagent API --
+
+  /**
+   * S12-extended — enqueue a user-level follow-up message into a running
+   * subagent's S09 queue. When `wait: true` blocks the parent until the
+   * subagent's next `turn_end` (capped by `timeout_ms` or
+   * `settings.subagent.send_message_wait_ms`).
+   *
+   * Errors: ESUBAGENT_NOT_FOUND (unknown id), ESUBAGENT_TERMINAL (already
+   * terminal), ESUBAGENT_WAIT_TIMEOUT (wait timed out).
+   */
+  async sendMessageToSubagent(args: {
+    subagent_id: string;
+    message: string;
+    wait?: boolean;
+    timeout_ms?: number;
+  }): Promise<{
+    subagent_id: string;
+    enqueued_item_id?: string;
+    waited: boolean;
+    timed_out: boolean;
+  }> {
+    const handle = this._subagents.get(args.subagent_id);
+    if (!handle) {
+      throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
+    }
+    if (
+      handle.meta.status === "completed" ||
+      handle.meta.status === "failed" ||
+      handle.meta.status === "aborted"
+    ) {
+      throw new Error(
+        `ESUBAGENT_TERMINAL: subagent ${args.subagent_id} is in terminal state "${handle.meta.status}"`,
+      );
+    }
+    // Snapshot the subagent's follow_up queue BEFORE enqueue so we can find
+    // the new item id for the response payload.
+    const before = new Set(handle.runtime.queueSnapshot.follow_up.map((x) => x.id));
+    // Enqueue on the subagent's own runtime (persists queue_enqueue on the
+    // subagent's thread via its deps.sessionStore path).
+    try {
+      handle.runtime.followUpMsg(args.message);
+    } catch (e) {
+      throw new Error(
+        `ESUBAGENT_ENQUEUE_FAILED: ${(e as Error).message ?? "unknown"}`,
+      );
+    }
+    const after = handle.runtime.queueSnapshot.follow_up;
+    const newItem = after.find((x) => !before.has(x.id));
+    // Persist a subagent_message entry on the subagent's thread, direction
+    // parent_to_sub, so lineage reconstructors can replay the message.
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: handle.meta.subagent_thread_id,
+          parent_id: this.deps.sessionStore.getLeaf(handle.meta.subagent_thread_id),
+          kind: "subagent_message",
+          payload: {
+            subagent_id: handle.meta.subagent_id,
+            parent_agent_id: this._agentId,
+            direction: "parent_to_sub",
+            message: args.message,
+            item_id: newItem?.id,
+            sent_at: Date.now(),
+          },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+    // Emit parent-visible event.
+    this.deps.emit({
+      type: "subagent_message_sent",
+      subagent_id: handle.meta.subagent_id,
+      subagent_thread_id: handle.meta.subagent_thread_id,
+      direction: "parent_to_sub",
+      message: args.message,
+      item_id: newItem?.id,
+    });
+
+    if (!args.wait) {
+      const out: {
+        subagent_id: string;
+        enqueued_item_id?: string;
+        waited: boolean;
+        timed_out: boolean;
+      } = {
+        subagent_id: handle.meta.subagent_id,
+        waited: false,
+        timed_out: false,
+      };
+      if (newItem?.id) out.enqueued_item_id = newItem.id;
+      return out;
+    }
+    // Wait path: block until next turn_end OR terminal OR timeout.
+    const capMs = this.deps.settings?.subagent?.send_message_wait_ms ?? 120_000;
+    const timeoutMs = Math.min(args.timeout_ms ?? capMs, capMs);
+    let timedOut = false;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      handle.turnEndWaiters.push(settle);
+      // Also settle if the subagent goes terminal while waiting.
+      void handle.terminalPromise?.then(() => settle());
+      setTimeout(() => {
+        if (!settled) {
+          timedOut = true;
+          // Remove our waiter if still present.
+          const idx = handle.turnEndWaiters.indexOf(settle);
+          if (idx !== -1) handle.turnEndWaiters.splice(idx, 1);
+          settle();
+        }
+      }, timeoutMs);
+    });
+    const out: {
+      subagent_id: string;
+      enqueued_item_id?: string;
+      waited: boolean;
+      timed_out: boolean;
+    } = {
+      subagent_id: handle.meta.subagent_id,
+      waited: true,
+      timed_out: timedOut,
+    };
+    if (newItem?.id) out.enqueued_item_id = newItem.id;
+    return out;
+  }
+
+  /**
+   * S12-extended — block until the subagent reaches a terminal state or
+   * the timeout fires. Returns the final handle metadata.
+   *
+   * Errors: ESUBAGENT_NOT_FOUND, ESUBAGENT_WAIT_TIMEOUT.
+   */
+  async waitSubagent(args: {
+    subagent_id: string;
+    timeout_ms?: number;
+  }): Promise<{
+    handle: import("./types.js").SubagentHandle;
+    status: import("./types.js").SubagentStatus;
+    halt_reason?: string;
+  }> {
+    const handle = this._subagents.get(args.subagent_id);
+    if (!handle) {
+      throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
+    }
+    if (
+      handle.meta.status === "completed" ||
+      handle.meta.status === "failed" ||
+      handle.meta.status === "aborted"
+    ) {
+      const out: {
+        handle: import("./types.js").SubagentHandle;
+        status: import("./types.js").SubagentStatus;
+        halt_reason?: string;
+      } = {
+        handle: { ...handle.meta },
+        status: handle.meta.status,
+      };
+      if (handle.meta.halt_reason !== undefined) out.halt_reason = handle.meta.halt_reason;
+      return out;
+    }
+    const timeoutMs = args.timeout_ms ?? 120_000;
+    const timeout = new Promise<"timeout">((resolve) =>
+      setTimeout(() => resolve("timeout"), timeoutMs),
+    );
+    const raceResult = await Promise.race([
+      handle.terminalPromise?.then((r) => r) ?? new Promise(() => {}),
+      timeout,
+    ]);
+    if (raceResult === "timeout") {
+      throw new Error(
+        `ESUBAGENT_WAIT_TIMEOUT: waitSubagent ${args.subagent_id} timed out after ${timeoutMs}ms`,
+      );
+    }
+    const out: {
+      handle: import("./types.js").SubagentHandle;
+      status: import("./types.js").SubagentStatus;
+      halt_reason?: string;
+    } = {
+      handle: { ...handle.meta },
+      status: handle.meta.status,
+    };
+    if (handle.meta.halt_reason !== undefined) out.halt_reason = handle.meta.halt_reason;
+    return out;
+  }
+
+  /**
+   * S12-extended — list subagents. Direct scope enumerates in-memory
+   * `_subagents`; lineage scope walks the SessionStore recursive CTE on
+   * `agent_id` and reconstructs handles from `subagent_spawn` +
+   * `subagent_end` / `subagent_aborted` entries.
+   */
+  listSubagents(args?: { scope?: "direct" | "lineage" }): import("./types.js").SubagentHandle[] {
+    const scope = args?.scope ?? "direct";
+    if (scope === "direct") {
+      const out: import("./types.js").SubagentHandle[] = [];
+      for (const h of this._subagents.values()) {
+        out.push({ ...h.meta });
+      }
+      return out.sort((a, b) => (a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : 0));
+    }
+    // Lineage: walk SessionStore from self.
+    if (!this.deps.sessionStore) {
+      return this.listSubagents({ scope: "direct" });
+    }
+    const lineageIds = this.deps.sessionStore.walkAgentLineage(this._agentId);
+    // Drop self; reconstruct handles for every descendant.
+    const descendants = lineageIds.slice(1);
+    if (descendants.length === 0) return [];
+    // Collect handle metas: prefer in-memory for direct children (fresher),
+    // then reconstruct from SessionStore entries for indirect descendants.
+    const byId = new Map<string, import("./types.js").SubagentHandle>();
+    for (const h of this._subagents.values()) {
+      byId.set(h.meta.subagent_id, { ...h.meta });
+    }
+    // For descendants not in _subagents (indirect), scan the parent's own
+    // thread entries for subagent_spawn / subagent_end / subagent_aborted.
+    // We also scan EACH subagent's thread entries (the sub's spawns live on
+    // the sub's thread, since they are persisted by the sub runtime).
+    const threadsToScan = new Set<string>();
+    threadsToScan.add(this.activeThreadId);
+    for (const h of this._subagents.values()) {
+      threadsToScan.add(h.meta.subagent_thread_id);
+    }
+    const needed = new Set(descendants.filter((id) => !byId.has(id)));
+    if (needed.size > 0) {
+      for (const tid of threadsToScan) {
+        if (needed.size === 0) break;
+        const entries = this.deps.sessionStore.entries(tid);
+        for (const e of entries) {
+          const payload = e.payload as Record<string, unknown>;
+          if (e.kind === "subagent_spawn") {
+            const sid = typeof payload.subagent_id === "string" ? payload.subagent_id : null;
+            if (sid && needed.has(sid)) {
+              const stid = typeof payload.subagent_thread_id === "string" ? payload.subagent_thread_id : "";
+              const pa = typeof payload.parent_agent_id === "string" ? payload.parent_agent_id : "";
+              const em = typeof payload.execution_mode === "string" ? payload.execution_mode : "sync";
+              byId.set(sid, {
+                subagent_id: sid,
+                subagent_thread_id: stid,
+                agent_role: "subagent",
+                parent_agent_id: pa,
+                parent_thread_id: tid,
+                execution_mode: em as import("./types.js").SubagentExecutionMode,
+                status: "running",
+                started_at: new Date(e.created_at ?? Date.now()).toISOString(),
+                metadata: (payload.metadata as Record<string, unknown> | undefined) ?? {},
+                needs_resume: true,
+              });
+              threadsToScan.add(stid);
+              needed.delete(sid);
+            }
+          }
+        }
+      }
+      // Second pass: scan for terminal entries to update status.
+      for (const tid of threadsToScan) {
+        const entries = this.deps.sessionStore.entries(tid);
+        for (const e of entries) {
+          if (e.kind !== "subagent_end" && e.kind !== "subagent_aborted") continue;
+          const payload = e.payload as Record<string, unknown>;
+          const sid = typeof payload.subagent_id === "string" ? payload.subagent_id : null;
+          if (!sid) continue;
+          const existing = byId.get(sid);
+          if (!existing) continue;
+          if (e.kind === "subagent_aborted") {
+            existing.status = "aborted";
+          } else {
+            const statusStr = typeof payload.status === "string" ? payload.status : "completed";
+            existing.status = statusStr as import("./types.js").SubagentStatus;
+          }
+          if (typeof payload.halt_reason === "string") existing.halt_reason = payload.halt_reason;
+          if (typeof payload.summary === "string") existing.summary = payload.summary;
+          existing.needs_resume = false;
+        }
+      }
+    }
+    // Return descendants in lineage order, filtered to those we found metas for.
+    return descendants
+      .map((id) => byId.get(id))
+      .filter((h): h is import("./types.js").SubagentHandle => h !== undefined)
+      .sort((a, b) => (a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : 0));
+  }
+
+  /**
+   * S12-extended — drop a terminal subagent handle from `_subagents`.
+   * Non-terminal subagents are rejected with ESUBAGENT_NON_TERMINAL.
+   * `remove_worktree: true` is S12b territory and returns ENOT_IMPLEMENTED_YET.
+   */
+  async pruneSubagent(args: {
+    subagent_id: string;
+    remove_worktree?: boolean;
+  }): Promise<{ subagent_id: string; pruned: boolean }> {
+    const handle = this._subagents.get(args.subagent_id);
+    if (!handle) {
+      throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
+    }
+    if (args.remove_worktree === true) {
+      throw new Error(
+        "ENOT_IMPLEMENTED_YET: PruneSubagent({remove_worktree: true}) is deferred to S12b",
+      );
+    }
+    if (
+      handle.meta.status !== "completed" &&
+      handle.meta.status !== "failed" &&
+      handle.meta.status !== "aborted"
+    ) {
+      throw new Error(
+        `ESUBAGENT_NON_TERMINAL: subagent ${args.subagent_id} is "${handle.meta.status}"; abort before pruning`,
+      );
+    }
+    this._subagents.delete(args.subagent_id);
+    this.deps.emit({
+      type: "subagent_pruned",
+      subagent_id: handle.meta.subagent_id,
+      subagent_thread_id: handle.meta.subagent_thread_id,
+      status: handle.meta.status,
+    });
+    return { subagent_id: args.subagent_id, pruned: true };
+  }
+
+  /**
+   * S12-extended — return the full in-memory handle by id. Unknown id
+   * raises ESUBAGENT_NOT_FOUND.
+   */
+  getSubagent(args: { subagent_id: string }): import("./types.js").SubagentHandle {
+    const handle = this._subagents.get(args.subagent_id);
+    if (!handle) {
+      throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
+    }
+    return { ...handle.meta };
   }
 
   /**
