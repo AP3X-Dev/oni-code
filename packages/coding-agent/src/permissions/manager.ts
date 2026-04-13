@@ -190,6 +190,17 @@ export function createPermissionManager(opts: PermissionManagerOpts): Permission
     opts2: { skipInheritance?: boolean } = {},
   ): Promise<PermissionDecision> {
     const m = mode;
+
+    // S10 — plan-mode control tools are read-side by classification and never
+    // blocked. They carry their own idempotency / EPLAN_NOT_ACTIVE semantics
+    // and must not be gated by the S05 mode default (interactive → prompt).
+    if (ctx.tool === "EnterPlanMode" || ctx.tool === "ExitPlanMode") {
+      return {
+        effect: "allow",
+        reason: "plan_mode_control_tool",
+        source: "mode_default",
+      };
+    }
     const matched = firstMatchingRule(ctx);
 
     // Pre-compute sensitive hits once; used by rule and mode-default paths.
