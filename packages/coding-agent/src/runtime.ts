@@ -2968,6 +2968,63 @@ export function wireRpcContext(
     const ack = await runtime.abortSubagent(args.subagent_id, args.reason);
     return { ack };
   };
+  // S12-extended — SendMessage / WaitSubagent / ListSubagents / Prune / Get.
+  ctx.onSendMessage = async (args) => {
+    const sArgs: {
+      subagent_id: string;
+      message: string;
+      wait?: boolean;
+      timeout_ms?: number;
+    } = { subagent_id: args.subagent_id, message: args.message };
+    if (typeof args.wait === "boolean") sArgs.wait = args.wait;
+    if (typeof args.timeout_ms === "number") sArgs.timeout_ms = args.timeout_ms;
+    return runtime.sendMessageToSubagent(sArgs);
+  };
+  ctx.onWaitSubagent = async (args) => {
+    try {
+      const r = await runtime.waitSubagent(args);
+      const resp: {
+        subagent_id: string;
+        status: "completed" | "failed" | "aborted";
+        halt_reason?: string;
+        summary?: string;
+        timed_out: boolean;
+      } = {
+        subagent_id: args.subagent_id,
+        status: r.status as "completed" | "failed" | "aborted",
+        timed_out: false,
+      };
+      if (r.halt_reason !== undefined) resp.halt_reason = r.halt_reason;
+      if (r.handle.summary !== undefined) resp.summary = r.handle.summary;
+      return resp;
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (msg.startsWith("ESUBAGENT_WAIT_TIMEOUT")) {
+        return {
+          subagent_id: args.subagent_id,
+          status: "failed" as const,
+          halt_reason: "wait_timeout",
+          timed_out: true,
+        };
+      }
+      throw e;
+    }
+  };
+  ctx.onListSubagents = async (args) => {
+    const scopeArg: { scope?: "direct" | "lineage" } = {};
+    if (args.scope) scopeArg.scope = args.scope;
+    return { subagents: runtime.listSubagents(scopeArg) };
+  };
+  ctx.onPruneSubagent = async (args) => {
+    const pArgs: { subagent_id: string; remove_worktree?: boolean } = {
+      subagent_id: args.subagent_id,
+    };
+    if (typeof args.remove_worktree === "boolean") pArgs.remove_worktree = args.remove_worktree;
+    const r = await runtime.pruneSubagent(pArgs);
+    // Normalize to { pruned: boolean } — runtime returns handle or similar.
+    return { pruned: typeof r === "object" && r !== null && "pruned" in r ? Boolean((r as { pruned: unknown }).pruned) : true };
+  };
+  ctx.onGetSubagent = async (args) => ({ subagent: runtime.getSubagent(args) });
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};

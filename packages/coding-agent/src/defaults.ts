@@ -211,6 +211,9 @@ export function defaultSettings(): Settings {
       inherit_permissions: true,
       strip_tools_by_default: [
         "SpawnSubagent",
+        "SendMessage",
+        "ListSubagents",
+        "PruneSubagent",
         "EnterPlanMode",
         "ExitPlanMode",
       ],

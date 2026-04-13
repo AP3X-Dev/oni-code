@@ -32,8 +32,14 @@ import {
 import {
   makeSpawnSubagentTool,
   makeAbortSubagentTool,
+  makeSendMessageTool,
+  makeListSubagentsTool,
+  makePruneSubagentTool,
   SPAWN_SUBAGENT_PARAMETERS,
   ABORT_SUBAGENT_PARAMETERS,
+  SEND_MESSAGE_PARAMETERS,
+  LIST_SUBAGENTS_PARAMETERS,
+  PRUNE_SUBAGENT_PARAMETERS,
 } from "./subagent.js";
 import type { AgentRuntime } from "../runtime.js";
 import type { SkillRegistry } from "../skills/registry.js";
@@ -623,6 +629,38 @@ export function registerBuiltinTools(
           description:
             "Cancel a direct-child subagent by id. Propagates via the runtime's lineage walk.",
           parameters: ABORT_SUBAGENT_PARAMETERS,
+        },
+      );
+
+      // S12-extended — SendMessage / ListSubagents / PruneSubagent tools.
+      const sendMessageHandler = makeSendMessageTool({ runtime: ctx.subagentRuntime });
+      const listSubagentsHandler = makeListSubagentsTool({ runtime: ctx.subagentRuntime });
+      const pruneSubagentHandler = makePruneSubagentTool({ runtime: ctx.subagentRuntime });
+      registry.register(
+        "SendMessage",
+        async (args) => sendMessageHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "Send a user-level follow-up message into a running subagent's queue. Parent receives subagent_message_sent event.",
+          parameters: SEND_MESSAGE_PARAMETERS,
+        },
+      );
+      registry.register(
+        "ListSubagents",
+        async (args) => listSubagentsHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "List direct children or the full lineage of subagents (scope: 'direct' | 'lineage'). Defaults to 'direct'.",
+          parameters: LIST_SUBAGENTS_PARAMETERS,
+        },
+      );
+      registry.register(
+        "PruneSubagent",
+        async (args) => pruneSubagentHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "Drop a terminal subagent's handle from the in-memory map. remove_worktree: true is deferred to S12b.",
+          parameters: PRUNE_SUBAGENT_PARAMETERS,
         },
       );
     }
