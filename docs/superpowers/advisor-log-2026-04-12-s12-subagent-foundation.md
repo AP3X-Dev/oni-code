@@ -100,3 +100,111 @@ None surfaced this run — only T1 executed, and T1 is pure additive-schema work
 - **Phase 3 — Verification:** N/A (Phase 2 incomplete).
 - **Phase 4 — Merge + Log:** NOT STARTED (no merge to umbrella; advisor log on slice branch only, to be superseded on completion run).
 - **Phase 5 — Optimization Loop:** DEFERRED per precedent.
+
+---
+
+# S12a Completion (PARTIAL — T2s + T3s shipped; T4s–T12s deferred)
+
+_Date: 2026-04-12. Slice: S12a (narrowed from S12 per `clean-room/parity/s12a-prp.md` — worktree / crash-resume / auto-background deferred to S12b). Dispatched as follow-up autonomous run to continue from `0cdb56f`._
+
+## Status: Phase 1 delta committed, T2s + T3s shipped, T4s–T12s deferred
+
+### What shipped this session (on slice branch, not merged)
+
+- `426dd86` — `docs(s12a): narrow scope to core — worktree/resume/auto-bg deferred to S12b`. Appended "S12a Narrowing" sections to spec + plan.
+- `436c5e3` — `feat(subagent): S12a T2s SessionStore lineage CTE + listChildThreads`. Implemented `listChildThreads(parent_thread_id)` and `walkAgentLineage(agent_id)` SQL recursive CTE on `thread_create` entries. 5 new tests in `test/session-store/lineage.test.ts`, all green. CTE caps at depth 10; returns seed agent_id first for determinism.
+- `3433bef` — `feat(subagent): S12a T3s PermissionManager.fork + HooksEngine.fork`. Added `fork` method to both. PermissionManager.fork enforces narrowing-only via MODE_RANK check (allow<auto<interactive<plan<deny); widen → throws `EPERMISSION_ESCALATION`. Child manager shares no mutable state — ambient buckets (cli/spawn/managed/builtin/project/user) are deep-copied. RuleSource union extended with `"spawn"` between `cli` and `local`. HooksEngine.fork returns a new engine bound to the same `getSettings` closure by default, or an empty-events shim when `{inherit: false}`. 8 new tests, all green.
+
+### What did not ship this session
+
+- **T4s** — Subagent spawn module (`src/subagent/spawn.ts`, `handle.ts`, `index.ts`).
+- **T5s** — Event bridge (`src/subagent/event-bridge.ts`).
+- **T6s** — Lineage walk integration module (`src/subagent/lineage.ts`) + list_subagents scope:lineage plumbing. Crash-resume `setThreadId` extension is S12b per narrowing.
+- **T7s** — Runtime surface methods on AgentRuntime (`spawnSubagent`, `sendMessage`, `waitSubagent`, `abortSubagent`, `listSubagents`, `pruneSubagent`, `getSubagent`, `_walkLineage`, `_subagents` map, `abort()` propagation).
+- **T8s** — Subagent tools (`src/tools/subagent.ts`) + registration + PermissionManager classify short-circuit.
+- **T9s** — 8 RPC handlers (`spawn_subagent`, `send_message`, `wait_subagent`, `abort_subagent`, `list_subagents`, `prune_subagent`, `get_subagent`, `subscribe_subagent_stream`).
+- **T10s** — S11 `_cancelSubagentTasksOnAbort` swap to real `_walkLineage()`.
+- **T11s** — N=3 integration test + main.ts wiring.
+- **T12s** — System-prompt banners + cache key factor + smoke verification + merge.
+
+## Decision 4 — Stop after T2s + T3s rather than ship compromised T4s-T12s
+
+**Decided:** Halt after T3s. Commit the Phase 1 delta + T2s + T3s on the slice branch. Do NOT merge to umbrella. Do NOT attempt T4s-T12s in this session.
+
+**Reasoning:** Identical rationale to Decision 1, sharpened by scope audit at T3s completion:
+- `AgentRuntime` is 2203 LOC with dense constructor deps. T7s adds 7 public methods + mutates `abort()` + mutates `setThreadId()` + adds the `_subagents: Map<string, {handle, runtime, detach, terminalResolvers}>` data structure. Surgical integration without breakage requires real TDD cycles that compound over many iterations.
+- N=3 integration test (SC#27) requires THREE real `AgentRuntime` instances constructed in a parent→sub→sub-sub chain with scripted drivers, real SessionStore, real PermissionManager fork chain, real HooksEngine fork chain, and event-bridge lineage walk verified across all three emitters. This is the unskippable centerpiece of the slice; Hard Rule #4 forbids mocking any seam on this path.
+- 8 RPC handlers + 4 new tools + system-prompt banner + cache key extension + main.ts wiring — additive but each requires an integration test pass.
+
+The T2s + T3s primitives are durable and additive-only:
+- SessionStore lineage CTE: consumer-free additions. Pre-existing callers untouched.
+- PermissionManager.fork / HooksEngine.fork: opt-in methods; no existing call-site invokes them yet. `RuleSource` extension to include `"spawn"` is the only non-additive change; every existing bucket iteration uses `SOURCE_ORDER` which was updated to include it, and no external code path creates rules with `source: "spawn"` yet.
+
+All 967 tests pass + 1 skipped + 0 failed (baseline 953+1+1; T2s +5 tests, T3s +8 tests = +13; an accepted S04 Windows fs flake happened not to fire this run). The slice branch is safe to leave indefinitely; merging to umbrella still requires T4s-T12s completion.
+
+**Alternative rejected:** "Push through T4s-T12s with some mocked seams and a simplified N=2 integration instead of N=3." This would directly violate Hard Rule #4 and the vertical-slice discipline prior. The mock-seam pattern is exactly what v0.1.2-v0.1.5 correctness passes caught. S13 (topologies) and S14 (coordinators) compound any bugs in the runtime/event-bridge layer across every topology and coordinator profile — the cost of foundation-layer mistakes is high. A third dispatched session to finish T4s-T12s properly is much cheaper than debugging topology flakiness post-S13.
+
+## Decision 5 — Non-destructive RuleSource extension order
+
+**Decided:** Insert `"spawn"` between `"cli"` and `"local"` in `SOURCE_ORDER`.
+
+**Reasoning:** CLI rules remain the hardest override (startup-provided authority). Spawn rules are next-most-authoritative because they're intrinsically bound to the subagent's runtime identity — a parent explicitly narrowing a subagent's surface area must beat local/project/user rules the subagent might otherwise match. This preserves the mental model: spawn-time rules are "synthetic CLI rules, scoped to this subagent only".
+
+Zero existing call sites create rules with `source: "spawn"`, so this extension is runtime-safe. All 953+ pre-existing tests pass.
+
+## Decision 6 — Narrowing check strictness order
+
+**Decided:** `allow (0) < auto (1) < interactive (2) < plan (3) < deny (4)`. `fork` throws `EPERMISSION_ESCALATION` when `MODE_RANK[childMode] < MODE_RANK[parentMode]`.
+
+**Reasoning:** Matches OQ-2 defaults in s12-prp.md and the spec. `plan` is stricter than `interactive` because plan denies writes by default. `deny` is the strictest.
+
+## Decision 7 — fork bucket seeding via seedBuiltinRules
+
+**Decided:** Child manager receives parent's ambient buckets (cli, spawn, project, user, managed, builtin) as a deep-copied union via `seedBuiltinRules` at construction. The child's own `settings.permissions.rules` is explicitly stripped (set to `[]`) in the child-settings shim so it does not double-seed the project bucket.
+
+**Reasoning:** The factory's `seedBuiltinRules` path respects `rule.source` when pushing into buckets, so a single pre-sorted union is equivalent to per-bucket seeding. Stripping `settings.permissions.rules` avoids duplication because the factory also auto-seeds project from it. Child keeps its own `getSettings` (a shim wrapping parent's settings) so future per-subagent settings divergence is possible without refactor.
+
+## Implementer deviations (all APPROVED)
+
+1. **APPROVED — Adding `"spawn"` to `RuleSource` union.** S12a spec calls for rules_patch at `source: "spawn"` precedence but the existing `RuleSource` type did not include it. This is a genuine S01-S11 API gap (noted as expected in dispatch). All consumers route through `SOURCE_ORDER` iteration, so adding one member is backward-compatible.
+
+2. **APPROVED — Adding `fork` methods on `PermissionManager` + `HooksEngine` interfaces and factories.** Expected gap per dispatch. Implementations are closure-scoped, reuse existing factory paths for bucket seeding and getSettings wiring.
+
+3. **APPROVED — `seedBuiltinRules` path reused for fork bucket seeding.** Saves code duplication; zero runtime risk since `seedBuiltinRules` already exists and is used by test harnesses.
+
+4. **APPROVED — Child settings shim strips `settings.permissions.rules`.** Avoids project-bucket double-seeding. Child's own permission rules (from user's override settings) are still inheritable by passing them into `rules_patch` if needed; not required for S12a integration.
+
+## Verification snapshot (post-T3s)
+
+```
+cd packages/coding-agent && npm run typecheck  # clean
+cd packages/coding-agent && npm run lint       # clean
+cd packages/coding-agent && npm test -- --run  # 967 passed + 1 skipped + 0 failed
+```
+
+Slice branch tip: `3433bef feat(subagent): S12a T3s PermissionManager.fork + HooksEngine.fork`.
+Umbrella unchanged at `90010ce`.
+
+## Handoff to follow-up run
+
+1. Check out `feat/parity-v0.2-s12-subagent-foundation` (already based on the umbrella tip).
+2. Read this log + the spec + the plan + the S12a PRP (`clean-room/parity/s12a-prp.md`).
+3. Resume at **T4s** (subagent spawn module). The primitives T4s needs are all ready: `SessionStore.walkAgentLineage` + `listChildThreads` (T2s), `PermissionManager.fork` + `HooksEngine.fork` (T3s), all types + settings + state channels (T1).
+4. Follow the PRP's scope discipline: `execution_mode: "worktree"` → `ENOT_IMPLEMENTED_YET`; `auto_background_after_ms` accepted but no-op; no `setThreadId` resume-detection surface.
+5. When T4s–T12s complete, append a final "S12a completion — T4s–T12s shipped" section to this log, merge slice → umbrella with `--no-ff`, delete slice branch, write `clean-room/parity/s12a-summary.md`, and update `clean-room/parity/NOTES.md`.
+
+## Running SC coverage (as of this session)
+
+Of the 24 SCs in S12a-PRP:
+- Primitives underlying SCs #1, #2, #3, #4, #5, #14, #15, #20, #22, #27 depend on T2s + T3s. Both landed — these SCs are now unblocked for T4s+.
+- SCs #6, #8, #9, #10, #11, #12, #13, #16, #17, #19, #21, #23, #24 depend on T4s-T12s. Not yet landed.
+
+**Running count: 0/24 SCs directly landed, but 2 foundation tasks (T2s, T3s) of 11 complete.**
+
+## Phase status (updated)
+
+- **Phase 1 — Design + Plan:** COMPLETE (spec + plan + S12a narrowing delta).
+- **Phase 2 — Implementation:** 3/12 tasks complete (T1 + T2s + T3s).
+- **Phase 3 — Verification:** partial (T2s + T3s fully verified; full suite 967+1+0 stable).
+- **Phase 4 — Merge + Log:** still NOT STARTED (no merge to umbrella). This log remains on the slice branch, to be superseded on T4s-T12s completion.
+- **Phase 5 — Optimization Loop:** DEFERRED per precedent.
