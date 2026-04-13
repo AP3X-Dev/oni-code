@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeCompactionNode } from "../../src/nodes/compaction.js";
@@ -12,7 +12,7 @@ import type {
   DriverRequest,
   LLMStreamDriver,
 } from "../../src/llm-driver.js";
-import { createHooksEngine, type HookEventName, type HookPayload, type HookSpec, type RunShellCommandOpts, type RunShellCommandResult } from "../../src/hooks/index.js";
+import { createHooksEngine, type HookPayload, type RunShellCommandResult } from "../../src/hooks/index.js";
 import { createRpcHandlers, type RpcContext } from "../../src/modes/rpc.js";
 
 /**
@@ -281,9 +281,7 @@ describe("S08 — summary_model override (SC #3)", () => {
 
 describe("S08 — file restoration (SC #4)", () => {
   it("top-3 files restored as synthetic tool messages; events fired in order", async () => {
-    let h: { root: string };
     const root = await mkdtemp(join(tmpdir(), "oni-s08-files-"));
-    h = { root };
     await writeFile(join(root, "a.ts"), "A-CONTENT");
     await writeFile(join(root, "b.ts"), "B-CONTENT");
     await writeFile(join(root, "c.ts"), "C-CONTENT");
