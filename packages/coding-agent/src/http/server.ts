@@ -12,6 +12,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import {
@@ -66,6 +67,17 @@ export interface HttpServerOpts<R extends HttpServerPromptingRuntime> {
    * headers (local-first default).
    */
   corsOrigins?: readonly string[];
+  /**
+   * TLS materials. When provided, the server listens over HTTPS. `key` and
+   * `cert` are the PEM-encoded strings (or buffers) expected by
+   * `node:https`. Callers can additionally pass `ca` for a custom trust
+   * chain (mutual-TLS setups front with a reverse proxy).
+   */
+  tls?: {
+    key: string | Buffer;
+    cert: string | Buffer;
+    ca?: string | Buffer | Array<string | Buffer>;
+  };
 }
 
 export interface HttpServerHandle {
@@ -377,7 +389,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
     },
     async start(desiredPort = 0, host = "127.0.0.1") {
       if (server) throw new Error("server_already_started");
-      const s = createServer((req, res) => {
+      const listener = (req: IncomingMessage, res: ServerResponse) => {
         handle(req, res).catch((e) => {
           try {
             sendJson(res, 500, { error: "internal", message: (e as Error).message });
@@ -385,7 +397,13 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
             /* */
           }
         });
-      });
+      };
+      const s: Server = opts.tls
+        ? (createHttpsServer(
+            { key: opts.tls.key, cert: opts.tls.cert, ...(opts.tls.ca !== undefined ? { ca: opts.tls.ca } : {}) },
+            listener,
+          ) as unknown as Server)
+        : createServer(listener);
       server = s;
       await new Promise<void>((resolve) => s.listen(desiredPort, host, resolve));
       const addr = s.address() as AddressInfo;

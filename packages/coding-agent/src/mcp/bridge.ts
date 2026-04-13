@@ -17,6 +17,17 @@ import {
   type McpGetPromptResult,
 } from "./stdio-client.js";
 
+export interface McpReconnectPolicy {
+  /** Set false to explicitly disable reconnect. Default: undefined → no reconnect. */
+  enabled?: boolean;
+  /** First backoff delay. Default 500 ms. */
+  initialDelayMs?: number;
+  /** Maximum backoff cap. Default 30 000 ms. */
+  maxDelayMs?: number;
+  /** Max attempts before giving up. Default `Infinity`. */
+  maxAttempts?: number;
+}
+
 export interface McpServerSpec {
   id: string;
   command: string;
@@ -24,6 +35,12 @@ export interface McpServerSpec {
   env?: Record<string, string>;
   cwd?: string;
   requestTimeoutMs?: number;
+  /**
+   * Opt-in reconnect on unexpected transport close. When `enabled: true`,
+   * the bridge schedules reconnects with exponential backoff; on success,
+   * re-lists tools and registers any new ones as deferred.
+   */
+  reconnect?: McpReconnectPolicy;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -35,6 +52,12 @@ interface Entry {
   /** Fully-qualified tool names (`mcp_<id>_<name>`) this server owns. */
   registered: string[];
   connected: boolean;
+  /** True once the caller has explicitly asked to tear this server down. */
+  closing: boolean;
+  /** Outstanding reconnect timer, if any. */
+  reconnectTimer: NodeJS.Timeout | null;
+  /** Current reconnect attempt count (resets on successful reconnect). */
+  reconnectAttempt: number;
 }
 
 export class McpBridge {
@@ -49,31 +72,8 @@ export class McpBridge {
     if (this.entries.has(spec.id)) {
       throw new Error(`EMCP_INVALID_ARG: server '${spec.id}' already connected`);
     }
-    const clientOpts: McpStdioClientOpts = {
-      command: spec.command,
-    };
-    if (spec.args) clientOpts.args = spec.args;
-    if (spec.env) clientOpts.env = spec.env;
-    if (spec.cwd) clientOpts.cwd = spec.cwd;
-    if (spec.requestTimeoutMs) clientOpts.requestTimeoutMs = spec.requestTimeoutMs;
-    const client = new McpStdioClient(clientOpts);
-    try {
-      await client.initialize();
-    } catch (e) {
-      await client.close();
-      throw new Error(
-        `EMCP_CONNECT_FAILED: ${spec.id}: ${(e as Error).message}`,
-      );
-    }
-    let tools: McpToolDefinition[];
-    try {
-      tools = await client.listTools();
-    } catch (e) {
-      await client.close();
-      throw new Error(
-        `EMCP_CONNECT_FAILED: ${spec.id} tools/list: ${(e as Error).message}`,
-      );
-    }
+    const { client, tools } = await this.spawnAndHandshake(spec);
+
     const registered: string[] = [];
     for (const t of tools) {
       const fqn = `mcp_${spec.id}_${t.name}`;
@@ -86,14 +86,117 @@ export class McpBridge {
       });
       registered.push(fqn);
     }
-    this.entries.set(spec.id, { spec, client, tools, registered, connected: true });
+    this.entries.set(spec.id, {
+      spec,
+      client,
+      tools,
+      registered,
+      connected: true,
+      closing: false,
+      reconnectTimer: null,
+      reconnectAttempt: 0,
+    });
     return { tools: registered };
+  }
+
+  /**
+   * Construct a client + initialize + list tools. Wires the `onClose` hook
+   * that triggers reconnect when the caller opted in. Shared between
+   * `connect` and the reconnect loop.
+   */
+  private async spawnAndHandshake(
+    spec: McpServerSpec,
+  ): Promise<{ client: McpStdioClient; tools: McpToolDefinition[] }> {
+    const clientOpts: McpStdioClientOpts = { command: spec.command };
+    if (spec.args) clientOpts.args = spec.args;
+    if (spec.env) clientOpts.env = spec.env;
+    if (spec.cwd) clientOpts.cwd = spec.cwd;
+    if (spec.requestTimeoutMs) clientOpts.requestTimeoutMs = spec.requestTimeoutMs;
+    clientOpts.onClose = (reason) => this.handleTransportClose(spec.id, reason);
+    const client = new McpStdioClient(clientOpts);
+    try {
+      await client.initialize();
+    } catch (e) {
+      await client.close();
+      throw new Error(`EMCP_CONNECT_FAILED: ${spec.id}: ${(e as Error).message}`);
+    }
+    let tools: McpToolDefinition[];
+    try {
+      tools = await client.listTools();
+    } catch (e) {
+      await client.close();
+      throw new Error(`EMCP_CONNECT_FAILED: ${spec.id} tools/list: ${(e as Error).message}`);
+    }
+    return { client, tools };
+  }
+
+  private handleTransportClose(id: string, _reason: string): void {
+    const entry = this.entries.get(id);
+    if (!entry || entry.closing) return;
+    entry.connected = false;
+    const policy = entry.spec.reconnect;
+    if (!policy || policy.enabled !== true) return;
+    this.scheduleReconnect(id);
+  }
+
+  private scheduleReconnect(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry || entry.closing) return;
+    const policy = entry.spec.reconnect;
+    if (!policy || policy.enabled !== true) return;
+    const attempt = entry.reconnectAttempt;
+    const maxAttempts = policy.maxAttempts ?? Number.POSITIVE_INFINITY;
+    if (attempt >= maxAttempts) return;
+    const initial = Math.max(10, policy.initialDelayMs ?? 500);
+    const max = Math.max(initial, policy.maxDelayMs ?? 30_000);
+    const delay = Math.min(max, initial * Math.pow(2, attempt));
+    if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
+    entry.reconnectTimer = setTimeout(() => {
+      entry.reconnectTimer = null;
+      void this.attemptReconnect(id);
+    }, delay);
+    entry.reconnectTimer.unref?.();
+  }
+
+  private async attemptReconnect(id: string): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry || entry.closing) return;
+    entry.reconnectAttempt += 1;
+    try {
+      const { client, tools } = await this.spawnAndHandshake(entry.spec);
+      // Register any tools that weren't previously advertised.
+      for (const t of tools) {
+        const fqn = `mcp_${id}_${t.name}`;
+        if (!entry.registered.includes(fqn) && !this.deferred.has(fqn)) {
+          this.deferred.add({
+            name: fqn,
+            description: t.description,
+            parameters: t.inputSchema,
+            handler: this.makeHandler(id, t.name),
+            tags: ["mcp", id],
+          });
+          entry.registered.push(fqn);
+        }
+      }
+      entry.client = client;
+      entry.tools = tools;
+      entry.connected = true;
+      entry.reconnectAttempt = 0;
+    } catch {
+      // Back off and try again until maxAttempts.
+      this.scheduleReconnect(id);
+    }
   }
 
   async disconnect(id: string): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) return;
+    entry.closing = true;
     entry.connected = false;
+    if (entry.reconnectTimer) {
+      clearTimeout(entry.reconnectTimer);
+      entry.reconnectTimer = null;
+    }
     await entry.client.close();
     // Drop any deferred-pool entries this server still owned (not yet
     // promoted). Promoted entries stay — their handler closures return

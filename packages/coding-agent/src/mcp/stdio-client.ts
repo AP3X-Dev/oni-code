@@ -18,6 +18,11 @@ export interface McpStdioClientOpts {
   cwd?: string;
   /** Default 15 s. */
   requestTimeoutMs?: number;
+  /**
+   * Fired when the transport closes unexpectedly (child exit / stdio error).
+   * Not fired by an explicit `close()` call. Enables bridge-level reconnect.
+   */
+  onClose?: (reason: string) => void;
 }
 
 export interface McpServerInfo {
@@ -229,6 +234,15 @@ export class McpStdioClient {
     }
     this.pending.clear();
     this.child = null;
+    // Notify subscribers (bridge auto-reconnect hook); guard against
+    // user-provided callback exceptions so they don't propagate here.
+    if (this.opts.onClose) {
+      try {
+        this.opts.onClose(e.message);
+      } catch {
+        /* */
+      }
+    }
   }
 
   private onChunk(chunk: Buffer): void {
