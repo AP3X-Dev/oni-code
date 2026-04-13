@@ -1411,6 +1411,18 @@ export function wireRpcContext(
     runtime.setThreadId(newSessionId);
   };
   ctx.onRollbackTurn = async (args) => runtime.rollbackTurn(args);
+  // S09 — resume + clear_queue hooks. `resume` routes via the runtime's
+  // stashed `resumeReport`; optional `thread_id` arg is informational (the
+  // runtime only has one report at a time — multi-thread resume uses
+  // `list_interrupted_turns` + per-thread runtime instances).
+  ctx.onResume = async (args) => {
+    void args.thread_id; // surfaced to the runtime via its current report
+    return runtime.resume(args.strategy);
+  };
+  ctx.onClearQueue = async (args) => {
+    const ids = runtime.clearQueue(args.queue);
+    return { cleared_item_ids: ids };
+  };
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};

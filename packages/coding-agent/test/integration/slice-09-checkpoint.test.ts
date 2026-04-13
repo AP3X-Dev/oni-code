@@ -131,6 +131,229 @@ async function buildRuntime(opts: {
   };
 }
 
+// ----------------------------------------------------- T8 — resume RPC --
+
+describe("S09 — resume RPC strategies", () => {
+  let t: Awaited<ReturnType<typeof tempRoots>>;
+  beforeEach(async () => {
+    t = await tempRoots();
+  });
+  afterEach(async () => {
+    await t.clean();
+  });
+
+  async function buildWithOrphan(opts: {
+    toolName: string;
+    toolArgs: Record<string, unknown>;
+    handler?: (args: unknown) => Promise<{
+      tool_name: string;
+      success: boolean;
+      output: string;
+      error?: string;
+    }>;
+  }): Promise<RuntimeBundle> {
+    const dbPath = join(t.configRoot, "sessions.db");
+    const store = new SessionStore(dbPath);
+    const session = store.create({ cwd: t.cwd, model: "mock" });
+    const thread = session.id;
+    store.appendEntry({
+      thread_id: thread,
+      parent_id: null,
+      kind: "custom",
+      payload: { type: "turn_start", turn_index: 3, agent_id: "agent-prev" },
+    });
+    store.appendEntry({
+      thread_id: thread,
+      parent_id: store.getLeaf(thread),
+      kind: "message",
+      payload: {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "tc-o", name: opts.toolName, input: opts.toolArgs },
+        ],
+      },
+    });
+    const bundle = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new EndTurnDriver(),
+      store,
+      dbPath,
+      threadId: thread,
+      registerBuiltins: false,
+      toolSetup: (h) => {
+        if (opts.handler) {
+          h.register(opts.toolName, opts.handler as never);
+        }
+      },
+    });
+    return bundle;
+  }
+
+  it("retry_tool re-invokes the tool and persists a tool_result entry", async () => {
+    let invocations = 0;
+    const bundle = await buildWithOrphan({
+      toolName: "noop",
+      toolArgs: { x: 1 },
+      handler: async () => {
+        invocations += 1;
+        return { tool_name: "noop", success: true, output: "retried-ok" };
+      },
+    });
+    try {
+      const result = await bundle.runtime.resume("retry_tool");
+      expect(invocations).toBe(1);
+      expect(result.strategy).toBe("retry_tool");
+      expect(result.applied_entries.length).toBeGreaterThan(0);
+      const entries = bundle.store.entries(bundle.threadId);
+      const toolResults = entries.filter(
+        (e) =>
+          e.kind === "message" &&
+          (e.payload as Record<string, unknown>).role === "tool",
+      );
+      expect(toolResults.length).toBeGreaterThan(0);
+      const resumed = bundle.emitted.find((e) => e.type === "turn_resumed");
+      expect(resumed).toBeDefined();
+      expect(resumed!.strategy).toBe("retry_tool");
+      expect(bundle.runtime.resumable).toBe(false);
+    } finally {
+      await bundle.close();
+      bundle.store.close();
+    }
+  });
+
+  it("abandon_tool writes synthetic tool_result + turn_end", async () => {
+    const bundle = await buildWithOrphan({
+      toolName: "write_file",
+      toolArgs: { path: "/x" },
+    });
+    try {
+      const result = await bundle.runtime.resume("abandon_tool");
+      expect(result.halt_reason).toBe("resumed_after_abandon");
+      const entries = bundle.store.entries(bundle.threadId);
+      const toolResults = entries.filter(
+        (e) =>
+          e.kind === "message" &&
+          (e.payload as Record<string, unknown>).role === "tool",
+      );
+      expect(toolResults.length).toBeGreaterThanOrEqual(1);
+      const content = (toolResults[toolResults.length - 1]!.payload as {
+        content: Array<{ content: string; is_error: boolean }>;
+      }).content;
+      expect(content[0]!.is_error).toBe(true);
+      expect(content[0]!.content).toContain("ABANDONED");
+      const turnEnds = entries.filter(
+        (e) =>
+          e.kind === "custom" &&
+          (e.payload as Record<string, unknown>).type === "turn_end",
+      );
+      expect(turnEnds.length).toBe(1);
+      expect((turnEnds[0]!.payload as Record<string, unknown>).stop_reason).toBe(
+        "resumed_after_abandon",
+      );
+    } finally {
+      await bundle.close();
+      bundle.store.close();
+    }
+  });
+
+  it("inspect returns report + last 20 entries without writing anything", async () => {
+    const bundle = await buildWithOrphan({
+      toolName: "write_file",
+      toolArgs: {},
+    });
+    try {
+      const before = bundle.store.entries(bundle.threadId).length;
+      const result = await bundle.runtime.resume("inspect");
+      expect(result.strategy).toBe("inspect");
+      expect(result.applied_entries.length).toBeGreaterThan(0); // last-20 list
+      const after = bundle.store.entries(bundle.threadId).length;
+      expect(after).toBe(before); // no new entries
+    } finally {
+      await bundle.close();
+      bundle.store.close();
+    }
+  });
+
+  it("list_interrupted_turns enumerates across threads", async () => {
+    const dbPath = join(t.configRoot, "sessions.db");
+    const store = new SessionStore(dbPath);
+    // Thread A: clean.
+    const a = store.create({ cwd: t.cwd, model: "mock" });
+    store.appendEntry({
+      thread_id: a.id,
+      parent_id: null,
+      kind: "custom",
+      payload: { type: "turn_start", turn_index: 1 },
+    });
+    store.appendEntry({
+      thread_id: a.id,
+      parent_id: store.getLeaf(a.id),
+      kind: "message",
+      payload: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "a1", name: "t", input: {} }],
+      },
+    });
+    store.appendEntry({
+      thread_id: a.id,
+      parent_id: store.getLeaf(a.id),
+      kind: "message",
+      payload: {
+        role: "tool",
+        content: [{ type: "tool_result", tool_use_id: "a1", content: "ok", is_error: false }],
+      },
+    });
+    store.appendEntry({
+      thread_id: a.id,
+      parent_id: store.getLeaf(a.id),
+      kind: "custom",
+      payload: { type: "turn_end", turn_index: 1, stop_reason: "end_turn" },
+    });
+    // Thread B: orphan.
+    const b = store.create({ cwd: t.cwd, model: "mock" });
+    store.appendEntry({
+      thread_id: b.id,
+      parent_id: null,
+      kind: "custom",
+      payload: { type: "turn_start", turn_index: 1 },
+    });
+    store.appendEntry({
+      thread_id: b.id,
+      parent_id: store.getLeaf(b.id),
+      kind: "message",
+      payload: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "b1", name: "t", input: {} }],
+      },
+    });
+    // Thread C: also orphan.
+    const c = store.create({ cwd: t.cwd, model: "mock" });
+    store.appendEntry({
+      thread_id: c.id,
+      parent_id: null,
+      kind: "custom",
+      payload: { type: "turn_start", turn_index: 1 },
+    });
+    store.appendEntry({
+      thread_id: c.id,
+      parent_id: store.getLeaf(c.id),
+      kind: "message",
+      payload: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "c1", name: "t", input: {} }],
+      },
+    });
+
+    const reports = store.detectInterruptedTurns({});
+    const ids = reports.map((r) => r.thread_id);
+    expect(ids).toContain(b.id);
+    expect(ids).toContain(c.id);
+    expect(ids).not.toContain(a.id);
+    store.close();
+  });
+});
+
 // ---------------------------------------- T7 — interrupted-turn runtime wire --
 
 describe("S09 — interrupted-turn detection on runtime construction", () => {
