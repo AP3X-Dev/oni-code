@@ -3011,6 +3011,19 @@ export class AgentRuntime {
   }
 
   /**
+   * S13 — declarative N-worker swarm topologies. Composes on top of
+   * spawnSubagent / waitSubagent / abortSubagent. Topologies: fan_out,
+   * sequential, race, debate. See `src/subagent/swarm.ts` for full
+   * lifecycle event vocabulary and per-topology semantics.
+   */
+  async runSwarm(
+    args: import("./types.js").SwarmArgs,
+  ): Promise<import("./types.js").SwarmResult> {
+    const { runSwarm } = await import("./subagent/swarm.js");
+    return runSwarm(this, args);
+  }
+
+  /**
    * S12-extended — return the full in-memory handle by id. Unknown id
    * raises ESUBAGENT_NOT_FOUND.
    */
