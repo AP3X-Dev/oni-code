@@ -128,6 +128,46 @@ export type RpcContext = {
     tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
   }>;
   /**
+   * S19b — MCP resources. Each route is scoped by `server` id.
+   */
+  onMcpListResources?: (args: { server: string }) => Promise<{
+    resources: Array<{
+      uri: string;
+      name: string;
+      description?: string;
+      mimeType?: string;
+    }>;
+  }>;
+  onMcpReadResource?: (args: { server: string; uri: string }) => Promise<{
+    contents: Array<{
+      uri: string;
+      mimeType?: string;
+      text?: string;
+      blob?: string;
+    }>;
+  }>;
+  /**
+   * S19c — MCP prompts. Each route is scoped by `server` id.
+   */
+  onMcpListPrompts?: (args: { server: string }) => Promise<{
+    prompts: Array<{
+      name: string;
+      description?: string;
+      arguments?: Array<{ name: string; description?: string; required?: boolean }>;
+    }>;
+  }>;
+  onMcpGetPrompt?: (args: {
+    server: string;
+    name: string;
+    arguments?: Record<string, unknown>;
+  }) => Promise<{
+    description?: string;
+    messages: Array<{
+      role: "user" | "assistant" | "system";
+      content: { type: "text"; text: string };
+    }>;
+  }>;
+  /**
    * S18 — tool-search RPC. Routes to the deferred-tool registry; returns
    * matching schemas and promotes them onto the active tool host.
    */
@@ -743,6 +783,41 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const server = typeof args.server === "string" ? args.server : "";
       if (!server) throw new Error('"server" is required');
       return ctx.onMcpListTools({ server });
+    },
+    async mcp_list_resources(args, ctx) {
+      requireGraphHook(ctx.onMcpListResources, "mcp_list_resources");
+      const server = typeof args.server === "string" ? args.server : "";
+      if (!server) throw new Error('"server" is required');
+      return ctx.onMcpListResources({ server });
+    },
+    async mcp_read_resource(args, ctx) {
+      requireGraphHook(ctx.onMcpReadResource, "mcp_read_resource");
+      const server = typeof args.server === "string" ? args.server : "";
+      const uri = typeof args.uri === "string" ? args.uri : "";
+      if (!server) throw new Error('"server" is required');
+      if (!uri) throw new Error('"uri" is required');
+      return ctx.onMcpReadResource({ server, uri });
+    },
+    async mcp_list_prompts(args, ctx) {
+      requireGraphHook(ctx.onMcpListPrompts, "mcp_list_prompts");
+      const server = typeof args.server === "string" ? args.server : "";
+      if (!server) throw new Error('"server" is required');
+      return ctx.onMcpListPrompts({ server });
+    },
+    async mcp_get_prompt(args, ctx) {
+      requireGraphHook(ctx.onMcpGetPrompt, "mcp_get_prompt");
+      const server = typeof args.server === "string" ? args.server : "";
+      const name = typeof args.name === "string" ? args.name : "";
+      if (!server) throw new Error('"server" is required');
+      if (!name) throw new Error('"name" is required');
+      const payload: { server: string; name: string; arguments?: Record<string, unknown> } = {
+        server,
+        name,
+      };
+      if (args.arguments && typeof args.arguments === "object") {
+        payload.arguments = args.arguments as Record<string, unknown>;
+      }
+      return ctx.onMcpGetPrompt(payload);
     },
     // S18 — tool-search RPC (routes to deferred-tool registry).
     async tool_search(args, ctx) {

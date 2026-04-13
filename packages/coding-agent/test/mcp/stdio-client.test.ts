@@ -91,6 +91,42 @@ describe("McpStdioClient — handshake + tools", () => {
     await expect(c.initialize()).rejects.toThrow(/EMCP_RPC_ERROR|init refused/);
   }, 10_000);
 
+  it("listResources() returns parsed descriptors", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
+    clientUnderTest = c;
+    await c.initialize();
+    const res = await c.listResources();
+    expect(res.map((r) => r.uri)).toEqual(["mock://doc/intro", "mock://doc/readme"]);
+    expect(res[0]!.mimeType).toBe("text/plain");
+  }, 10_000);
+
+  it("readResource() echoes the requested uri as text content", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
+    clientUnderTest = c;
+    await c.initialize();
+    const r = await c.readResource("mock://doc/intro");
+    expect(r.contents[0]!.uri).toBe("mock://doc/intro");
+    expect(r.contents[0]!.text).toBe("body-of:mock://doc/intro");
+  }, 10_000);
+
+  it("listPrompts() returns prompt descriptors", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
+    clientUnderTest = c;
+    await c.initialize();
+    const ps = await c.listPrompts();
+    expect(ps.map((p) => p.name)).toEqual(["greet"]);
+    expect(ps[0]!.arguments?.[0]?.name).toBe("who");
+  }, 10_000);
+
+  it("getPrompt() interpolates args into messages", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
+    clientUnderTest = c;
+    await c.initialize();
+    const r = await c.getPrompt("greet", { who: "oni" });
+    expect(r.messages[0]!.role).toBe("user");
+    expect(r.messages[0]!.content.text).toBe("hello oni");
+  }, 10_000);
+
   it("close() is idempotent and cancels pending requests", async () => {
     const c = new McpStdioClient({
       command: NODE,

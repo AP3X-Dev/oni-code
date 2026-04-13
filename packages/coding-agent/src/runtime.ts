@@ -3667,6 +3667,41 @@ export function wireRpcContext(
         })),
       };
     };
+    // S19b — MCP resources.
+    ctx.onMcpListResources = async (args) => ({
+      resources: (await bridge.listResources(args.server)).map((r) => ({
+        uri: r.uri,
+        name: r.name,
+        ...(r.description !== undefined ? { description: r.description } : {}),
+        ...(r.mimeType !== undefined ? { mimeType: r.mimeType } : {}),
+      })),
+    });
+    ctx.onMcpReadResource = async (args) => {
+      const result = await bridge.readResource(args.server, args.uri);
+      return {
+        contents: result.contents.map((c) => ({
+          uri: c.uri,
+          ...(c.mimeType !== undefined ? { mimeType: c.mimeType } : {}),
+          ...(c.text !== undefined ? { text: c.text } : {}),
+          ...(c.blob !== undefined ? { blob: c.blob } : {}),
+        })),
+      };
+    };
+    // S19c — MCP prompts.
+    ctx.onMcpListPrompts = async (args) => ({
+      prompts: (await bridge.listPrompts(args.server)).map((p) => ({
+        name: p.name,
+        ...(p.description !== undefined ? { description: p.description } : {}),
+        ...(p.arguments !== undefined ? { arguments: p.arguments } : {}),
+      })),
+    });
+    ctx.onMcpGetPrompt = async (args) => {
+      const result = await bridge.getPrompt(args.server, args.name, args.arguments);
+      return {
+        ...(result.description !== undefined ? { description: result.description } : {}),
+        messages: result.messages.map((m) => ({ role: m.role, content: m.content })),
+      };
+    };
   }
 
   // S18 — tool_search RPC. Only wired when both a deferred registry and a

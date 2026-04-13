@@ -102,6 +102,48 @@ describe("McpBridge", () => {
     expect(result.error).toContain("EMCP_DISCONNECTED");
   }, 15_000);
 
+  it("listResources / readResource surface the server's resources", async () => {
+    await bridge.connect({
+      id: "fixture",
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "normal" },
+    });
+    const resources = await bridge.listResources("fixture");
+    expect(resources.map((r) => r.uri)).toEqual([
+      "mock://doc/intro",
+      "mock://doc/readme",
+    ]);
+    const read = await bridge.readResource("fixture", "mock://doc/intro");
+    expect(read.contents[0]!.text).toBe("body-of:mock://doc/intro");
+  }, 15_000);
+
+  it("listPrompts / getPrompt surface the server's prompts", async () => {
+    await bridge.connect({
+      id: "fixture",
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "normal" },
+    });
+    const prompts = await bridge.listPrompts("fixture");
+    expect(prompts.map((p) => p.name)).toEqual(["greet"]);
+    const got = await bridge.getPrompt("fixture", "greet", { who: "parity" });
+    expect(got.messages[0]!.content.text).toBe("hello parity");
+  }, 15_000);
+
+  it("readResource after disconnect rejects with EMCP_DISCONNECTED", async () => {
+    await bridge.connect({
+      id: "fixture",
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "normal" },
+    });
+    await bridge.disconnect("fixture");
+    await expect(
+      bridge.readResource("fixture", "mock://doc/intro"),
+    ).rejects.toThrow(/EMCP_DISCONNECTED/);
+  }, 15_000);
+
   it("disconnect(): drops unpromoted deferred entries owned by the server", async () => {
     await bridge.connect({
       id: "fixture",

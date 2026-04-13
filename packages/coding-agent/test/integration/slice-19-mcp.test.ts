@@ -252,6 +252,81 @@ describe("S19-minimal — real MCP (stdio) live path", () => {
     }
   }, 30_000);
 
+  it("mcp_list_resources + mcp_read_resource RPCs surface server resources", async () => {
+    const bundle = await buildRuntime({ cwd: t.cwd, configRoot: t.configRoot });
+    try {
+      await bundle.mcpBridge.connect({
+        id: "fixture",
+        command: NODE,
+        args: [MOCK_PATH],
+        env: { MOCK_MODE: "normal" },
+      });
+      const ctx: RpcContext = {
+        sessionStore: bundle.store,
+        currentSessionId: bundle.threadId,
+        modelRegistry: [],
+        autoCompaction: true,
+        autoRetry: true,
+        currentModel: null,
+        currentThinking: "off",
+        emitEvent: () => {},
+      };
+      wireRpcContext(ctx, bundle.runtime);
+      const handlers = createRpcHandlers();
+      const list = (await handlers.mcp_list_resources!({ server: "fixture" }, ctx)) as {
+        resources: Array<{ uri: string }>;
+      };
+      expect(list.resources.map((r) => r.uri)).toEqual([
+        "mock://doc/intro",
+        "mock://doc/readme",
+      ]);
+      const read = (await handlers.mcp_read_resource!(
+        { server: "fixture", uri: "mock://doc/intro" },
+        ctx,
+      )) as { contents: Array<{ text?: string }> };
+      expect(read.contents[0]!.text).toBe("body-of:mock://doc/intro");
+    } finally {
+      await bundle.close();
+    }
+  }, 30_000);
+
+  it("mcp_list_prompts + mcp_get_prompt RPCs surface server prompts", async () => {
+    const bundle = await buildRuntime({ cwd: t.cwd, configRoot: t.configRoot });
+    try {
+      await bundle.mcpBridge.connect({
+        id: "fixture",
+        command: NODE,
+        args: [MOCK_PATH],
+        env: { MOCK_MODE: "normal" },
+      });
+      const ctx: RpcContext = {
+        sessionStore: bundle.store,
+        currentSessionId: bundle.threadId,
+        modelRegistry: [],
+        autoCompaction: true,
+        autoRetry: true,
+        currentModel: null,
+        currentThinking: "off",
+        emitEvent: () => {},
+      };
+      wireRpcContext(ctx, bundle.runtime);
+      const handlers = createRpcHandlers();
+      const list = (await handlers.mcp_list_prompts!({ server: "fixture" }, ctx)) as {
+        prompts: Array<{ name: string }>;
+      };
+      expect(list.prompts.map((p) => p.name)).toEqual(["greet"]);
+      const got = (await handlers.mcp_get_prompt!(
+        { server: "fixture", name: "greet", arguments: { who: "rpc" } },
+        ctx,
+      )) as {
+        messages: Array<{ content: { text: string } }>;
+      };
+      expect(got.messages[0]!.content.text).toBe("hello rpc");
+    } finally {
+      await bundle.close();
+    }
+  }, 30_000);
+
   it("fail-init connect leaves deferred registry empty + bridge list empty", async () => {
     const bundle = await buildRuntime({ cwd: t.cwd, configRoot: t.configRoot });
     try {
