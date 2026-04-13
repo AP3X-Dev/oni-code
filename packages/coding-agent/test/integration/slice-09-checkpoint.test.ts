@@ -131,6 +131,101 @@ async function buildRuntime(opts: {
   };
 }
 
+// ---------------------------------------- T7 — interrupted-turn runtime wire --
+
+describe("S09 — interrupted-turn detection on runtime construction", () => {
+  let t: Awaited<ReturnType<typeof tempRoots>>;
+  beforeEach(async () => {
+    t = await tempRoots();
+  });
+  afterEach(async () => {
+    await t.clean();
+  });
+
+  it("fires thread_resumable + marks resumable=true when orphan exists", async () => {
+    const dbPath = join(t.configRoot, "sessions.db");
+    const store = new SessionStore(dbPath);
+    // Simulate a crashed session: turn_start + tool_call, no result, no halt.
+    const session = store.create({ cwd: t.cwd, model: "mock" });
+    const thread = session.id;
+    store.appendEntry({
+      thread_id: thread,
+      parent_id: null,
+      kind: "custom",
+      payload: { type: "turn_start", turn_index: 1, agent_id: "agent-old" },
+    });
+    store.appendEntry({
+      thread_id: thread,
+      parent_id: store.getLeaf(thread),
+      kind: "message",
+      payload: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "tc-orphan", name: "write_file", input: { path: "/x" } }],
+      },
+    });
+
+    const bundle = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new EndTurnDriver(),
+      store,
+      dbPath,
+      threadId: thread,
+    });
+    try {
+      const resumable = bundle.emitted.find((e) => e.type === "thread_resumable");
+      expect(resumable).toBeDefined();
+      expect(bundle.runtime.resumable).toBe(true);
+      expect(bundle.runtime.resumeReport).not.toBeNull();
+      expect(bundle.runtime.resumeReport!.orphan_tool_call_id).toBe("tc-orphan");
+    } finally {
+      await bundle.close();
+      store.close();
+    }
+  });
+
+  it("detection_on_startup:false suppresses the scan", async () => {
+    const dbPath = join(t.configRoot, "sessions.db");
+    const store = new SessionStore(dbPath);
+    const session = store.create({ cwd: t.cwd, model: "mock" });
+    const thread = session.id;
+    store.appendEntry({
+      thread_id: thread,
+      parent_id: null,
+      kind: "custom",
+      payload: { type: "turn_start", turn_index: 1 },
+    });
+    store.appendEntry({
+      thread_id: thread,
+      parent_id: store.getLeaf(thread),
+      kind: "message",
+      payload: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "tc-orphan", name: "write_file", input: {} }],
+      },
+    });
+
+    const settings = defaultSettings();
+    settings.checkpoint.detection_on_startup = false;
+    const bundle = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new EndTurnDriver(),
+      store,
+      dbPath,
+      threadId: thread,
+      settings,
+    });
+    try {
+      expect(bundle.emitted.some((e) => e.type === "thread_resumable")).toBe(false);
+      expect(bundle.runtime.resumable).toBe(false);
+    } finally {
+      await bundle.close();
+      store.close();
+    }
+  });
+});
+
 // --------------------------------------------------- T6 — checkpoint emission --
 
 describe("S09 — checkpoint emission", () => {
