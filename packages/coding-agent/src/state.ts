@@ -1,6 +1,6 @@
 import { lastValue } from "@oni.bot/core";
 import { messagesChannel, type Message } from "@oni.bot/core/messages";
-import type { Settings, Skill, ThinkingLevel, ToolCall, ToolSchema } from "./types.js";
+import type { Settings, Skill, TaskCounts, TaskRecord, ThinkingLevel, ToolCall, ToolSchema } from "./types.js";
 import { defaultSettings } from "./defaults.js";
 
 /**
@@ -172,6 +172,18 @@ export type CodingAgentState = {
    * mode. Stamped into plan_mode_* SessionEntries and the plan file frontmatter.
    */
   active_plan_id: string | null;
+  /**
+   * S11 — in-memory snapshot of the runtime's task map, keyed by task_id.
+   * Source of truth is the append log of task_create / task_update
+   * SessionEntries. Reconstructed on `setThreadId`; refreshed on every
+   * taskCreate / taskUpdate / taskStop via `state_delta`.
+   */
+  active_tasks: Record<string, TaskRecord>;
+  /**
+   * S11 — derived counts for the active task set. Emitted on every task
+   * transition so UIs can render counters without reconstructing the map.
+   */
+  task_counts: TaskCounts;
 };
 
 /**
@@ -205,4 +217,12 @@ export const codingAgentChannels = {
   coordinator_brief: lastValue<string | null>(() => null),
   plan_mode_active: lastValue<boolean>(() => false),
   active_plan_id: lastValue<string | null>(() => null),
+  active_tasks: lastValue<Record<string, TaskRecord>>(() => ({})),
+  task_counts: lastValue<TaskCounts>(() => ({
+    pending: 0,
+    in_progress: 0,
+    completed: 0,
+    failed: 0,
+    cancelled: 0,
+  })),
 };

@@ -186,6 +186,15 @@ export function defaultSettings(): Settings {
       require_explicit_exit: true,
     },
 
+    // S11 — task tracking defaults. enabled by default; plan-mode bridge
+    // opt-in; parent-abort cancellation on by default (matches PRP OQ-8).
+    tasks: {
+      enabled: true,
+      max_active_tasks: 200,
+      auto_complete_on_plan_execute: false,
+      cancel_subagent_tasks_on_parent_abort: true,
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",

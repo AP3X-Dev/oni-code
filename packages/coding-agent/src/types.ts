@@ -416,6 +416,10 @@ export type Settings = {
     require_explicit_exit: boolean;
   };
 
+  // S11 — task tracking (TodoWrite/TaskCreate state machine). Additive;
+  // when disabled, tools not registered and runtime methods throw.
+  tasks: TasksSettings;
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -492,7 +496,12 @@ export type SessionEntryKind =
   // S10 — plan-mode lifecycle entries.
   | "plan_mode_start"
   | "plan_mode_end"
-  | "plan_rollback";
+  | "plan_rollback"
+  // S11 — task lifecycle entries. One `task_create` per task; one `task_update`
+  // per mutation. Reconstruction walks the chain to rebuild the active-task Map
+  // on `setThreadId`.
+  | "task_create"
+  | "task_update";
 
 // ---------------------------------------------------------------------------
 // S10 — Plan mode
@@ -531,6 +540,66 @@ export interface PlanRollbackResult {
   unreverted_files?: string[];
   reason?: string;
   incomplete: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// S11 — Tasks (TodoWrite / TaskCreate surface)
+// ---------------------------------------------------------------------------
+
+/** S11 — lifecycle state of a tracked task. Terminal: completed|failed|cancelled. */
+export type TaskStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+/** S11 — coarse priority label; descriptive only in S11 (no auto-scheduling). */
+export type TaskPriority = "low" | "normal" | "high";
+
+/**
+ * S11 — full record for a tracked task. Source of truth is the append log of
+ * `task_create` + `task_update` SessionEntries; runtime holds an in-memory
+ * Map rebuilt on `setThreadId` via `reconstructTaskState`.
+ */
+export interface TaskRecord {
+  task_id: string;
+  title: string;
+  description?: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  creator_agent_id: string;
+  assignee_agent_id: string;
+  depends_on: string[];
+  metadata: Record<string, unknown>;
+  /** ISO-8601. */
+  created_at: string;
+  /** ISO-8601; updated on every mutation. */
+  updated_at: string;
+  /** ISO-8601; set on terminal transitions (completed|failed|cancelled). */
+  completed_at?: string;
+  thread_id: string;
+}
+
+/** S11 — per-thread counts, derived from the active-task Map. */
+export interface TaskCounts {
+  pending: number;
+  in_progress: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+}
+
+/** S11 — settings subtree. See `src/defaults.ts` for canonical values. */
+export interface TasksSettings {
+  /** When false, task tools are not registered and runtime methods throw. */
+  enabled: boolean;
+  /** Per-thread active-task cap; 201st TaskCreate returns ETASK_CAP. */
+  max_active_tasks: number;
+  /** Opt-in: on approved ExitPlanMode, parse plan `## Steps` and create tasks. */
+  auto_complete_on_plan_execute: boolean;
+  /** On parent runtime.abort(), cancel in_progress tasks assigned to non-self agents in the same thread. */
+  cancel_subagent_tasks_on_parent_abort: boolean;
 }
 
 export type SessionEntry = {

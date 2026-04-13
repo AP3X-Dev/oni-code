@@ -27,6 +27,13 @@ export type HookEventName =
   | "SessionEnd"
   | "TurnStart"
   | "TurnEnd"
+  // Active in S11 — task lifecycle hooks. TaskCreated is vetoable; the rest
+  // are observational (veto ignored).
+  | "TaskCreated"
+  | "TaskUpdated"
+  | "TaskCompleted"
+  | "TaskFailed"
+  | "TaskCancelled"
   // Reserved — declared but never dispatched by S06 code:
   | "SubagentStart"
   | "SubagentStop"
