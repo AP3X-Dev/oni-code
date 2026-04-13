@@ -13,6 +13,8 @@ import { createPermissionManager, type PermissionManager } from "../../src/permi
 import { readPlanFile } from "../../src/plan-mode/plan-file.js";
 import { createRollbackLedger } from "../../src/rollback-ledger.js";
 import type { PermissionDecision, Settings } from "../../src/types.js";
+import { createRpcHandlers, type RpcContext } from "../../src/modes/rpc.js";
+import { wireRpcContext } from "../../src/runtime.js";
 
 /**
  * S10 integration tests — plan mode + rollback end-to-end via the
@@ -234,6 +236,161 @@ describe("S10 — plan mode integration", () => {
       );
       expect(denied).toBeUndefined();
       void writeFile; // silence unused import
+    } finally {
+      await b.close();
+    }
+  });
+
+  // ----------------------------------------------------- T7 RPC coverage --
+
+  function makeCtx(b: Bundle): RpcContext {
+    const ctx: RpcContext = {
+      sessionStore: b.store,
+      currentSessionId: b.threadId,
+      modelRegistry: [],
+      autoCompaction: false,
+      autoRetry: false,
+      currentModel: null,
+      currentThinking: "off",
+      emitEvent: () => {},
+    };
+    wireRpcContext(ctx, b.runtime, { permissionManager: b.pm });
+    return ctx;
+  }
+
+  it("SC#8: RPC rollback_plan reverts a file written after approved exit", async () => {
+    const settings = defaultSettings();
+    settings.edit.freshness_mode = "off";
+    // auto mode so write_file after ExitPlanMode isn't blocked by interactive-prompt.
+    settings.permissions.mode = "auto";
+    const writePath = join(t.cwd, "after-exit.txt");
+    const scripts = toolCallScript([
+      { id: "c-1", name: "EnterPlanMode", args: {} },
+      { id: "c-2", name: "ExitPlanMode", args: { approved: true } },
+      { id: "c-3", name: "write_file", args: { path: writePath, content: "post-plan" } },
+    ]);
+    const b = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new ScriptedDriver(scripts),
+      settings,
+    });
+    try {
+      await b.runtime.prompt({ text: "plan, approve, write" });
+      // Confirm the file exists.
+      await stat(writePath);
+      // Ledger introspection — the runtime owns the ledger; the write should have
+      // landed at turn_index = runtime.turnCount.
+      const ledgerEntries: Array<{ path: string; turn_index: number }> = [];
+      for (let ti = 0; ti <= 10; ti++) {
+        const es = b.runtime.rollbackLedger.entriesFor(b.runtime.agentId, ti);
+        for (const e of es) ledgerEntries.push({ path: e.path, turn_index: ti });
+      }
+      expect(ledgerEntries.length).toBeGreaterThan(0);
+      const ctx = makeCtx(b);
+      const handlers = createRpcHandlers();
+      const res = (await handlers.rollback_plan!({}, ctx)) as {
+        files_reverted: string[];
+        unreverted_files?: string[];
+      };
+      expect(res.files_reverted.some((p) => p.endsWith("after-exit.txt"))).toBe(true);
+      await expect(stat(writePath)).rejects.toThrow();
+    } finally {
+      await b.close();
+    }
+  });
+
+  it("SC#10: rollback_plan with unknown plan_id returns EPLAN_NOT_FOUND", async () => {
+    const b = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new ScriptedDriver([]),
+    });
+    try {
+      // Seed one approved plan so we trip the "not found" branch rather than
+      // "none to rollback".
+      await b.runtime.enterPlanMode({});
+      await b.runtime.exitPlanMode({ approved: true });
+      const ctx = makeCtx(b);
+      const handlers = createRpcHandlers();
+      await expect(
+        handlers.rollback_plan!({ plan_id: "not-real-id" }, ctx),
+      ).rejects.toThrow(/EPLAN_NOT_FOUND/);
+    } finally {
+      await b.close();
+    }
+  });
+
+  it("SC#12: list_plans enumerates approved + aborted plans", async () => {
+    const b = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new ScriptedDriver([]),
+    });
+    try {
+      const first = await b.runtime.enterPlanMode({});
+      await b.runtime.exitPlanMode({ approved: true });
+      const second = await b.runtime.enterPlanMode({});
+      await b.runtime.exitPlanMode({ approved: true });
+      const third = await b.runtime.enterPlanMode({});
+      await b.runtime.exitPlanMode({ approved: false });
+      const ctx = makeCtx(b);
+      const handlers = createRpcHandlers();
+      const res = (await handlers.list_plans!({}, ctx)) as {
+        plans: Array<{ plan_id: string; status: string }>;
+      };
+      expect(res.plans.length).toBe(3);
+      const byId = new Map(res.plans.map((p) => [p.plan_id, p.status]));
+      expect(byId.get(first.plan_id)).toBe("approved");
+      expect(byId.get(second.plan_id)).toBe("approved");
+      expect(byId.get(third.plan_id)).toBe("aborted");
+    } finally {
+      await b.close();
+    }
+  });
+
+  it("SC#13: get_plan returns frontmatter metadata and body", async () => {
+    const b = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new ScriptedDriver([]),
+    });
+    try {
+      const res = await b.runtime.enterPlanMode({});
+      const ctx = makeCtx(b);
+      const handlers = createRpcHandlers();
+      const got = (await handlers.get_plan!({ plan_id: res.plan_id }, ctx)) as {
+        found: boolean;
+        body: string | null;
+        metadata: { plan_id: string; status: string } | null;
+      };
+      expect(got.found).toBe(true);
+      expect(got.metadata!.plan_id).toBe(res.plan_id);
+      expect(got.body).toContain("# Plan");
+    } finally {
+      await b.close();
+    }
+  });
+
+  it("SC#14: RPC enter_plan_mode produces the same SessionEntry as the tool path", async () => {
+    const b = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new ScriptedDriver([]),
+    });
+    try {
+      const ctx = makeCtx(b);
+      const handlers = createRpcHandlers();
+      const res = (await handlers.enter_plan_mode!(
+        { plan_description: "rpc-entry" },
+        ctx,
+      )) as { plan_id: string };
+      const entries = b.store.entries(b.threadId);
+      const start = entries.find(
+        (e) => e.kind === "plan_mode_start" && (e.payload as Record<string, unknown>).plan_id === res.plan_id,
+      );
+      expect(start).toBeDefined();
+      expect((start!.payload as Record<string, unknown>).plan_description).toBe("rpc-entry");
     } finally {
       await b.close();
     }

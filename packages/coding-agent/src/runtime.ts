@@ -1634,6 +1634,17 @@ export function wireRpcContext(
     const ids = runtime.clearQueue(args.queue);
     return { cleared_item_ids: ids };
   };
+  // S10 — plan-mode hooks.
+  ctx.onEnterPlanMode = async (args) =>
+    runtime.enterPlanMode(
+      args.plan_description !== undefined ? { plan_description: args.plan_description } : {},
+    );
+  ctx.onExitPlanMode = async (args) =>
+    runtime.exitPlanMode({
+      approved: args.approved,
+      ...(args.plan_summary !== undefined ? { plan_summary: args.plan_summary } : {}),
+    });
+  ctx.onRollbackPlan = async (args) => runtime.rollbackPlan(args);
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};

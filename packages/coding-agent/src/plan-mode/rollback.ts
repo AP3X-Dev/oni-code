@@ -69,18 +69,34 @@ function collectMutations(
   for (let i = anchorIdx + 1; i < entries.length; i++) {
     const e = entries[i]!;
     if (e.kind !== "message") continue;
-    const content = e.payload.content;
-    if (!Array.isArray(content)) continue;
-    for (const block of content) {
-      if (!block || typeof block !== "object") continue;
-      const b = block as Record<string, unknown>;
-      if (b.type !== "tool_use") continue;
-      const name = typeof b.name === "string" ? b.name : "";
-      if (!MUTATION_TOOLS.has(name)) continue;
-      const input = b.input;
-      const path = extractPathArg(input);
-      if (!path) continue;
-      out.push({ tool: name, path, entry_id: e.id });
+    const p = e.payload as Record<string, unknown>;
+    // Shape 1 — Anthropic-style content array with `tool_use` blocks.
+    const content = p.content;
+    if (Array.isArray(content)) {
+      for (const block of content) {
+        if (!block || typeof block !== "object") continue;
+        const b = block as Record<string, unknown>;
+        if (b.type !== "tool_use") continue;
+        const name = typeof b.name === "string" ? b.name : "";
+        if (!MUTATION_TOOLS.has(name)) continue;
+        const path = extractPathArg(b.input);
+        if (!path) continue;
+        out.push({ tool: name, path, entry_id: e.id });
+      }
+    }
+    // Shape 2 — assistant entry with `tool_calls: [{id, name, args}]` field
+    // (what llm-call persists for OpenAI-shape drivers).
+    const toolCalls = p.tool_calls;
+    if (Array.isArray(toolCalls)) {
+      for (const call of toolCalls) {
+        if (!call || typeof call !== "object") continue;
+        const c = call as Record<string, unknown>;
+        const name = typeof c.name === "string" ? c.name : "";
+        if (!MUTATION_TOOLS.has(name)) continue;
+        const path = extractPathArg(c.args);
+        if (!path) continue;
+        out.push({ tool: name, path, entry_id: e.id });
+      }
     }
   }
   return out;
