@@ -10,12 +10,15 @@ import { DeferredToolRegistry } from "../tools/deferred-registry.js";
 import {
   McpStdioClient,
   type McpStdioClientOpts,
-  type McpToolDefinition,
-  type McpResourceDefinition,
-  type McpReadResourceResult,
-  type McpPromptDefinition,
-  type McpGetPromptResult,
 } from "./stdio-client.js";
+import type {
+  McpClient,
+  McpToolDefinition,
+  McpResourceDefinition,
+  McpReadResourceResult,
+  McpPromptDefinition,
+  McpGetPromptResult,
+} from "./client.js";
 
 export interface McpReconnectPolicy {
   /** Set false to explicitly disable reconnect. Default: undefined → no reconnect. */
@@ -47,7 +50,7 @@ const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 interface Entry {
   spec: McpServerSpec;
-  client: McpStdioClient;
+  client: McpClient;
   tools: McpToolDefinition[];
   /** Fully-qualified tool names (`mcp_<id>_<name>`) this server owns. */
   registered: string[];
@@ -106,7 +109,7 @@ export class McpBridge {
    */
   private async spawnAndHandshake(
     spec: McpServerSpec,
-  ): Promise<{ client: McpStdioClient; tools: McpToolDefinition[] }> {
+  ): Promise<{ client: McpClient; tools: McpToolDefinition[] }> {
     const clientOpts: McpStdioClientOpts = { command: spec.command };
     if (spec.args) clientOpts.args = spec.args;
     if (spec.env) clientOpts.env = spec.env;
