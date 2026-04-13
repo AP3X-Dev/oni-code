@@ -62,7 +62,16 @@ export const SPAWN_SUBAGENT_PARAMETERS = {
       type: "string",
       enum: ["sync", "async", "worktree"],
       description:
-        'S12-minimal supports "sync" only; "async" and "worktree" return ENOT_IMPLEMENTED_YET.',
+        'Sync blocks the parent turn (racing auto_background_after_ms); async returns immediately; worktree additionally creates a detached `git worktree` at worktree_path and binds the subagent cwd to it.',
+    },
+    worktree_path: {
+      type: "string",
+      description: "Required when execution_mode is 'worktree'. Relative to parent cwd.",
+    },
+    auto_background_after_ms: {
+      type: ["integer", "null"],
+      description:
+        "Sync-mode auto-background timer in ms. null disables. Defaults to settings.subagent.default_auto_background_ms.",
     },
     timeout_ms: { type: "integer", minimum: 1 },
     metadata: { type: "object", additionalProperties: true },
@@ -116,7 +125,8 @@ export const PRUNE_SUBAGENT_PARAMETERS = {
     subagent_id: { type: "string" },
     remove_worktree: {
       type: "boolean",
-      description: "Deferred to S12b — setting true returns ENOT_IMPLEMENTED_YET.",
+      description:
+        "When true, also runs `git worktree remove --force` on the handle's worktree_path (worktree-mode spawns only). No-op otherwise.",
     },
   },
   required: ["subagent_id"],
@@ -172,6 +182,12 @@ function parseSpawnArgs(raw: Record<string, unknown>): SpawnSubagentArgs {
     out.execution_mode = raw.execution_mode as SubagentExecutionMode;
   }
   if (typeof raw.timeout_ms === "number") out.timeout_ms = raw.timeout_ms;
+  if (typeof raw.worktree_path === "string") out.worktree_path = raw.worktree_path;
+  if (raw.auto_background_after_ms === null) {
+    out.auto_background_after_ms = null;
+  } else if (typeof raw.auto_background_after_ms === "number") {
+    out.auto_background_after_ms = raw.auto_background_after_ms;
+  }
   if (typeof raw.metadata === "object" && raw.metadata !== null) {
     out.metadata = raw.metadata as Record<string, unknown>;
   }

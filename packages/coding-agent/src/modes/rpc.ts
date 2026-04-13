@@ -253,7 +253,7 @@ export type RpcContext = {
   onSpawnSubagent?: (args: Record<string, unknown>) => Promise<{
     subagent_id: string;
     subagent_thread_id: string;
-    status: "completed" | "failed" | "aborted" | "running";
+    status: "completed" | "failed" | "aborted" | "running" | "backgrounded";
     halt_reason?: string;
     summary?: string;
   }>;
@@ -302,6 +302,15 @@ export type RpcContext = {
 
   /** S12-extended — return the full SubagentHandle for `subagent_id`. */
   onGetSubagent?: (args: {
+    subagent_id: string;
+  }) => Promise<{ subagent: import("../types.js").SubagentHandle }>;
+
+  /**
+   * S12b — reconstruct a previously-spawned subagent whose runtime instance
+   * was lost (crash-resume). The caller invokes this AFTER receiving a
+   * `subagent_resumable` event on `setThreadId` or runtime construction.
+   */
+  onResumeSubagent?: (args: {
     subagent_id: string;
   }) => Promise<{ subagent: import("../types.js").SubagentHandle }>;
 };
@@ -975,6 +984,12 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
       if (!subagent_id) throw new Error('"subagent_id" is required');
       return ctx.onGetSubagent({ subagent_id });
+    },
+    async resume_subagent(args, ctx) {
+      requireGraphHook(ctx.onResumeSubagent, "resume_subagent");
+      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+      if (!subagent_id) throw new Error('"subagent_id" is required');
+      return ctx.onResumeSubagent({ subagent_id });
     },
 
     async permission_decide(args, ctx) {

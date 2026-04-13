@@ -43,11 +43,14 @@ export function createSubagentFactory(
   deps: SubagentFactoryDeps,
 ): (req: SubagentSpawnRequest) => Promise<SubagentFactoryResult> {
   return async (req) => {
+    // S12b — worktree execution_mode overrides the child's cwd; all file-
+    // touching tools see the worktree path instead of the parent repo root.
+    const childCwd = req.cwd_override ?? deps.cwd;
     // --- child ToolHost scoped to allowlist -------------------------------
     const childHost = new ToolHost();
     const childRollback = createRollbackLedger({});
     registerBuiltinTools(childHost, {
-      cwd: deps.cwd,
+      cwd: childCwd,
       rollbackLedger: childRollback,
     });
     const allow = new Set(req.tool_allowlist);
@@ -78,7 +81,7 @@ export function createSubagentFactory(
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost: childHost,
       driver: deps.driver,
-      cwd: deps.cwd,
+      cwd: childCwd,
       configRoot: deps.configRoot,
       modelName: req.model ?? "mock",
       thinkingLevel: "off",
@@ -103,7 +106,7 @@ export function createSubagentFactory(
       skills: [],
       sessionStore: deps.sessionStore,
       checkpointer,
-      cwd: deps.cwd,
+      cwd: childCwd,
       permissionManager: childPm,
       rollbackLedger: childRollback,
       toolHost: childHost,

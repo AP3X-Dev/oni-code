@@ -363,6 +363,9 @@ export class AgentRuntime {
       this.deps.sessionStore,
       this.activeThreadId,
     );
+    // S12b — scan for orphan subagent_spawn entries (crash-resume). Emits
+    // `subagent_resumable` per orphan; populates `_resumableSubagents`.
+    this._scanForResumableSubagents(this.activeThreadId);
   }
 
   /**
@@ -524,6 +527,13 @@ export class AgentRuntime {
     // the same shape.
     this._activeTasks = reconstructTaskState(this.deps.sessionStore, next);
     this._lastEmittedCounts = null;
+    // S12b — re-scan for orphan subagent_spawn entries on the new thread.
+    // Drop any stale resumable slots bound to the previous thread so UIs
+    // don't see cross-thread ghosts.
+    for (const [id, slot] of this._resumableSubagents.entries()) {
+      if (slot.parent_thread_id !== next) this._resumableSubagents.delete(id);
+    }
+    this._scanForResumableSubagents(next);
   }
 
   /**
@@ -1917,6 +1927,296 @@ export class AgentRuntime {
   }
 
   /**
+   * S12b — orphan `subagent_spawn` entries discovered on
+   * construction / `setThreadId`. Populated by `_scanForResumableSubagents`;
+   * consumed by `resumeSubagent`. Not merged into `_subagents` until the
+   * caller explicitly reconstructs a runtime.
+   */
+  private readonly _resumableSubagents: Map<
+    string,
+    {
+      subagent_id: string;
+      subagent_thread_id: string;
+      parent_thread_id: string;
+      execution_mode: import("./types.js").SubagentExecutionMode;
+      agent_role: "subagent" | "coordinator";
+      prompt?: string;
+      tool_allowlist?: string[];
+      permission_mode?: import("./types.js").PermissionMode;
+      worktree_path?: string;
+      metadata?: Record<string, unknown>;
+      task_id?: string;
+      last_event_at?: string;
+    }
+  > = new Map();
+
+  /**
+   * S12b — walk the parent thread's SessionStore append log for
+   * `subagent_spawn` entries without a matching `subagent_end` or
+   * `subagent_aborted`. Each orphan gets (a) a slot in `_resumableSubagents`
+   * and (b) a `subagent_resumable` event on the parent emit. Does not
+   * auto-spawn — user/UI calls `resumeSubagent` to reconstruct a runtime.
+   */
+  private _scanForResumableSubagents(threadId: string): void {
+    if (!this.deps.sessionStore) return;
+    try {
+      const entries = this.deps.sessionStore.entries(threadId);
+      const terminated = new Set<string>();
+      for (const e of entries) {
+        if (e.kind === "subagent_end" || e.kind === "subagent_aborted") {
+          const sid = (e.payload as Record<string, unknown>).subagent_id;
+          if (typeof sid === "string") terminated.add(sid);
+        }
+      }
+      for (const e of entries) {
+        if (e.kind !== "subagent_spawn") continue;
+        const payload = e.payload as Record<string, unknown>;
+        const sid = typeof payload.subagent_id === "string" ? payload.subagent_id : null;
+        if (!sid || terminated.has(sid)) continue;
+        // Already live in this runtime — skip (crash-resume is for recovery
+        // across runtime instances).
+        if (this._subagents.has(sid) || this._resumableSubagents.has(sid)) continue;
+        const stid =
+          typeof payload.subagent_thread_id === "string" ? payload.subagent_thread_id : "";
+        const execRaw =
+          typeof payload.execution_mode === "string" ? payload.execution_mode : "sync";
+        const exec: import("./types.js").SubagentExecutionMode =
+          execRaw === "async" || execRaw === "worktree" || execRaw === "sync"
+            ? (execRaw as import("./types.js").SubagentExecutionMode)
+            : "sync";
+        const allow = Array.isArray(payload.tool_allowlist)
+          ? (payload.tool_allowlist as unknown[]).filter((v): v is string => typeof v === "string")
+          : undefined;
+        const pm = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined;
+        const prompt = typeof payload.prompt === "string" ? payload.prompt : undefined;
+        const wtPath = typeof payload.worktree_path === "string" ? payload.worktree_path : undefined;
+        const meta = (payload.metadata as Record<string, unknown> | undefined) ?? undefined;
+        const taskId = typeof payload.task_id === "string" ? payload.task_id : undefined;
+        const lastAt = e.created_at ? new Date(e.created_at).toISOString() : undefined;
+        const slot: {
+          subagent_id: string;
+          subagent_thread_id: string;
+          parent_thread_id: string;
+          execution_mode: import("./types.js").SubagentExecutionMode;
+          agent_role: "subagent" | "coordinator";
+          prompt?: string;
+          tool_allowlist?: string[];
+          permission_mode?: import("./types.js").PermissionMode;
+          worktree_path?: string;
+          metadata?: Record<string, unknown>;
+          task_id?: string;
+          last_event_at?: string;
+        } = {
+          subagent_id: sid,
+          subagent_thread_id: stid,
+          parent_thread_id: threadId,
+          execution_mode: exec,
+          agent_role: "subagent",
+        };
+        if (prompt !== undefined) slot.prompt = prompt;
+        if (allow !== undefined) slot.tool_allowlist = allow;
+        if (pm !== undefined) slot.permission_mode = pm as import("./types.js").PermissionMode;
+        if (wtPath !== undefined) slot.worktree_path = wtPath;
+        if (meta !== undefined) slot.metadata = meta;
+        if (taskId !== undefined) slot.task_id = taskId;
+        if (lastAt !== undefined) slot.last_event_at = lastAt;
+        this._resumableSubagents.set(sid, slot);
+        const ev: Record<string, unknown> = {
+          type: "subagent_resumable",
+          subagent_id: sid,
+          subagent_thread_id: stid,
+          needs_resume: true,
+        };
+        if (lastAt !== undefined) ev.last_event_at = lastAt;
+        this.deps.emit(ev as unknown as import("./modes/rpc.js").RpcEvent);
+      }
+    } catch {
+      /* best-effort — crash-resume is opportunistic */
+    }
+  }
+
+  /**
+   * S12b — reconstruct a child AgentRuntime for a previously-spawned
+   * subagent whose runtime instance was lost (crash-resume). Binds the new
+   * runtime to the subagent's original thread so the SessionStore lineage
+   * carries through. Returns a fresh handle (status: running).
+   */
+  async resumeSubagent(args: {
+    subagent_id: string;
+  }): Promise<import("./types.js").SubagentHandle> {
+    if (!this.deps.subagentFactory) {
+      throw new Error("ESUBAGENT_NOT_WIRED: runtime.resumeSubagent requires a subagentFactory dep");
+    }
+    const slot = this._resumableSubagents.get(args.subagent_id);
+    if (!slot) {
+      throw new Error(
+        `ESUBAGENT_NOT_RESUMABLE: no pending subagent with id ${args.subagent_id}`,
+      );
+    }
+    const { buildHandleMeta } = await import("./subagent/spawn.js");
+    const { createEventBridge } = await import("./subagent/event-bridge.js");
+
+    // Build event bridge so resumed subagent events bubble to the parent.
+    const turnEndWaiters: Array<() => void> = [];
+    const bridge = createEventBridge({
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      parentEmit: this.deps.emit,
+      onEvent: (event) => {
+        if ((event as { type?: string }).type === "turn_end") {
+          const waiters = turnEndWaiters.splice(0, turnEndWaiters.length);
+          for (const fn of waiters) {
+            try { fn(); } catch { /* */ }
+          }
+        }
+      },
+    });
+
+    const metaArgs: {
+      subagent_id: string;
+      subagent_thread_id: string;
+      parent_agent_id: string;
+      parent_thread_id: string;
+      agent_role: "subagent" | "coordinator";
+      execution_mode: import("./types.js").SubagentExecutionMode;
+      metadata?: Record<string, unknown>;
+      task_id?: string;
+    } = {
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      parent_thread_id: slot.parent_thread_id,
+      agent_role: slot.agent_role,
+      execution_mode: slot.execution_mode,
+    };
+    if (slot.metadata !== undefined) metaArgs.metadata = slot.metadata;
+    if (slot.task_id !== undefined) metaArgs.task_id = slot.task_id;
+    const meta = buildHandleMeta(metaArgs);
+    if (slot.worktree_path !== undefined) meta.worktree_path = slot.worktree_path;
+
+    // Terminal plumbing.
+    let terminalResolve:
+      | ((v: {
+          status: "completed" | "failed" | "aborted";
+          halt_reason?: string;
+          summary?: string;
+        }) => void)
+      | null = null;
+    const terminalPromise = new Promise<{
+      status: "completed" | "failed" | "aborted";
+      halt_reason?: string;
+      summary?: string;
+    }>((resolve) => {
+      terminalResolve = resolve;
+    });
+    const markTerminalFn = async (
+      status: "completed" | "failed" | "aborted",
+      halt_reason?: string,
+      summary?: string,
+    ): Promise<void> => {
+      const h = this._subagents.get(slot.subagent_id);
+      if (!h) return;
+      if (
+        h.meta.status === "completed" ||
+        h.meta.status === "failed" ||
+        h.meta.status === "aborted"
+      ) {
+        return;
+      }
+      h.meta.status = status;
+      h.meta.last_event_at = new Date().toISOString();
+      if (halt_reason !== undefined) h.meta.halt_reason = halt_reason;
+      if (summary !== undefined) h.meta.summary = summary;
+      if (this.deps.sessionStore) {
+        try {
+          this.deps.sessionStore.appendEntry({
+            thread_id: this.activeThreadId,
+            parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+            kind: status === "aborted" ? "subagent_aborted" : "subagent_end",
+            payload: {
+              subagent_id: slot.subagent_id,
+              subagent_thread_id: slot.subagent_thread_id,
+              status,
+              ...(halt_reason !== undefined ? { halt_reason } : {}),
+              ...(summary !== undefined ? { summary } : {}),
+              ended_at: Date.now(),
+              resumed: true,
+            },
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
+      this.deps.emit({
+        type: status === "aborted" ? "subagent_aborted" : "subagent_end",
+        subagent_id: slot.subagent_id,
+        subagent_thread_id: slot.subagent_thread_id,
+        status,
+        ...(halt_reason !== undefined ? { halt_reason } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+      });
+      bridge.detach();
+      for (const fn of h.cleanup) {
+        try { await fn(); } catch { /* */ }
+      }
+      terminalResolve?.({
+        status,
+        ...(halt_reason !== undefined ? { halt_reason } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+      });
+    };
+
+    const settings = this.deps.settings as import("./types.js").Settings;
+    const parentMode =
+      this.deps.permissionManager?.getMode()
+      ?? settings?.permissions?.mode
+      ?? "interactive";
+    const factoryReq: import("./subagent/spawn.js").SubagentSpawnRequest = {
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      parent_thread_id: slot.parent_thread_id,
+      agent_role: slot.agent_role,
+      execution_mode: slot.execution_mode,
+      settings,
+      tool_allowlist: slot.tool_allowlist ?? (this.deps.listParentTools?.() ?? []).slice(),
+      permission_rules_patch: [],
+      permission_mode: slot.permission_mode ?? parentMode,
+      prompt: slot.prompt ?? "",
+      parentEmit: bridge.subagentEmit,
+      onTerminal: (status, halt_reason, summary) => {
+        void markTerminalFn(status, halt_reason, summary);
+      },
+      timeout_ms: settings?.subagent?.default_timeout_ms ?? 600_000,
+    };
+
+    const factoryResult = await this.deps.subagentFactory(factoryReq);
+    this._subagents.set(slot.subagent_id, {
+      meta,
+      runtime: factoryResult.runtime,
+      cleanup: [factoryResult.cleanup],
+      terminalPromise,
+      markTerminal: markTerminalFn,
+      turnEndWaiters,
+    });
+    void factoryResult.runPromise.then(
+      (res) => markTerminalFn(res.status, res.halt_reason, res.summary),
+      (err) => markTerminalFn("failed", (err as Error).message ?? "factory_error"),
+    );
+    // Remove the resumable slot once we've successfully reconstructed.
+    this._resumableSubagents.delete(slot.subagent_id);
+    // Emit a spawn-like event so observers can rebuild lineage trees.
+    this.deps.emit({
+      type: "subagent_resumed",
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      execution_mode: slot.execution_mode,
+    });
+    return { ...meta };
+  }
+
+  /**
    * S12-minimal — walk the agent lineage from this runtime via the T2s
    * SessionStore CTE. Returns `[self, child, grandchild, ...]`; falls back
    * to `[self]` when no store is wired. Used by `abort()` to cascade and by
@@ -1948,7 +2248,7 @@ export class AgentRuntime {
   ): Promise<{
     subagent_id: string;
     subagent_thread_id: string;
-    status: "completed" | "failed" | "aborted" | "running";
+    status: "completed" | "failed" | "aborted" | "running" | "backgrounded";
     halt_reason?: string;
     summary?: string;
   }> {
@@ -1973,8 +2273,13 @@ export class AgentRuntime {
       throw new Error("ESUBAGENT_DISABLED: settings.subagent.enabled is false");
     }
 
-    // --- 1. Execution mode gate (sync-only in S12-minimal). -------------
+    // --- 1. Execution mode gate (sync / async / worktree). --------------
     const execMode = validateExecutionMode(args.execution_mode);
+    if (execMode === "worktree" && !args.worktree_path) {
+      throw new Error(
+        'EWORKTREE_PATH_REQUIRED: execution_mode "worktree" requires a worktree_path',
+      );
+    }
 
     // --- 2. Permission narrowing on mode override. ----------------------
     const parentMode = this.deps.permissionManager?.getMode()
@@ -2006,6 +2311,27 @@ export class AgentRuntime {
       if (result && !result.allowed) {
         const reason = result.blockers[0]?.reason ?? "blocked";
         throw new Error(`EHOOK_BLOCKED: SubagentStart veto (${reason})`);
+      }
+    }
+
+    // --- 5b. Worktree creation (S12b). -----------------------------------
+    // Must happen BEFORE SessionEntry persistence so conflicts/failures
+    // leave zero side effects in the append log.
+    let resolvedWorktreePath: string | undefined;
+    if (execMode === "worktree") {
+      const wt = await import("./subagent/worktree.js");
+      try {
+        resolvedWorktreePath = wt.resolveWorktreePath(
+          this.cwd,
+          args.worktree_path!,
+          subSettings.worktree_base_path ?? ".oni/worktrees",
+        );
+        await wt.createWorktree(this.cwd, resolvedWorktreePath);
+      } catch (e) {
+        if (e instanceof wt.WorktreeError) {
+          throw new Error(`${e.code}: ${e.message}`);
+        }
+        throw e;
       }
     }
 
@@ -2057,6 +2383,7 @@ export class AgentRuntime {
             tool_allowlist: effectiveAllowlist,
             permission_mode: args.permission_mode ?? parentMode,
             prompt: args.prompt,
+            ...(resolvedWorktreePath !== undefined ? { worktree_path: resolvedWorktreePath } : {}),
             ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
             ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
           },
@@ -2095,6 +2422,7 @@ export class AgentRuntime {
       ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
       ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
     });
+    if (resolvedWorktreePath !== undefined) meta.worktree_path = resolvedWorktreePath;
 
     // --- 9. Terminal transition plumbing. --------------------------------
     let terminalResolve: ((v: { status: "completed" | "failed" | "aborted"; halt_reason?: string; summary?: string }) => void) | null = null;
@@ -2152,6 +2480,17 @@ export class AgentRuntime {
         ...(halt_reason !== undefined ? { halt_reason } : {}),
         ...(summary !== undefined ? { summary } : {}),
       });
+      // S12b — worktree mode fires a finalizable event so user/UI can decide
+      // whether to merge/discard. Cleanup is NOT automatic (OQ-6).
+      if (resolvedWorktreePath !== undefined) {
+        this.deps.emit({
+          type: "subagent_worktree_finalizable",
+          subagent_id: ids.subagent_id,
+          subagent_thread_id: ids.subagent_thread_id,
+          worktree_path: resolvedWorktreePath,
+          status,
+        });
+      }
       // Detach bridge + run cleanups.
       bridge.detach();
       for (const fn of handleEntry.cleanup) {
@@ -2181,6 +2520,7 @@ export class AgentRuntime {
       ...(args.model !== undefined ? { model: args.model } : {}),
       ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
       ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
+      ...(resolvedWorktreePath !== undefined ? { cwd_override: resolvedWorktreePath } : {}),
       parentEmit: bridge.subagentEmit,
       onTerminal: (status, halt_reason, summary) => {
         void markTerminalFn(status, halt_reason, summary);
@@ -2228,15 +2568,58 @@ export class AgentRuntime {
       };
     }
 
-    // --- 14. Sync mode: await terminal with timeout. --------------------
+    // --- 14. Sync mode: await terminal with timeout + auto-background. --
     const timeoutMs = args.timeout_ms ?? subSettings.default_timeout_ms;
+    // S12b — auto-background timer. `null` disables; undefined defaults to
+    // settings.subagent.default_auto_background_ms; a positive number races
+    // the terminal promise and returns `{status: "backgrounded"}` when it
+    // fires first. Subagent runtime KEEPS running; events keep streaming.
+    const autoBgArg = args.auto_background_after_ms;
+    const autoBgMs: number | null =
+      autoBgArg === null
+        ? null
+        : typeof autoBgArg === "number"
+          ? autoBgArg
+          : (subSettings.default_auto_background_ms ?? null);
+
     const timeout = new Promise<"timeout">((resolve) =>
       setTimeout(() => resolve("timeout"), timeoutMs),
     );
+    let autoBgTimer: ReturnType<typeof setTimeout> | null = null;
+    const autoBg: Promise<"auto_bg"> | null =
+      autoBgMs !== null && autoBgMs > 0
+        ? new Promise<"auto_bg">((resolve) => {
+            autoBgTimer = setTimeout(() => resolve("auto_bg"), autoBgMs);
+          })
+        : null;
     const outcome = await Promise.race([
       terminalPromise.then((r) => r),
       timeout,
+      ...(autoBg ? [autoBg] : []),
     ]);
+    if (autoBgTimer) clearTimeout(autoBgTimer);
+    if (outcome === "auto_bg") {
+      // Flip handle status without firing cleanup/terminal. Subagent keeps
+      // running; events keep bubbling; terminal-transition plumbing still
+      // fires when the factory's runPromise settles later.
+      const handle = this._subagents.get(ids.subagent_id);
+      if (handle && handle.meta.status === "running") {
+        handle.meta.status = "backgrounded";
+        handle.meta.last_event_at = new Date().toISOString();
+      }
+      this.deps.emit({
+        type: "subagent_backgrounded",
+        subagent_id: ids.subagent_id,
+        subagent_thread_id: ids.subagent_thread_id,
+        reason: "auto_background_after_ms",
+        auto_background_after_ms: autoBgMs,
+      });
+      return {
+        subagent_id: ids.subagent_id,
+        subagent_thread_id: ids.subagent_thread_id,
+        status: "backgrounded" as const,
+      };
+    }
     if (outcome === "timeout") {
       // Trigger abort to clean up; await its terminal transition.
       try {
@@ -2575,22 +2958,18 @@ export class AgentRuntime {
   }
 
   /**
-   * S12-extended — drop a terminal subagent handle from `_subagents`.
+   * S12-extended + S12b — drop a terminal subagent handle from `_subagents`.
    * Non-terminal subagents are rejected with ESUBAGENT_NON_TERMINAL.
-   * `remove_worktree: true` is S12b territory and returns ENOT_IMPLEMENTED_YET.
+   * `remove_worktree: true` shells `git worktree remove --force` when the
+   * handle was spawned under execution_mode: "worktree".
    */
   async pruneSubagent(args: {
     subagent_id: string;
     remove_worktree?: boolean;
-  }): Promise<{ subagent_id: string; pruned: boolean }> {
+  }): Promise<{ subagent_id: string; pruned: boolean; worktree_removed?: boolean }> {
     const handle = this._subagents.get(args.subagent_id);
     if (!handle) {
       throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
-    }
-    if (args.remove_worktree === true) {
-      throw new Error(
-        "ENOT_IMPLEMENTED_YET: PruneSubagent({remove_worktree: true}) is deferred to S12b",
-      );
     }
     if (
       handle.meta.status !== "completed" &&
@@ -2601,14 +2980,34 @@ export class AgentRuntime {
         `ESUBAGENT_NON_TERMINAL: subagent ${args.subagent_id} is "${handle.meta.status}"; abort before pruning`,
       );
     }
+    let worktreeRemoved = false;
+    if (args.remove_worktree === true && handle.meta.worktree_path) {
+      const wt = await import("./subagent/worktree.js");
+      try {
+        await wt.removeWorktree(this.cwd, handle.meta.worktree_path);
+        worktreeRemoved = true;
+      } catch (e) {
+        // Re-throw as a stable runtime error — caller must see it.
+        if (e instanceof wt.WorktreeError) {
+          throw new Error(`${e.code}: ${e.message}`);
+        }
+        throw e;
+      }
+    }
     this._subagents.delete(args.subagent_id);
     this.deps.emit({
       type: "subagent_pruned",
       subagent_id: handle.meta.subagent_id,
       subagent_thread_id: handle.meta.subagent_thread_id,
       status: handle.meta.status,
+      ...(worktreeRemoved ? { worktree_removed: true } : {}),
     });
-    return { subagent_id: args.subagent_id, pruned: true };
+    const out: { subagent_id: string; pruned: boolean; worktree_removed?: boolean } = {
+      subagent_id: args.subagent_id,
+      pruned: true,
+    };
+    if (worktreeRemoved) out.worktree_removed = true;
+    return out;
   }
 
   /**
@@ -2958,6 +3357,12 @@ export function wireRpcContext(
       parsed.execution_mode = args.execution_mode as import("./types.js").SubagentExecutionMode;
     }
     if (typeof args.timeout_ms === "number") parsed.timeout_ms = args.timeout_ms;
+    if (typeof args.worktree_path === "string") parsed.worktree_path = args.worktree_path;
+    if (args.auto_background_after_ms === null) {
+      parsed.auto_background_after_ms = null;
+    } else if (typeof args.auto_background_after_ms === "number") {
+      parsed.auto_background_after_ms = args.auto_background_after_ms;
+    }
     if (typeof args.metadata === "object" && args.metadata !== null) {
       parsed.metadata = args.metadata as Record<string, unknown>;
     }
@@ -3025,6 +3430,11 @@ export function wireRpcContext(
     return { pruned: typeof r === "object" && r !== null && "pruned" in r ? Boolean((r as { pruned: unknown }).pruned) : true };
   };
   ctx.onGetSubagent = async (args) => ({ subagent: runtime.getSubagent(args) });
+  // S12b — crash-resume reconstruction RPC.
+  ctx.onResumeSubagent = async (args) => {
+    const sub = await runtime.resumeSubagent({ subagent_id: args.subagent_id });
+    return { subagent: sub };
+  };
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};

@@ -127,19 +127,15 @@ export function validateCaps(input: CapsCheckInput): void {
 }
 
 /**
- * S12-extended — execution_mode gate. `sync` and `async` are supported;
- * `worktree` is still deferred (S12b). Kept as a standalone check so the
- * spawn tool can emit a stable error code without touching runtime state.
+ * S12b — execution_mode gate. All three modes now implemented: sync + async
+ * (S12-extended), worktree (S12b). Worktree mode additionally requires
+ * `worktree_path`; that check lives in the runtime's spawn pipeline so this
+ * helper stays pure.
  */
 export function validateExecutionMode(mode: SubagentExecutionMode | undefined): SubagentExecutionMode {
   const requested = mode ?? "sync";
-  if (requested === "sync") return "sync";
-  if (requested === "async") return "async";
-  if (requested === "worktree") {
-    throw new SpawnValidationError(
-      "ENOT_IMPLEMENTED_YET",
-      'ENOT_IMPLEMENTED_YET: execution_mode: "worktree" is deferred to S12b',
-    );
+  if (requested === "sync" || requested === "async" || requested === "worktree") {
+    return requested;
   }
   throw new SpawnValidationError(
     "EINVALID_EXECUTION_MODE",
@@ -240,6 +236,12 @@ export type SubagentSpawnRequest = {
   /** Caller metadata pass-through (surfaced on the handle). */
   metadata?: Record<string, unknown>;
   task_id?: string;
+  /**
+   * S12b — worktree execution-mode cwd override. When set, the factory
+   * MUST use this as the child runtime's cwd instead of `deps.cwd`.
+   * Absolute path (already resolved by the spawn pipeline).
+   */
+  cwd_override?: string;
   /** Bridge callback to re-emit the subagent's events on the parent runtime. */
   parentEmit: (event: import("../modes/rpc.js").RpcEvent) => void;
   /**
