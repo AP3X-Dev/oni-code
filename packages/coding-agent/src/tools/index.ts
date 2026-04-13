@@ -659,7 +659,7 @@ export function registerBuiltinTools(
         async (args) => pruneSubagentHandler((args ?? {}) as Record<string, unknown>),
         {
           description:
-            "Drop a terminal subagent's handle from the in-memory map. remove_worktree: true is deferred to S12b.",
+            "Drop a terminal subagent's handle from the in-memory map. remove_worktree: true additionally runs `git worktree remove --force` when the handle was spawned with execution_mode: 'worktree'.",
           parameters: PRUNE_SUBAGENT_PARAMETERS,
         },
       );

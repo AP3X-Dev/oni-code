@@ -311,7 +311,7 @@ describe("S12-extended runtime surface (T2e..T6e)", () => {
     expect(ctx.emitted.find((e) => e.type === "subagent_pruned")).toBeDefined();
   });
 
-  it("T5e — PruneSubagent refuses running subagent with ESUBAGENT_NON_TERMINAL; rejects remove_worktree with ENOT_IMPLEMENTED_YET", async () => {
+  it("T5e — PruneSubagent refuses running subagent with ESUBAGENT_NON_TERMINAL; remove_worktree on non-worktree handle is a no-op flag", async () => {
     await ctx.runtime.spawnSubagent({
       prompt: "a",
       execution_mode: "async",
@@ -322,9 +322,10 @@ describe("S12-extended runtime surface (T2e..T6e)", () => {
     ).rejects.toThrow(/ESUBAGENT_NON_TERMINAL/);
     // Handle still present.
     expect(ctx.runtime.subagents.has(subId!)).toBe(true);
+    // Running subagent with remove_worktree still fails on NON_TERMINAL first.
     await expect(
       ctx.runtime.pruneSubagent({ subagent_id: subId!, remove_worktree: true }),
-    ).rejects.toThrow(/ENOT_IMPLEMENTED_YET/);
+    ).rejects.toThrow(/ESUBAGENT_NON_TERMINAL/);
     ctx.fake.settleNext({ status: "completed" });
   });
 

@@ -2273,8 +2273,13 @@ export class AgentRuntime {
       throw new Error("ESUBAGENT_DISABLED: settings.subagent.enabled is false");
     }
 
-    // --- 1. Execution mode gate (sync-only in S12-minimal). -------------
+    // --- 1. Execution mode gate (sync / async / worktree). --------------
     const execMode = validateExecutionMode(args.execution_mode);
+    if (execMode === "worktree" && !args.worktree_path) {
+      throw new Error(
+        'EWORKTREE_PATH_REQUIRED: execution_mode "worktree" requires a worktree_path',
+      );
+    }
 
     // --- 2. Permission narrowing on mode override. ----------------------
     const parentMode = this.deps.permissionManager?.getMode()
@@ -2306,6 +2311,27 @@ export class AgentRuntime {
       if (result && !result.allowed) {
         const reason = result.blockers[0]?.reason ?? "blocked";
         throw new Error(`EHOOK_BLOCKED: SubagentStart veto (${reason})`);
+      }
+    }
+
+    // --- 5b. Worktree creation (S12b). -----------------------------------
+    // Must happen BEFORE SessionEntry persistence so conflicts/failures
+    // leave zero side effects in the append log.
+    let resolvedWorktreePath: string | undefined;
+    if (execMode === "worktree") {
+      const wt = await import("./subagent/worktree.js");
+      try {
+        resolvedWorktreePath = wt.resolveWorktreePath(
+          this.cwd,
+          args.worktree_path!,
+          subSettings.worktree_base_path ?? ".oni/worktrees",
+        );
+        await wt.createWorktree(this.cwd, resolvedWorktreePath);
+      } catch (e) {
+        if (e instanceof wt.WorktreeError) {
+          throw new Error(`${e.code}: ${e.message}`);
+        }
+        throw e;
       }
     }
 
@@ -2357,6 +2383,7 @@ export class AgentRuntime {
             tool_allowlist: effectiveAllowlist,
             permission_mode: args.permission_mode ?? parentMode,
             prompt: args.prompt,
+            ...(resolvedWorktreePath !== undefined ? { worktree_path: resolvedWorktreePath } : {}),
             ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
             ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
           },
@@ -2395,6 +2422,7 @@ export class AgentRuntime {
       ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
       ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
     });
+    if (resolvedWorktreePath !== undefined) meta.worktree_path = resolvedWorktreePath;
 
     // --- 9. Terminal transition plumbing. --------------------------------
     let terminalResolve: ((v: { status: "completed" | "failed" | "aborted"; halt_reason?: string; summary?: string }) => void) | null = null;
@@ -2452,6 +2480,17 @@ export class AgentRuntime {
         ...(halt_reason !== undefined ? { halt_reason } : {}),
         ...(summary !== undefined ? { summary } : {}),
       });
+      // S12b — worktree mode fires a finalizable event so user/UI can decide
+      // whether to merge/discard. Cleanup is NOT automatic (OQ-6).
+      if (resolvedWorktreePath !== undefined) {
+        this.deps.emit({
+          type: "subagent_worktree_finalizable",
+          subagent_id: ids.subagent_id,
+          subagent_thread_id: ids.subagent_thread_id,
+          worktree_path: resolvedWorktreePath,
+          status,
+        });
+      }
       // Detach bridge + run cleanups.
       bridge.detach();
       for (const fn of handleEntry.cleanup) {
@@ -2481,6 +2520,7 @@ export class AgentRuntime {
       ...(args.model !== undefined ? { model: args.model } : {}),
       ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
       ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
+      ...(resolvedWorktreePath !== undefined ? { cwd_override: resolvedWorktreePath } : {}),
       parentEmit: bridge.subagentEmit,
       onTerminal: (status, halt_reason, summary) => {
         void markTerminalFn(status, halt_reason, summary);
@@ -2918,22 +2958,18 @@ export class AgentRuntime {
   }
 
   /**
-   * S12-extended — drop a terminal subagent handle from `_subagents`.
+   * S12-extended + S12b — drop a terminal subagent handle from `_subagents`.
    * Non-terminal subagents are rejected with ESUBAGENT_NON_TERMINAL.
-   * `remove_worktree: true` is S12b territory and returns ENOT_IMPLEMENTED_YET.
+   * `remove_worktree: true` shells `git worktree remove --force` when the
+   * handle was spawned under execution_mode: "worktree".
    */
   async pruneSubagent(args: {
     subagent_id: string;
     remove_worktree?: boolean;
-  }): Promise<{ subagent_id: string; pruned: boolean }> {
+  }): Promise<{ subagent_id: string; pruned: boolean; worktree_removed?: boolean }> {
     const handle = this._subagents.get(args.subagent_id);
     if (!handle) {
       throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
-    }
-    if (args.remove_worktree === true) {
-      throw new Error(
-        "ENOT_IMPLEMENTED_YET: PruneSubagent({remove_worktree: true}) is deferred to S12b",
-      );
     }
     if (
       handle.meta.status !== "completed" &&
@@ -2944,14 +2980,34 @@ export class AgentRuntime {
         `ESUBAGENT_NON_TERMINAL: subagent ${args.subagent_id} is "${handle.meta.status}"; abort before pruning`,
       );
     }
+    let worktreeRemoved = false;
+    if (args.remove_worktree === true && handle.meta.worktree_path) {
+      const wt = await import("./subagent/worktree.js");
+      try {
+        await wt.removeWorktree(this.cwd, handle.meta.worktree_path);
+        worktreeRemoved = true;
+      } catch (e) {
+        // Re-throw as a stable runtime error — caller must see it.
+        if (e instanceof wt.WorktreeError) {
+          throw new Error(`${e.code}: ${e.message}`);
+        }
+        throw e;
+      }
+    }
     this._subagents.delete(args.subagent_id);
     this.deps.emit({
       type: "subagent_pruned",
       subagent_id: handle.meta.subagent_id,
       subagent_thread_id: handle.meta.subagent_thread_id,
       status: handle.meta.status,
+      ...(worktreeRemoved ? { worktree_removed: true } : {}),
     });
-    return { subagent_id: args.subagent_id, pruned: true };
+    const out: { subagent_id: string; pruned: boolean; worktree_removed?: boolean } = {
+      subagent_id: args.subagent_id,
+      pruned: true,
+    };
+    if (worktreeRemoved) out.worktree_removed = true;
+    return out;
   }
 
   /**
@@ -3301,6 +3357,12 @@ export function wireRpcContext(
       parsed.execution_mode = args.execution_mode as import("./types.js").SubagentExecutionMode;
     }
     if (typeof args.timeout_ms === "number") parsed.timeout_ms = args.timeout_ms;
+    if (typeof args.worktree_path === "string") parsed.worktree_path = args.worktree_path;
+    if (args.auto_background_after_ms === null) {
+      parsed.auto_background_after_ms = null;
+    } else if (typeof args.auto_background_after_ms === "number") {
+      parsed.auto_background_after_ms = args.auto_background_after_ms;
+    }
     if (typeof args.metadata === "object" && args.metadata !== null) {
       parsed.metadata = args.metadata as Record<string, unknown>;
     }

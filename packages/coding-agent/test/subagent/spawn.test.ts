@@ -91,20 +91,23 @@ describe("subagent spawn validation (S12-minimal T4m)", () => {
     ).toThrowError(/ESUBAGENT_DEPTH/);
   });
 
-  it("validateExecutionMode: sync + async supported in S12-extended; worktree ENOT_IMPLEMENTED_YET", () => {
+  it("validateExecutionMode: sync + async + worktree all supported in S12b", () => {
     expect(validateExecutionMode("sync")).toBe("sync");
     expect(validateExecutionMode("async")).toBe("async");
+    expect(validateExecutionMode("worktree")).toBe("worktree");
     expect(validateExecutionMode(undefined)).toBe("sync");
-    expect(() => validateExecutionMode("worktree")).toThrowError(/ENOT_IMPLEMENTED_YET/);
+    expect(() =>
+      validateExecutionMode("bogus" as unknown as "sync"),
+    ).toThrowError(/EINVALID_EXECUTION_MODE/);
   });
 
   it("SpawnValidationError carries a stable code", () => {
     try {
-      validateExecutionMode("worktree");
+      validateExecutionMode("bogus" as unknown as "sync");
       expect.fail("should have thrown");
     } catch (e) {
       expect(e).toBeInstanceOf(SpawnValidationError);
-      expect((e as SpawnValidationError).code).toBe("ENOT_IMPLEMENTED_YET");
+      expect((e as SpawnValidationError).code).toBe("EINVALID_EXECUTION_MODE");
     }
   });
 

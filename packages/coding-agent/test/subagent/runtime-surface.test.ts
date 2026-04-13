@@ -207,14 +207,14 @@ describe("AgentRuntime subagent surface (S12-minimal T6m)", () => {
     expect(ctx.runtime.subagents.size).toBe(0);
   });
 
-  it("worktree execution_mode returns ENOT_IMPLEMENTED_YET", async () => {
+  it("worktree execution_mode without worktree_path returns EWORKTREE_PATH_REQUIRED", async () => {
     await expect(
       ctx.runtime.spawnSubagent({
         prompt: "go",
         execution_mode: "worktree",
         timeout_ms: 1_000,
       }),
-    ).rejects.toThrow(/ENOT_IMPLEMENTED_YET/);
+    ).rejects.toThrow(/EWORKTREE_PATH_REQUIRED/);
   });
 
   // S12-extended T1e — async spawn tests.
