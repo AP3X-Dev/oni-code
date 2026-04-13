@@ -261,6 +261,49 @@ export type RpcContext = {
     subagent_id: string;
     reason?: string;
   }) => Promise<{ ack: boolean }>;
+
+  /**
+   * S12-extended — send a user-level follow-up into a running subagent.
+   */
+  onSendMessage?: (args: {
+    subagent_id: string;
+    message: string;
+    wait?: boolean;
+    timeout_ms?: number;
+  }) => Promise<{
+    subagent_id: string;
+    enqueued_item_id?: string;
+    waited: boolean;
+    timed_out: boolean;
+  }>;
+
+  /** S12-extended — block until a subagent reaches terminal state. */
+  onWaitSubagent?: (args: {
+    subagent_id: string;
+    timeout_ms?: number;
+  }) => Promise<{
+    subagent_id: string;
+    status: "completed" | "failed" | "aborted";
+    halt_reason?: string;
+    summary?: string;
+    timed_out: boolean;
+  }>;
+
+  /** S12-extended — list direct children or full lineage. */
+  onListSubagents?: (args: {
+    scope?: "direct" | "lineage";
+  }) => Promise<{ subagents: import("../types.js").SubagentHandle[] }>;
+
+  /** S12-extended — drop a terminal handle from the in-memory map. */
+  onPruneSubagent?: (args: {
+    subagent_id: string;
+    remove_worktree?: boolean;
+  }) => Promise<{ pruned: boolean }>;
+
+  /** S12-extended — return the full SubagentHandle for `subagent_id`. */
+  onGetSubagent?: (args: {
+    subagent_id: string;
+  }) => Promise<{ subagent: import("../types.js").SubagentHandle }>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -885,6 +928,53 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const payload: { subagent_id: string; reason?: string } = { subagent_id };
       if (typeof args.reason === "string") payload.reason = args.reason;
       return ctx.onAbortSubagent(payload);
+    },
+
+    // --------------------------------------------------- S12-extended subagents
+    async send_message(args, ctx) {
+      requireGraphHook(ctx.onSendMessage, "send_message");
+      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+      const message = typeof args.message === "string" ? args.message : "";
+      if (!subagent_id) throw new Error('"subagent_id" is required');
+      if (!message) throw new Error('"message" is required');
+      const payload: {
+        subagent_id: string;
+        message: string;
+        wait?: boolean;
+        timeout_ms?: number;
+      } = { subagent_id, message };
+      if (typeof args.wait === "boolean") payload.wait = args.wait;
+      if (typeof args.timeout_ms === "number") payload.timeout_ms = args.timeout_ms;
+      return ctx.onSendMessage(payload);
+    },
+    async wait_subagent(args, ctx) {
+      requireGraphHook(ctx.onWaitSubagent, "wait_subagent");
+      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+      if (!subagent_id) throw new Error('"subagent_id" is required');
+      const payload: { subagent_id: string; timeout_ms?: number } = { subagent_id };
+      if (typeof args.timeout_ms === "number") payload.timeout_ms = args.timeout_ms;
+      return ctx.onWaitSubagent(payload);
+    },
+    async list_subagents(args, ctx) {
+      requireGraphHook(ctx.onListSubagents, "list_subagents");
+      const scope = args.scope === "lineage" || args.scope === "direct" ? args.scope : undefined;
+      const payload: { scope?: "direct" | "lineage" } = {};
+      if (scope) payload.scope = scope;
+      return ctx.onListSubagents(payload);
+    },
+    async prune_subagent(args, ctx) {
+      requireGraphHook(ctx.onPruneSubagent, "prune_subagent");
+      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+      if (!subagent_id) throw new Error('"subagent_id" is required');
+      const payload: { subagent_id: string; remove_worktree?: boolean } = { subagent_id };
+      if (typeof args.remove_worktree === "boolean") payload.remove_worktree = args.remove_worktree;
+      return ctx.onPruneSubagent(payload);
+    },
+    async get_subagent(args, ctx) {
+      requireGraphHook(ctx.onGetSubagent, "get_subagent");
+      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+      if (!subagent_id) throw new Error('"subagent_id" is required');
+      return ctx.onGetSubagent({ subagent_id });
     },
 
     async permission_decide(args, ctx) {
