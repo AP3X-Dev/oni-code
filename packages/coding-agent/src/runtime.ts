@@ -1,6 +1,12 @@
 import type { ONICheckpointer } from "@oni.bot/core";
 import { humanMessage } from "@oni.bot/core/messages";
 import { createHash, randomUUID } from "node:crypto";
+import { resolve as pathResolve } from "node:path";
+import {
+  writePlanFile,
+  updatePlanFileStatus,
+} from "./plan-mode/plan-file.js";
+import type { PlanRollbackResult } from "./types.js";
 import type { CodingAgentState } from "./state.js";
 import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
@@ -1160,6 +1166,212 @@ export class AgentRuntime {
       tool_call_id: info.last_tool_call_id,
       agent_id: info.agent_id,
     });
+  }
+
+  // --------------------------------------------------------------- S10 plan mode --
+
+  /**
+   * S10 — previous permission mode stashed at `enterPlanMode` so `exitPlanMode`
+   * can restore it. Null when not in plan mode.
+   */
+  private _previousPermissionMode: import("./types.js").PermissionMode | null = null;
+  /** S10 — currently-active plan id (runtime-scoped). Null when not in plan mode. */
+  private _activePlanId: string | null = null;
+
+  get activePlanId(): string | null {
+    return this._activePlanId;
+  }
+
+  /**
+   * S10 — resolve the plan file path (relative to cwd if not absolute).
+   */
+  private _planFilePath(): string {
+    const rel = this.deps.settings?.plan_mode?.plan_file_path ?? ".oni/plan.md";
+    return pathResolve(this.cwd, rel);
+  }
+
+  /**
+   * S10 — enter plan mode. Switches the permission manager to `plan`, writes
+   * a fresh plan file at `<cwd>/<plan_file_path>`, appends a
+   * `plan_mode_start` SessionEntry, and emits `plan_mode_entered`. Idempotent
+   * in the EPLAN_ALREADY_ACTIVE sense: a second call throws a recoverable
+   * error (no state change).
+   */
+  async enterPlanMode(args: {
+    plan_description?: string;
+  } = {}): Promise<{
+    plan_id: string;
+    previous_mode: import("./types.js").PermissionMode;
+    plan_file_path: string;
+  }> {
+    if (this._activePlanId !== null) {
+      const err = new Error(
+        `EPLAN_ALREADY_ACTIVE: plan ${this._activePlanId} is already active`,
+      );
+      this.deps.emit({
+        type: "plan_mode_already_active",
+        agent_id: this._agentId,
+        plan_id: this._activePlanId,
+      });
+      throw err;
+    }
+    const pm = this.deps.permissionManager;
+    if (!pm) {
+      throw new Error("enterPlanMode: runtime has no permissionManager wired");
+    }
+    const previousMode = pm.getMode();
+    const planId = randomUUID();
+    const planPath = this._planFilePath();
+    const createdAt = new Date().toISOString();
+    try {
+      await writePlanFile(planPath, {
+        plan_id: planId,
+        agent_id: this._agentId,
+        thread_id: this.activeThreadId,
+        cwd: this.cwd,
+        created_at: createdAt,
+        status: "drafting",
+      });
+    } catch (e) {
+      throw new Error(`enterPlanMode: failed to write plan file: ${(e as Error).message}`);
+    }
+    // Flip mode AFTER the plan file is on disk so a failed write doesn't leave
+    // the runtime in plan mode without a plan file.
+    pm.setMode("plan");
+    this._previousPermissionMode = previousMode;
+    this._activePlanId = planId;
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "plan_mode_start",
+          payload: {
+            agent_id: this._agentId,
+            plan_id: planId,
+            previous_mode: previousMode,
+            cwd: this.cwd,
+            created_at: createdAt,
+            plan_file_path: planPath,
+            ...(args.plan_description !== undefined
+              ? { plan_description: args.plan_description }
+              : {}),
+          },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+    this.deps.emit({
+      type: "plan_mode_entered",
+      agent_id: this._agentId,
+      plan_id: planId,
+      previous_mode: previousMode,
+      cwd: this.cwd,
+      plan_file_path: planPath,
+    });
+    return { plan_id: planId, previous_mode: previousMode, plan_file_path: planPath };
+  }
+
+  /**
+   * S10 — exit plan mode. Restores the previous permission mode, appends a
+   * `plan_mode_end` SessionEntry, and (when approved + auto_checkpoint_on_exit)
+   * appends a `checkpoint` SessionEntry tagged `role: "plan_execute_anchor"`
+   * for later rollback.
+   */
+  async exitPlanMode(args: {
+    approved: boolean;
+    plan_summary?: string;
+  }): Promise<{
+    plan_id: string;
+    approved: boolean;
+    new_mode: import("./types.js").PermissionMode;
+  }> {
+    if (this._activePlanId === null) {
+      throw new Error("EPLAN_NOT_ACTIVE: no active plan mode");
+    }
+    const pm = this.deps.permissionManager;
+    if (!pm) {
+      throw new Error("exitPlanMode: runtime has no permissionManager wired");
+    }
+    const planId = this._activePlanId;
+    const previous = this._previousPermissionMode ?? "interactive";
+    pm.setMode(previous);
+    const approved = args.approved === true;
+    const planPath = this._planFilePath();
+    try {
+      await updatePlanFileStatus(planPath, approved ? "approved" : "aborted");
+    } catch {
+      /* best-effort — file may have been deleted externally */
+    }
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "plan_mode_end",
+          payload: {
+            agent_id: this._agentId,
+            plan_id: planId,
+            approved,
+            new_mode: previous,
+            ...(args.plan_summary !== undefined ? { reason: args.plan_summary } : {}),
+          },
+        });
+      } catch {
+        /* best-effort */
+      }
+      // Anchor checkpoint on approved exit for future rollback_plan.
+      if (approved && this.deps.settings?.plan_mode?.auto_checkpoint_on_exit !== false) {
+        try {
+          this.deps.sessionStore.appendEntry({
+            thread_id: this.activeThreadId,
+            parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+            kind: "checkpoint",
+            payload: {
+              role: "plan_execute_anchor",
+              plan_id: planId,
+              agent_id: this._agentId,
+              created_at: Date.now(),
+            },
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
+    }
+    this._previousPermissionMode = null;
+    this._activePlanId = null;
+    this.deps.emit({
+      type: "plan_mode_exited",
+      agent_id: this._agentId,
+      plan_id: planId,
+      approved,
+      new_mode: previous,
+      ...(approved ? { plan_file_path: planPath } : {}),
+    });
+    return { plan_id: planId, approved, new_mode: previous };
+  }
+
+  /**
+   * S10 — rollback a previously-approved plan's file-level mutations. Thin
+   * wrapper around `rollbackPlan` so the RPC/tool layers can dispatch on the
+   * runtime instance.
+   */
+  async rollbackPlan(args: { plan_id?: string; reason?: string } = {}): Promise<PlanRollbackResult> {
+    const { rollbackPlan } = await import("./plan-mode/rollback.js");
+    return rollbackPlan(
+      {
+        sessionStore: this.deps.sessionStore,
+        rollbackLedger: this._rollbackLedger,
+        threadId: this.activeThreadId,
+        agentId: this._agentId,
+        cwd: this.cwd,
+        emit: this.deps.emit,
+        planFilePathResolver: () => this._planFilePath(),
+      },
+      args,
+    );
   }
 
   // ------------------------------------------------------------------ S09 resume --
