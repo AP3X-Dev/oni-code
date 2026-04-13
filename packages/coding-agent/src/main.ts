@@ -411,6 +411,9 @@ async function runPrintTurn(
     // S10 — plan-mode tools (late-bound runtime accessor).
     planModeRuntime: () => printRuntimeRef.runtime,
     planModeGetSettings: () => ctx.settings,
+    // S11 — task-tracking tools reuse the same late-bound runtime accessor.
+    tasksRuntime: () => printRuntimeRef.runtime,
+    tasksGetSettings: () => ctx.settings,
   });
 
   // S06 + S07 — hooks engine. getSettings composes base settings with
@@ -635,6 +638,9 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     // S10 — plan-mode tools.
     planModeRuntime: () => rpcRuntimeRef.runtime,
     planModeGetSettings: () => sessionCtx.settings,
+    // S11 — task tools.
+    tasksRuntime: () => rpcRuntimeRef.runtime,
+    tasksGetSettings: () => sessionCtx.settings,
   });
 
   // S05 — permissions. Same pattern as print mode.

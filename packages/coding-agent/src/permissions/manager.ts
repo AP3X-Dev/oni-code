@@ -201,6 +201,23 @@ export function createPermissionManager(opts: PermissionManagerOpts): Permission
         source: "mode_default",
       };
     }
+    // S11 — task-tracking tools are read-side by classification. Task
+    // management is a planning surface; users expect to manipulate tasks
+    // even in plan mode. Same trade-off as the plan-mode control tools
+    // above — a generic `read_side: true` ToolSpec flag is a backlog item.
+    if (
+      ctx.tool === "TaskCreate" ||
+      ctx.tool === "TaskUpdate" ||
+      ctx.tool === "TaskList" ||
+      ctx.tool === "TaskGet" ||
+      ctx.tool === "TaskStop"
+    ) {
+      return {
+        effect: "allow",
+        reason: "task_control_tool",
+        source: "mode_default",
+      };
+    }
     const matched = firstMatchingRule(ctx);
 
     // Pre-compute sensitive hits once; used by rule and mode-default paths.

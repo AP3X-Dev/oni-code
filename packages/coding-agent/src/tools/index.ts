@@ -17,6 +17,18 @@ import {
   ENTER_PLAN_MODE_PARAMETERS,
   EXIT_PLAN_MODE_PARAMETERS,
 } from "./plan-mode.js";
+import {
+  makeTaskCreateTool,
+  makeTaskUpdateTool,
+  makeTaskListTool,
+  makeTaskGetTool,
+  makeTaskStopTool,
+  TASK_CREATE_PARAMETERS,
+  TASK_UPDATE_PARAMETERS,
+  TASK_LIST_PARAMETERS,
+  TASK_GET_PARAMETERS,
+  TASK_STOP_PARAMETERS,
+} from "./tasks.js";
 import type { AgentRuntime } from "../runtime.js";
 import type { SkillRegistry } from "../skills/registry.js";
 import { getStreamWriter } from "@oni.bot/core";
@@ -166,6 +178,17 @@ export type ToolRegistrationContext = {
    * the tools are not registered.
    */
   planModeGetSettings?: () => import("../types.js").Settings;
+  /**
+   * S11 — late-bound runtime accessor for task tools. When provided with a
+   * tasks-enabled settings snapshot, five task tools are registered.
+   */
+  tasksRuntime?: () => AgentRuntime | null;
+  /**
+   * S11 — settings thunk used at registration time to decide whether to
+   * register task tools. When absent or `tasks.enabled === false`, the tools
+   * are not registered.
+   */
+  tasksGetSettings?: () => import("../types.js").Settings;
 };
 
 export type RegisteredTools = {
@@ -500,6 +523,62 @@ export function registerBuiltinTools(
           description:
             "Exit plan mode. approved:true restores prior mode + anchors a checkpoint for rollback; approved:false abandons the plan.",
           parameters: EXIT_PLAN_MODE_PARAMETERS,
+        },
+      );
+    }
+  }
+
+  // S11 — register task tools when enabled + runtime accessor wired.
+  if (ctx.tasksRuntime && ctx.tasksGetSettings) {
+    const tasksSettings = ctx.tasksGetSettings().tasks;
+    if (tasksSettings?.enabled !== false) {
+      const createHandler = makeTaskCreateTool({ runtime: ctx.tasksRuntime });
+      const updateHandler = makeTaskUpdateTool({ runtime: ctx.tasksRuntime });
+      const listHandler = makeTaskListTool({ runtime: ctx.tasksRuntime });
+      const getHandler = makeTaskGetTool({ runtime: ctx.tasksRuntime });
+      const stopHandler = makeTaskStopTool({ runtime: ctx.tasksRuntime });
+      registry.register(
+        "TaskCreate",
+        async (args, state) => createHandler((args ?? {}) as Record<string, unknown>, state),
+        {
+          description:
+            "Create a task to track multi-step work. Required: title. Optional: description, priority, depends_on, assignee_agent_id, metadata.",
+          parameters: TASK_CREATE_PARAMETERS,
+        },
+      );
+      registry.register(
+        "TaskUpdate",
+        async (args, state) => updateHandler((args ?? {}) as Record<string, unknown>, state),
+        {
+          description:
+            "Update a task's status or fields. Valid transitions: pending→in_progress|cancelled; in_progress→completed|failed|cancelled|pending. Terminal statuses (completed/failed/cancelled) cannot be changed.",
+          parameters: TASK_UPDATE_PARAMETERS,
+        },
+      );
+      registry.register(
+        "TaskList",
+        async (args, state) => listHandler((args ?? {}) as Record<string, unknown>, state),
+        {
+          description:
+            "List tasks. Default scope filters by current agent_id; scope 'all' returns every task in the thread. include_terminal default false.",
+          parameters: TASK_LIST_PARAMETERS,
+        },
+      );
+      registry.register(
+        "TaskGet",
+        async (args) => getHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description: "Fetch a single task by task_id.",
+          parameters: TASK_GET_PARAMETERS,
+        },
+      );
+      registry.register(
+        "TaskStop",
+        async (args, state) => stopHandler((args ?? {}) as Record<string, unknown>, state),
+        {
+          description:
+            "Cancel a task. Shortcut for TaskUpdate({status: 'cancelled'}). Optional reason is stored on metadata.cancel_reason.",
+          parameters: TASK_STOP_PARAMETERS,
         },
       );
     }

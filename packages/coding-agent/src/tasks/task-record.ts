@@ -133,7 +133,7 @@ export function normalizeCreateArgs(
     }
     priority = args.priority as TaskPriority;
   }
-  let depends_on: string[] = [];
+  const depends_on: string[] = [];
   if (args.depends_on !== undefined) {
     if (!Array.isArray(args.depends_on)) {
       throw new TaskValidationError(`ETASK_INVALID_ARG: depends_on must be string[]`);
