@@ -39,7 +39,6 @@ import { Scratchpad } from "./scratchpad.js";
 import {
   CoordinatorProfileError,
   resolveProfileAllowlist,
-  validateWorkerProfile,
 } from "./coordinator-profiles.js";
 
 export class CoordinatorError extends Error {
@@ -100,9 +99,14 @@ function resolveWorker(
       `ECOORDINATOR_PROFILE_UNKNOWN: no profile named "${spec.profile}"`,
     );
   }
-  // Shape validation on the resolved profile (belt-and-suspenders; also
-  // catches seed-profile regressions).
-  validateWorkerProfile(profile, parentTools);
+  // Shape validation — just name + structure. Tool intersection happens
+  // below (profile declares superset; runtime intersects with live tools).
+  if (!profile.name) {
+    throw new CoordinatorError(
+      "ECOORDINATOR_PROFILE_INVALID",
+      `ECOORDINATOR_PROFILE_INVALID: profile "${spec.profile}" missing name`,
+    );
+  }
 
   // Nested-coordinator gate — profile or per-call grant of StartCoordinator
   // is forbidden when settings.coordinator.allow_nested_coordinators is false.

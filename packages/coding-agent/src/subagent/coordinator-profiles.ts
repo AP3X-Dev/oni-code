@@ -67,15 +67,22 @@ export function validateWorkerProfile(
 
 /**
  * Resolve a profile's effective tool allowlist given parent's live set and
- * the profile's allow/deny config.
+ * the profile's allow/deny config. Intersection with parentTools ensures the
+ * profile can declare a superset (e.g. tools registered conditionally) and
+ * the runtime only exposes what's actually available.
  *
- *   effectiveAllowlist = (profile.tool_allowlist ?? parentTools) - profile.tool_denylist
+ *   effectiveAllowlist = (profile.tool_allowlist ∩ parentTools) - profile.tool_denylist
+ *   or when profile.tool_allowlist is unset:
+ *   effectiveAllowlist = parentTools - profile.tool_denylist
  */
 export function resolveProfileAllowlist(
   profile: WorkerProfile,
   parentTools: readonly string[],
 ): string[] {
-  const base = profile.tool_allowlist ?? [...parentTools];
+  const parentSet = new Set(parentTools);
+  const base = profile.tool_allowlist
+    ? profile.tool_allowlist.filter((t) => parentSet.has(t))
+    : [...parentTools];
   const deny = new Set(profile.tool_denylist ?? []);
   return base.filter((t) => !deny.has(t));
 }
