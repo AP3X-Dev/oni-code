@@ -11,6 +11,10 @@ import {
   McpStdioClient,
   type McpStdioClientOpts,
   type McpToolDefinition,
+  type McpResourceDefinition,
+  type McpReadResourceResult,
+  type McpPromptDefinition,
+  type McpGetPromptResult,
 } from "./stdio-client.js";
 
 export interface McpServerSpec {
@@ -112,6 +116,46 @@ export class McpBridge {
     const entry = this.entries.get(id);
     if (!entry) return [];
     return entry.tools.slice();
+  }
+
+  /**
+   * S19b — list resources exposed by a connected server. Lazy: fetches live
+   * from the server each call (resources can change at runtime). Returns []
+   * for an unknown/disconnected id.
+   */
+  async listResources(id: string): Promise<McpResourceDefinition[]> {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.connected) return [];
+    return entry.client.listResources();
+  }
+
+  async readResource(id: string, uri: string): Promise<McpReadResourceResult> {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.connected) {
+      throw new Error(`EMCP_DISCONNECTED: ${id}`);
+    }
+    return entry.client.readResource(uri);
+  }
+
+  /**
+   * S19c — list prompts exposed by a connected server.
+   */
+  async listPrompts(id: string): Promise<McpPromptDefinition[]> {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.connected) return [];
+    return entry.client.listPrompts();
+  }
+
+  async getPrompt(
+    id: string,
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<McpGetPromptResult> {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.connected) {
+      throw new Error(`EMCP_DISCONNECTED: ${id}`);
+    }
+    return entry.client.getPrompt(name, args);
   }
 
   async close(): Promise<void> {

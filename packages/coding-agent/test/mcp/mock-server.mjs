@@ -83,6 +83,70 @@ process.stdin.on("data", (chunk) => {
           ],
         },
       });
+    } else if (msg.method === "resources/list") {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          resources: [
+            {
+              uri: "mock://doc/intro",
+              name: "intro",
+              description: "fixture intro doc",
+              mimeType: "text/plain",
+            },
+            {
+              uri: "mock://doc/readme",
+              name: "readme",
+              mimeType: "text/markdown",
+            },
+          ],
+        },
+      });
+    } else if (msg.method === "resources/read") {
+      const uri = (msg.params ?? {}).uri;
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          contents: [
+            {
+              uri,
+              mimeType: "text/plain",
+              text: `body-of:${uri}`,
+            },
+          ],
+        },
+      });
+    } else if (msg.method === "prompts/list") {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          prompts: [
+            {
+              name: "greet",
+              description: "greet someone",
+              arguments: [{ name: "who", required: true }],
+            },
+          ],
+        },
+      });
+    } else if (msg.method === "prompts/get") {
+      const args = (msg.params ?? {}).arguments ?? {};
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          description: "greeting template",
+          messages: [
+            {
+              role: "user",
+              content: { type: "text", text: `hello ${String(args.who ?? "world")}` },
+            },
+          ],
+        },
+      });
     } else if (msg.method === "tools/call") {
       const p = msg.params ?? {};
       const args = p.arguments ?? {};

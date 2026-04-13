@@ -41,6 +41,42 @@ export interface McpCallResult {
   isError: boolean;
 }
 
+/** MCP resource descriptor — `resources/list` payload entry. */
+export interface McpResourceDefinition {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+/** MCP resource read result — `resources/read` payload. */
+export interface McpResourceContent {
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  blob?: string; // base64
+}
+
+export interface McpReadResourceResult {
+  contents: McpResourceContent[];
+}
+
+/** MCP prompt descriptor — `prompts/list` entry. */
+export interface McpPromptDefinition {
+  name: string;
+  description?: string;
+  arguments?: Array<{ name: string; description?: string; required?: boolean }>;
+}
+
+/** MCP prompt get result — `prompts/get` payload. */
+export interface McpGetPromptResult {
+  description?: string;
+  messages: Array<{
+    role: "user" | "assistant" | "system";
+    content: McpCallContent;
+  }>;
+}
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -93,6 +129,44 @@ export class McpStdioClient {
     return {
       content: Array.isArray(result.content) ? result.content : [],
       isError: result.isError === true,
+    };
+  }
+
+  async listResources(): Promise<McpResourceDefinition[]> {
+    this.ensureReady();
+    const result = (await this.request("resources/list", {})) as {
+      resources: McpResourceDefinition[];
+    };
+    return Array.isArray(result.resources) ? result.resources : [];
+  }
+
+  async readResource(uri: string): Promise<McpReadResourceResult> {
+    this.ensureReady();
+    const result = (await this.request("resources/read", { uri })) as {
+      contents?: McpResourceContent[];
+    };
+    return { contents: Array.isArray(result.contents) ? result.contents : [] };
+  }
+
+  async listPrompts(): Promise<McpPromptDefinition[]> {
+    this.ensureReady();
+    const result = (await this.request("prompts/list", {})) as {
+      prompts: McpPromptDefinition[];
+    };
+    return Array.isArray(result.prompts) ? result.prompts : [];
+  }
+
+  async getPrompt(
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<McpGetPromptResult> {
+    this.ensureReady();
+    const payload: Record<string, unknown> = { name };
+    if (args) payload.arguments = args;
+    const result = (await this.request("prompts/get", payload)) as McpGetPromptResult;
+    return {
+      ...(result.description !== undefined ? { description: result.description } : {}),
+      messages: Array.isArray(result.messages) ? result.messages : [],
     };
   }
 
