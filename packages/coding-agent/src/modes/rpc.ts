@@ -253,7 +253,7 @@ export type RpcContext = {
   onSpawnSubagent?: (args: Record<string, unknown>) => Promise<{
     subagent_id: string;
     subagent_thread_id: string;
-    status: "completed" | "failed" | "aborted" | "running";
+    status: "completed" | "failed" | "aborted" | "running" | "backgrounded";
     halt_reason?: string;
     summary?: string;
   }>;

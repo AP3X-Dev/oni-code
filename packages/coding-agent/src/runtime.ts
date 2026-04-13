@@ -2248,7 +2248,7 @@ export class AgentRuntime {
   ): Promise<{
     subagent_id: string;
     subagent_thread_id: string;
-    status: "completed" | "failed" | "aborted" | "running";
+    status: "completed" | "failed" | "aborted" | "running" | "backgrounded";
     halt_reason?: string;
     summary?: string;
   }> {
@@ -2528,15 +2528,58 @@ export class AgentRuntime {
       };
     }
 
-    // --- 14. Sync mode: await terminal with timeout. --------------------
+    // --- 14. Sync mode: await terminal with timeout + auto-background. --
     const timeoutMs = args.timeout_ms ?? subSettings.default_timeout_ms;
+    // S12b — auto-background timer. `null` disables; undefined defaults to
+    // settings.subagent.default_auto_background_ms; a positive number races
+    // the terminal promise and returns `{status: "backgrounded"}` when it
+    // fires first. Subagent runtime KEEPS running; events keep streaming.
+    const autoBgArg = args.auto_background_after_ms;
+    const autoBgMs: number | null =
+      autoBgArg === null
+        ? null
+        : typeof autoBgArg === "number"
+          ? autoBgArg
+          : (subSettings.default_auto_background_ms ?? null);
+
     const timeout = new Promise<"timeout">((resolve) =>
       setTimeout(() => resolve("timeout"), timeoutMs),
     );
+    let autoBgTimer: ReturnType<typeof setTimeout> | null = null;
+    const autoBg: Promise<"auto_bg"> | null =
+      autoBgMs !== null && autoBgMs > 0
+        ? new Promise<"auto_bg">((resolve) => {
+            autoBgTimer = setTimeout(() => resolve("auto_bg"), autoBgMs);
+          })
+        : null;
     const outcome = await Promise.race([
       terminalPromise.then((r) => r),
       timeout,
+      ...(autoBg ? [autoBg] : []),
     ]);
+    if (autoBgTimer) clearTimeout(autoBgTimer);
+    if (outcome === "auto_bg") {
+      // Flip handle status without firing cleanup/terminal. Subagent keeps
+      // running; events keep bubbling; terminal-transition plumbing still
+      // fires when the factory's runPromise settles later.
+      const handle = this._subagents.get(ids.subagent_id);
+      if (handle && handle.meta.status === "running") {
+        handle.meta.status = "backgrounded";
+        handle.meta.last_event_at = new Date().toISOString();
+      }
+      this.deps.emit({
+        type: "subagent_backgrounded",
+        subagent_id: ids.subagent_id,
+        subagent_thread_id: ids.subagent_thread_id,
+        reason: "auto_background_after_ms",
+        auto_background_after_ms: autoBgMs,
+      });
+      return {
+        subagent_id: ids.subagent_id,
+        subagent_thread_id: ids.subagent_thread_id,
+        status: "backgrounded" as const,
+      };
+    }
     if (outcome === "timeout") {
       // Trigger abort to clean up; await its terminal transition.
       try {
