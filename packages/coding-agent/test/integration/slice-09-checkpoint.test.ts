@@ -131,6 +131,79 @@ async function buildRuntime(opts: {
   };
 }
 
+// -------------------------------------- T9 — list_queue + clear_queue RPCs --
+
+describe("S09 — list_queue + clear_queue RPCs", () => {
+  let t: Awaited<ReturnType<typeof tempRoots>>;
+  beforeEach(async () => {
+    t = await tempRoots();
+  });
+  afterEach(async () => {
+    await t.clean();
+  });
+
+  it("list_queue returns current active queue state for a thread", async () => {
+    const dbPath = join(t.configRoot, "sessions.db");
+    const store = new SessionStore(dbPath);
+    const bundle = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new EndTurnDriver(),
+      store,
+      dbPath,
+    });
+    try {
+      bundle.runtime.steer("one");
+      bundle.runtime.steer("two");
+      bundle.runtime.followUpMsg("three");
+      const steering = store.getActiveQueue(bundle.threadId, "steering");
+      const follow_up = store.getActiveQueue(bundle.threadId, "follow_up");
+      expect(steering.map((i) => i.text)).toEqual(["one", "two"]);
+      expect(follow_up.map((i) => i.text)).toEqual(["three"]);
+    } finally {
+      await bundle.close();
+      store.close();
+    }
+  });
+
+  it("clearQueue synthesizes a drain without triggering a prompt", async () => {
+    const dbPath = join(t.configRoot, "sessions.db");
+    const store = new SessionStore(dbPath);
+    const bundle = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver: new EndTurnDriver(),
+      store,
+      dbPath,
+    });
+    try {
+      bundle.runtime.steer("a");
+      bundle.runtime.steer("b");
+      const cleared = bundle.runtime.clearQueue("steering");
+      expect(cleared).toHaveLength(2);
+      expect(bundle.runtime.queueSnapshot.steering).toEqual([]);
+      // queue_drain entry persisted.
+      const entries = store.entries(bundle.threadId);
+      const drains = entries.filter((e) => e.kind === "queue_drain");
+      expect(drains.length).toBe(1);
+      // No turn happened — no turn_start / turn_end entries.
+      const turnStarts = entries.filter(
+        (e) =>
+          e.kind === "custom" &&
+          (e.payload as Record<string, unknown>).type === "turn_start",
+      );
+      expect(turnStarts.length).toBe(0);
+      // queue_update event emitted with empty arrays.
+      const qu = bundle.emitted.filter((e) => e.type === "queue_update");
+      const last = qu[qu.length - 1]!;
+      expect(last.steering).toEqual([]);
+    } finally {
+      await bundle.close();
+      store.close();
+    }
+  });
+});
+
 // ----------------------------------------------------- T8 — resume RPC --
 
 describe("S09 — resume RPC strategies", () => {
