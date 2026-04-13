@@ -3040,6 +3040,75 @@ export class AgentRuntime {
     return runSwarm(this, args);
   }
 
+  // --------------------------------------------------------- S14 coordinator --
+  /**
+   * S14 — supervisor-pattern coordinator over named worker profiles with a
+   * sibling-shared scratchpad and auto-background-worker defaults. See
+   * `src/subagent/coordinator.ts` for full surface documentation.
+   */
+  async startCoordinator(
+    args: import("./types.js").CoordinatorArgs,
+  ): Promise<import("./types.js").CoordinatorResult> {
+    const { startCoordinator } = await import("./subagent/coordinator.js");
+    return startCoordinator(this, args);
+  }
+
+  /** S14 — live snapshot of a coordinator's worker set. */
+  listCoordinatorWorkers(args: {
+    coordinator_id: string;
+  }): Array<import("./types.js").CoordinatorWorkerResult> {
+    const meta = this._coordinators.get(args.coordinator_id);
+    if (!meta) {
+      throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    }
+    return meta.workers.map((w) => ({ ...w }));
+  }
+
+  /** S14 — drop a terminal coordinator's scratchpad + meta. */
+  pruneCoordinator(args: { coordinator_id: string }): { pruned: boolean } {
+    const meta = this._coordinators.get(args.coordinator_id);
+    if (!meta) {
+      throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    }
+    if (
+      meta.status !== "completed" &&
+      meta.status !== "failed" &&
+      meta.status !== "aborted" &&
+      meta.status !== "timed_out"
+    ) {
+      throw new Error(
+        `ECOORDINATOR_NON_TERMINAL: coordinator ${args.coordinator_id} is still running`,
+      );
+    }
+    this._scratchpads.delete(args.coordinator_id);
+    this._coordinators.delete(args.coordinator_id);
+    return { pruned: true };
+  }
+
+  /** S14 — scratchpad accessor (used by workers' scratchpad tool handlers). */
+  getScratchpad(coordinator_id: string): import("./subagent/scratchpad.js").Scratchpad | null {
+    return this._scratchpads.get(coordinator_id) ?? null;
+  }
+
+  /** S14 — internal: set/clear `coordinator_brief` state channel. */
+  _setCoordinatorBrief(brief: string | null): void {
+    this._coordinatorBrief = brief;
+  }
+  /** S14 — read current brief (for system-prompt builder integration / tests). */
+  get coordinatorBrief(): string | null { return this._coordinatorBrief; }
+  private _coordinatorBrief: string | null = null;
+
+  /** S14 — lazily-allocated maps populated by `startCoordinator`. */
+  readonly _scratchpads: Map<string, import("./subagent/scratchpad.js").Scratchpad> = new Map();
+  readonly _coordinators: Map<
+    string,
+    {
+      workers: import("./types.js").CoordinatorWorkerResult[];
+      topology: "fan_out" | "sequential";
+      status: import("./types.js").CoordinatorResult["status"];
+    }
+  > = new Map();
+
   /**
    * S12-extended — return the full in-memory handle by id. Unknown id
    * raises ESUBAGENT_NOT_FOUND.

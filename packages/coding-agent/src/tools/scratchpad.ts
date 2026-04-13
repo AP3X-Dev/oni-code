@@ -19,6 +19,8 @@ export type ScratchpadToolDeps = {
   resolveScratchpad: (coordinator_id: string) => Scratchpad | null;
   /** `settings.coordinator.allow_worker_scratchpad_write`. */
   allowWorkerWrite: () => boolean;
+  /** Optional: emit `scratchpad_written` on successful write/append. */
+  emit?: (event: { type: string } & Record<string, unknown>) => void;
 };
 
 function err(tool: string, e: unknown): CoreToolResult {
@@ -139,6 +141,13 @@ export function makeScratchpadWriteTool(deps: ScratchpadToolDeps) {
     if (!key) return err("ScratchpadWrite", new Error('EINVALID_ARG: "key" is required'));
     try {
       r.sp.write(key, value);
+      deps.emit?.({
+        type: "scratchpad_written",
+        coordinator_id: r.sp.coordinator_id,
+        key,
+        bytes: r.sp.size().bytes,
+        op: "write",
+      });
       return {
         tool_name: "ScratchpadWrite",
         success: true,
@@ -161,6 +170,13 @@ export function makeScratchpadAppendTool(deps: ScratchpadToolDeps) {
     if (!key) return err("ScratchpadAppend", new Error('EINVALID_ARG: "key" is required'));
     try {
       r.sp.append(key, value);
+      deps.emit?.({
+        type: "scratchpad_written",
+        coordinator_id: r.sp.coordinator_id,
+        key,
+        bytes: r.sp.size().bytes,
+        op: "append",
+      });
       return {
         tool_name: "ScratchpadAppend",
         success: true,
