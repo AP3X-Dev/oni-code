@@ -80,6 +80,22 @@ export interface McpInitializeResult {
 }
 
 /**
+ * Slice D — handler for server-originated JSON-RPC requests
+ * (e.g. `elicitation/create`, sampling, list_roots).
+ *
+ * Implementations of `McpClient` invoke the configured handler for any
+ * inbound frame whose `id` does NOT correlate to a pending outbound
+ * request and whose `method` is set. Resolved values are sent back to
+ * the server as a JSON-RPC `result`; thrown errors are sent back as
+ * a JSON-RPC `error` with the thrown message. If no handler is
+ * registered, the client replies with `method_not_found` (-32601).
+ */
+export type ServerRequestHandler = (
+  method: string,
+  params: unknown,
+) => Promise<unknown>;
+
+/**
  * Transport-agnostic MCP client. Either side of `McpBridge` can hold
  * one — stdio (`McpStdioClient`) or Streamable HTTP
  * (`McpHttpClient`, Slice C.2). The bridge consumes only this surface,
@@ -99,4 +115,11 @@ export interface McpClient {
     args?: Record<string, unknown>,
   ): Promise<McpGetPromptResult>;
   close(): Promise<void>;
+  /**
+   * Slice D — register a handler for server-originated requests. Pass
+   * `null` to unregister. The handler receives method + params; its
+   * resolved value is sent back to the server as a JSON-RPC result.
+   * Thrown errors propagate as JSON-RPC error envelopes.
+   */
+  setServerRequestHandler(handler: ServerRequestHandler | null): void;
 }

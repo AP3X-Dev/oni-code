@@ -3702,6 +3702,18 @@ export function wireRpcContext(
         messages: result.messages.map((m) => ({ role: m.role, content: m.content })),
       };
     };
+    // Slice D — surface server-originated elicitation prompts as runtime
+    // events so the UI/SDK layer can collect a response and route back.
+    bridge.setElicitationListener((event) => {
+      runtime.deps.emit({
+        type: "elicitation_prompt",
+        server_id: event.server_id,
+        prompt_id: event.prompt_id,
+        method: event.method,
+        params: event.params,
+      });
+    });
+    ctx.onMcpElicitationResolve = async (args) => bridge.resolveElicitation(args.prompt_id, args.response);
   }
 
   // S18 — tool_search RPC. Only wired when both a deferred registry and a

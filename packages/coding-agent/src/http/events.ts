@@ -280,6 +280,14 @@ export interface ScratchpadWrittenEvent {
   op: string;
 }
 
+export interface ElicitationPromptEventVariant {
+  type: "elicitation_prompt";
+  server_id: string;
+  prompt_id: string;
+  method: string;
+  params: unknown;
+}
+
 // ------------------------------------------------------------------- union
 
 export type KnownRuntimeEvent =
@@ -316,7 +324,8 @@ export type KnownRuntimeEvent =
   | SubagentAbortedEvent
   | SubagentEndEvent
   | SubagentWorktreeFinalizableEvent
-  | ScratchpadWrittenEvent;
+  | ScratchpadWrittenEvent
+  | ElicitationPromptEventVariant;
 
 export type KnownRuntimeEventType = KnownRuntimeEvent["type"];
 
@@ -368,6 +377,7 @@ export const KNOWN_EVENT_TYPES = [
   "subagent_end",
   "subagent_worktree_finalizable",
   "scratchpad_written",
+  "elicitation_prompt",
 ] as const satisfies readonly KnownRuntimeEventType[];
 
 const KNOWN_EVENT_SET: ReadonlySet<string> = new Set(KNOWN_EVENT_TYPES);

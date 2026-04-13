@@ -30,6 +30,7 @@ function send(obj) {
 
 const mode = process.env.MOCK_MODE ?? "normal";
 let pendingCall = null;
+const eliPending = new Map();
 
 if (mode === "garbage") {
   process.stdout.write("Content-Length: 15\r\n\r\nnot-json-at-all");
@@ -155,12 +156,12 @@ process.stdin.on("data", (chunk) => {
     } else if (msg.method === "tools/call") {
       const p = msg.params ?? {};
       const args = p.arguments ?? {};
-      const reply = () =>
+      const reply = (extra = "") =>
         send({
           jsonrpc: "2.0",
           id: msg.id,
           result: {
-            content: [{ type: "text", text: `echoed:${String(args.text ?? "")}` }],
+            content: [{ type: "text", text: `echoed:${String(args.text ?? "")}${extra}` }],
             isError: false,
           },
         });
@@ -168,10 +169,31 @@ process.stdin.on("data", (chunk) => {
         pendingCall = setTimeout(reply, 15000);
       } else if (mode === "exit-after-call") {
         reply();
-        // Emulate an unclean close shortly after answering.
         setTimeout(() => process.exit(7), 30);
+      } else if (mode === "elicit") {
+        // Slice D — server-originated request flow. Issue an
+        // `elicitation/create` request to the client, then reply to the
+        // tools/call with the elicitation response embedded.
+        const elicitId = 9001 + Math.floor(Math.random() * 1000);
+        eliPending.set(elicitId, (response) => {
+          const payload = response && typeof response === "object" ? JSON.stringify(response) : String(response);
+          reply(`|elicited:${payload}`);
+        });
+        send({
+          jsonrpc: "2.0",
+          id: elicitId,
+          method: "elicitation/create",
+          params: { question: "what shall I do?", schema: { type: "object" } },
+        });
       } else {
         reply();
+      }
+    } else if (typeof msg.id === "number" && (msg.result !== undefined || msg.error !== undefined)) {
+      // Slice D — incoming response to a server-originated request.
+      const cb = eliPending.get(msg.id);
+      if (cb) {
+        eliPending.delete(msg.id);
+        cb(msg.result);
       }
     }
   });

@@ -6,6 +6,7 @@
  * owning client via `callTool`.
  */
 
+import { randomUUID } from "node:crypto";
 import { DeferredToolRegistry } from "../tools/deferred-registry.js";
 import {
   McpStdioClient,
@@ -73,6 +74,40 @@ function isHttpSpec(spec: McpServerSpec): spec is McpHttpServerSpec {
 
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
+/** Slice D — server-originated elicitation prompt surfaced through the bridge. */
+export interface ElicitationPromptEvent {
+  /** The MCP server id that issued the elicitation (matches `McpServerSpec.id`). */
+  server_id: string;
+  /** Bridge-generated correlation id. Echo back via `resolveElicitation`. */
+  prompt_id: string;
+  /** JSON-RPC method, typically `"elicitation/create"`. */
+  method: string;
+  /** JSON-RPC params verbatim from the server. */
+  params: unknown;
+}
+
+interface PendingElicitation {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+  server_id: string;
+}
+
+export interface McpBridgeOpts {
+  /**
+   * Slice D — fired when a server elicits a prompt. The bridge holds the
+   * resolver in a pending registry; the host must eventually call
+   * `resolveElicitation(prompt_id, response)` (or let it time out).
+   */
+  onElicitationPrompt?: (event: ElicitationPromptEvent) => void;
+  /**
+   * Default per-elicitation timeout. Default 5 min. On expiry, the
+   * server receives a JSON-RPC error envelope and the prompt is
+   * dropped from the registry.
+   */
+  elicitationTimeoutMs?: number;
+}
+
 interface Entry {
   spec: McpServerSpec;
   client: McpClient;
@@ -90,8 +125,29 @@ interface Entry {
 
 export class McpBridge {
   private readonly entries = new Map<string, Entry>();
+  /** Slice D — pending elicitations awaiting a `resolveElicitation` call. */
+  private readonly elicitations = new Map<string, PendingElicitation>();
+  private readonly elicitationTimeoutMs: number;
 
-  constructor(private readonly deferred: DeferredToolRegistry) {}
+  /** Set lazily by `setElicitationListener` if not provided in opts. */
+  private elicitationListener: ((event: ElicitationPromptEvent) => void) | null;
+
+  constructor(
+    private readonly deferred: DeferredToolRegistry,
+    private readonly opts: McpBridgeOpts = {},
+  ) {
+    this.elicitationTimeoutMs = Math.max(1000, opts.elicitationTimeoutMs ?? 5 * 60_000);
+    this.elicitationListener = opts.onElicitationPrompt ?? null;
+  }
+
+  /**
+   * Replace the elicitation listener after construction. Lets the
+   * runtime wire its own emit channel without forcing the caller to
+   * pre-construct the bridge with a runtime reference.
+   */
+  setElicitationListener(cb: ((event: ElicitationPromptEvent) => void) | null): void {
+    this.elicitationListener = cb;
+  }
 
   async connect(spec: McpServerSpec): Promise<{ tools: string[] }> {
     if (!ID_PATTERN.test(spec.id)) {
@@ -150,6 +206,11 @@ export class McpBridge {
       if (spec.requestTimeoutMs) stdioOpts.requestTimeoutMs = spec.requestTimeoutMs;
       client = new McpStdioClient(stdioOpts);
     }
+    // Slice D — wire the server-request handler before initialize so the
+    // server may elicit during the handshake (rare, but spec-permitted).
+    client.setServerRequestHandler((method, params) =>
+      this.handleServerRequest(spec.id, method, params),
+    );
     try {
       await client.initialize();
     } catch (e) {
@@ -164,6 +225,70 @@ export class McpBridge {
       throw new Error(`EMCP_CONNECT_FAILED: ${spec.id} tools/list: ${(e as Error).message}`);
     }
     return { client, tools };
+  }
+
+  // ---------------------------------------------------------- Slice D — elicitation
+
+  /**
+   * Server-originated request dispatcher. Currently only
+   * `elicitation/create` is surfaced; other methods reply with
+   * JSON-RPC method_not_found via the client's error path.
+   */
+  private handleServerRequest(
+    server_id: string,
+    method: string,
+    params: unknown,
+  ): Promise<unknown> {
+    if (method !== "elicitation/create") {
+      return Promise.reject(new Error(`method_not_found: ${method}`));
+    }
+    return new Promise<unknown>((resolve, reject) => {
+      const prompt_id = `eli-${randomUUID()}`;
+      const timer = setTimeout(() => {
+        this.elicitations.delete(prompt_id);
+        reject(new Error("EMCP_ELICITATION_TIMEOUT"));
+      }, this.elicitationTimeoutMs);
+      timer.unref?.();
+      this.elicitations.set(prompt_id, { resolve, reject, timer, server_id });
+      // Surface to the host. Guard against host callback exceptions so they
+      // don't propagate back into the server's response path.
+      if (this.elicitationListener) {
+        try {
+          this.elicitationListener({ server_id, prompt_id, method, params });
+        } catch {
+          /* host callback errors must not poison server-response routing */
+        }
+      }
+    });
+  }
+
+  /**
+   * Resolve a previously surfaced elicitation. Returns
+   * `{ ok: true }` on a successful match or
+   * `{ error: "unknown_prompt_id" }` when no pending entry exists
+   * (timed out or never issued). Calling this with a
+   * server-error-shaped response is the host's contract — pass an
+   * `Error` instance to surface a JSON-RPC error to the server.
+   */
+  resolveElicitation(
+    prompt_id: string,
+    response: unknown,
+  ): { ok: true } | { error: "unknown_prompt_id" } {
+    const e = this.elicitations.get(prompt_id);
+    if (!e) return { error: "unknown_prompt_id" };
+    this.elicitations.delete(prompt_id);
+    clearTimeout(e.timer);
+    if (response instanceof Error) {
+      e.reject(response);
+    } else {
+      e.resolve(response);
+    }
+    return { ok: true };
+  }
+
+  /** Number of pending elicitations — for diagnostics + tests. */
+  pendingElicitationCount(): number {
+    return this.elicitations.size;
   }
 
   private handleTransportClose(id: string, _reason: string): void {
@@ -232,6 +357,13 @@ export class McpBridge {
     if (entry.reconnectTimer) {
       clearTimeout(entry.reconnectTimer);
       entry.reconnectTimer = null;
+    }
+    // Slice D — abort any pending elicitations for this server.
+    for (const [pid, p] of this.elicitations) {
+      if (p.server_id !== id) continue;
+      clearTimeout(p.timer);
+      p.reject(new Error("EMCP_DISCONNECTED"));
+      this.elicitations.delete(pid);
     }
     await entry.client.close();
     // Drop any deferred-pool entries this server still owned (not yet
