@@ -10,6 +10,9 @@ import type {
   InterruptedTurnReport,
   PlanSummary,
   PlanRollbackResult,
+  TaskCounts,
+  TaskRecord,
+  TaskStatus,
 } from "../types.js";
 import type { ModelRecord } from "../model-resolver.js";
 import type { SkillRegistry } from "../skills/registry.js";
@@ -207,6 +210,40 @@ export type RpcContext = {
     plan_id?: string;
     reason?: string;
   }) => Promise<PlanRollbackResult>;
+
+  /**
+   * S11 — task lifecycle hooks. Wire to `runtime.taskCreate/Update/List/Get/Stop`.
+   * Caller agent_id is the runtime's own id when invoked through RPC.
+   */
+  onTaskCreate?: (args: {
+    title: string;
+    description?: string;
+    priority?: "low" | "normal" | "high";
+    depends_on?: string[];
+    assignee_agent_id?: string;
+    metadata?: Record<string, unknown>;
+  }) => Promise<{ task: TaskRecord; counts: TaskCounts }>;
+  onTaskUpdate?: (args: {
+    task_id: string;
+    status?: TaskStatus;
+    title?: string;
+    description?: string;
+    priority?: "low" | "normal" | "high";
+    metadata_patch?: Record<string, unknown>;
+  }) => Promise<{ task: TaskRecord; counts: TaskCounts }>;
+  onTaskList?: (args: {
+    status?: TaskStatus | TaskStatus[];
+    assignee_agent_id?: string;
+    scope?: "mine" | "all";
+    include_terminal?: boolean;
+  }) => Promise<{
+    tasks: Array<TaskRecord & { blocked_by_incomplete_deps: boolean }>;
+  }>;
+  onTaskGet?: (args: { task_id: string }) => Promise<{ task: TaskRecord | null }>;
+  onTaskStop?: (args: {
+    task_id: string;
+    reason?: string;
+  }) => Promise<{ task: TaskRecord; counts: TaskCounts }>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -733,6 +770,90 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
         start_entry: start,
         found: true,
       };
+    },
+
+    // ------------------------------------------------------------ S11 tasks
+    async task_create(args, ctx) {
+      requireGraphHook(ctx.onTaskCreate, "task_create");
+      const title = typeof args.title === "string" ? args.title : "";
+      const payload: {
+        title: string;
+        description?: string;
+        priority?: "low" | "normal" | "high";
+        depends_on?: string[];
+        assignee_agent_id?: string;
+        metadata?: Record<string, unknown>;
+      } = { title };
+      if (typeof args.description === "string") payload.description = args.description;
+      if (args.priority === "low" || args.priority === "normal" || args.priority === "high") {
+        payload.priority = args.priority;
+      }
+      if (Array.isArray(args.depends_on)) {
+        payload.depends_on = (args.depends_on as unknown[]).filter(
+          (v): v is string => typeof v === "string",
+        );
+      }
+      if (typeof args.assignee_agent_id === "string") payload.assignee_agent_id = args.assignee_agent_id;
+      if (typeof args.metadata === "object" && args.metadata !== null) {
+        payload.metadata = args.metadata as Record<string, unknown>;
+      }
+      return ctx.onTaskCreate(payload);
+    },
+    async task_update(args, ctx) {
+      requireGraphHook(ctx.onTaskUpdate, "task_update");
+      const task_id = typeof args.task_id === "string" ? args.task_id : "";
+      if (!task_id) throw new Error('"task_id" is required');
+      const payload: {
+        task_id: string;
+        status?: TaskStatus;
+        title?: string;
+        description?: string;
+        priority?: "low" | "normal" | "high";
+        metadata_patch?: Record<string, unknown>;
+      } = { task_id };
+      if (typeof args.status === "string") payload.status = args.status as TaskStatus;
+      if (typeof args.title === "string") payload.title = args.title;
+      if (typeof args.description === "string") payload.description = args.description;
+      if (args.priority === "low" || args.priority === "normal" || args.priority === "high") {
+        payload.priority = args.priority;
+      }
+      if (typeof args.metadata_patch === "object" && args.metadata_patch !== null) {
+        payload.metadata_patch = args.metadata_patch as Record<string, unknown>;
+      }
+      return ctx.onTaskUpdate(payload);
+    },
+    async task_list(args, ctx) {
+      requireGraphHook(ctx.onTaskList, "task_list");
+      const payload: {
+        status?: TaskStatus | TaskStatus[];
+        assignee_agent_id?: string;
+        scope?: "mine" | "all";
+        include_terminal?: boolean;
+      } = {};
+      if (typeof args.status === "string") payload.status = args.status as TaskStatus;
+      if (Array.isArray(args.status)) {
+        payload.status = (args.status as unknown[]).filter(
+          (v): v is TaskStatus => typeof v === "string",
+        );
+      }
+      if (typeof args.assignee_agent_id === "string") payload.assignee_agent_id = args.assignee_agent_id;
+      if (args.scope === "mine" || args.scope === "all") payload.scope = args.scope;
+      if (args.include_terminal === true) payload.include_terminal = true;
+      return ctx.onTaskList(payload);
+    },
+    async task_get(args, ctx) {
+      requireGraphHook(ctx.onTaskGet, "task_get");
+      const task_id = typeof args.task_id === "string" ? args.task_id : "";
+      if (!task_id) throw new Error('"task_id" is required');
+      return ctx.onTaskGet({ task_id });
+    },
+    async task_stop(args, ctx) {
+      requireGraphHook(ctx.onTaskStop, "task_stop");
+      const task_id = typeof args.task_id === "string" ? args.task_id : "";
+      if (!task_id) throw new Error('"task_id" is required');
+      const payload: { task_id: string; reason?: string } = { task_id };
+      if (typeof args.reason === "string") payload.reason = args.reason;
+      return ctx.onTaskStop(payload);
     },
 
     async permission_decide(args, ctx) {

@@ -6,7 +6,22 @@ import {
   writePlanFile,
   updatePlanFileStatus,
 } from "./plan-mode/plan-file.js";
-import type { PlanRollbackResult } from "./types.js";
+import type {
+  PlanRollbackResult,
+  TaskCounts,
+  TaskRecord,
+  TaskStatus,
+} from "./types.js";
+import {
+  applyUpdate,
+  diffForUpdate,
+  isNoop,
+  isTerminal,
+  normalizeCreateArgs,
+  validateTransition,
+  TaskValidationError,
+} from "./tasks/task-record.js";
+import { reconstructTaskState } from "./tasks/reconstruct.js";
 import type { CodingAgentState } from "./state.js";
 import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
@@ -325,6 +340,11 @@ export class AgentRuntime {
     // ledger/registry construction so `emit` has a valid pipeline.
     this.rebuildQueuesFromStore(this.activeThreadId);
     this.maybeDetectInterrupted(this.activeThreadId);
+    // S11 — rebuild active tasks map from the thread's append log.
+    this._activeTasks = reconstructTaskState(
+      this.deps.sessionStore,
+      this.activeThreadId,
+    );
   }
 
   /**
@@ -480,6 +500,12 @@ export class AgentRuntime {
     this._checkpointCounter = 0;
     this.rebuildQueuesFromStore(next);
     this.maybeDetectInterrupted(next);
+    // S11 — rebuild active task map from the new thread's SessionStore
+    // append log. Reset the emitted-counts dedupe so the next mutation
+    // surfaces a counts event even if the new thread happens to land at
+    // the same shape.
+    this._activeTasks = reconstructTaskState(this.deps.sessionStore, next);
+    this._lastEmittedCounts = null;
   }
 
   /**
@@ -978,6 +1004,13 @@ export class AgentRuntime {
     // signal so graceful handlers get a chance to notice. Sibling subagents'
     // tasks are untouched (scope enforced by agent_id filter in registry).
     void this._bashRegistry.killByAgent(this._agentId);
+    // S11 — cancel subagent in_progress tasks when the setting is on. The
+    // method is async and fire-and-forget from abort() because abort's
+    // contract is synchronous in spirit (RPC abort returns immediately);
+    // cancellation side-effects land shortly after.
+    if (this.deps.settings?.tasks?.cancel_subagent_tasks_on_parent_abort !== false) {
+      void this._cancelSubagentTasksOnAbort();
+    }
   }
 
   /**
@@ -1350,6 +1383,38 @@ export class AgentRuntime {
       new_mode: previous,
       ...(approved ? { plan_file_path: planPath } : {}),
     });
+    // S11 — opt-in plan → tasks bridge. Runs AFTER plan_mode_end + anchor
+    // checkpoint so the order of SessionEntries is well-defined
+    // (plan_mode_end, checkpoint, then one task_create per step).
+    if (
+      approved &&
+      this.deps.settings?.tasks?.enabled !== false &&
+      this.deps.settings?.tasks?.auto_complete_on_plan_execute === true
+    ) {
+      try {
+        const { createTasksFromPlanSteps } = await import(
+          "./tasks/plan-bridge.js"
+        );
+        const result = await createTasksFromPlanSteps({
+          runtime: this,
+          planFilePath: planPath,
+          callerAgentId: this._agentId,
+        });
+        if (result.errors.length > 0) {
+          this.deps.emit({
+            type: "task_plan_bridge_error",
+            plan_id: planId,
+            errors: result.errors,
+          });
+        }
+      } catch (e) {
+        this.deps.emit({
+          type: "task_plan_bridge_error",
+          plan_id: planId,
+          error: (e as Error).message,
+        });
+      }
+    }
     return { plan_id: planId, approved, new_mode: previous };
   }
 
@@ -1372,6 +1437,426 @@ export class AgentRuntime {
       },
       args,
     );
+  }
+
+  // ------------------------------------------------------------------- S11 tasks --
+
+  /** S11 — in-memory task snapshot. Source of truth is the SessionStore append log. */
+  private _activeTasks: Map<string, TaskRecord> = new Map();
+  /** S11 — last-emitted task_counts; used for coalescing dedupe. */
+  private _lastEmittedCounts: TaskCounts | null = null;
+
+  /** S11 — read-only view of the runtime's active tasks. */
+  get activeTasks(): ReadonlyMap<string, TaskRecord> {
+    return this._activeTasks;
+  }
+
+  /** S11 — current derived counts snapshot. */
+  get taskCounts(): Readonly<TaskCounts> {
+    return this._computeTaskCounts();
+  }
+
+  private _computeTaskCounts(): TaskCounts {
+    const c: TaskCounts = {
+      pending: 0,
+      in_progress: 0,
+      completed: 0,
+      failed: 0,
+      cancelled: 0,
+    };
+    for (const t of this._activeTasks.values()) {
+      c[t.status] = (c[t.status] ?? 0) + 1;
+    }
+    return c;
+  }
+
+  private _snapshotTasksToRecord(): Record<string, TaskRecord> {
+    const out: Record<string, TaskRecord> = {};
+    for (const [k, v] of this._activeTasks) out[k] = v;
+    return out;
+  }
+
+  /**
+   * Emit `task_counts` only when the snapshot actually changed. Reduces
+   * event-stream noise when no-op updates or identical transitions fire.
+   */
+  private _maybeEmitCounts(counts: TaskCounts): void {
+    const prev = this._lastEmittedCounts;
+    if (
+      prev &&
+      prev.pending === counts.pending &&
+      prev.in_progress === counts.in_progress &&
+      prev.completed === counts.completed &&
+      prev.failed === counts.failed &&
+      prev.cancelled === counts.cancelled
+    ) {
+      return;
+    }
+    this._lastEmittedCounts = { ...counts };
+    this.deps.emit({
+      type: "task_counts",
+      thread_id: this.activeThreadId,
+      counts,
+    });
+  }
+
+  /**
+   * S11 — fire a task lifecycle hook. TaskCreated is vetoable; the rest are
+   * observational (veto ignored). When `allowed` is false, caller aborts the
+   * operation and returns the block reason.
+   */
+  private async _fireTaskHook(
+    event:
+      | "TaskCreated"
+      | "TaskUpdated"
+      | "TaskCompleted"
+      | "TaskFailed"
+      | "TaskCancelled",
+    extras: Record<string, unknown>,
+  ): Promise<{ allowed: boolean; reason?: string }> {
+    const he = this.deps.hooksEngine;
+    if (!he) return { allowed: true };
+    try {
+      const payload: HookPayload = {
+        ...this._buildHookPayload(event),
+        ...extras,
+      };
+      const result = await he.run(event, payload);
+      if (!result.allowed) {
+        return {
+          allowed: false,
+          reason: result.blockers[0]?.reason ?? "blocked",
+        };
+      }
+      return { allowed: true };
+    } catch {
+      // Hook engine errors are already surfaced as hook_error events; the
+      // task operation proceeds.
+      return { allowed: true };
+    }
+  }
+
+  /**
+   * S11 — create a new task. Caller identity is passed explicitly (the tool
+   * wrapper supplies it from state; the runtime's own `agentId` is the
+   * fallback for RPC invocation).
+   */
+  async taskCreate(
+    args: {
+      title: string;
+      description?: string;
+      priority?: "low" | "normal" | "high";
+      depends_on?: string[];
+      assignee_agent_id?: string;
+      metadata?: Record<string, unknown>;
+    },
+    callerAgentId: string,
+  ): Promise<{
+    task: TaskRecord;
+    counts: TaskCounts;
+    state_delta: {
+      active_tasks: Record<string, TaskRecord>;
+      task_counts: TaskCounts;
+    };
+  }> {
+    const creator = callerAgentId || this._agentId;
+    // Cap check.
+    const cap = this.deps.settings?.tasks?.max_active_tasks ?? 200;
+    if (this._activeTasks.size >= cap) {
+      throw new Error(
+        `ETASK_CAP: active task cap ${cap} reached; cannot create new task`,
+      );
+    }
+    let normalized;
+    try {
+      normalized = normalizeCreateArgs(args, creator, this.activeThreadId);
+    } catch (e) {
+      if (e instanceof TaskValidationError) throw new Error(e.message);
+      throw e;
+    }
+    // Soft-warn missing dependencies.
+    for (const depId of normalized.depends_on) {
+      if (!this._activeTasks.has(depId)) {
+        this.deps.emit({
+          type: "task_dep_missing",
+          agent_id: creator,
+          task_id: "<pending>",
+          missing_dep_id: depId,
+        });
+      }
+    }
+    const now = new Date().toISOString();
+    const task: TaskRecord = {
+      ...normalized,
+      task_id: randomUUID(),
+      created_at: now,
+      updated_at: now,
+    };
+    // Hook veto path — run BEFORE any SessionEntry / state mutation.
+    const hookResult = await this._fireTaskHook("TaskCreated", { task });
+    if (!hookResult.allowed) {
+      throw new Error(
+        `ETASK_HOOK_BLOCKED: ${hookResult.reason ?? "TaskCreated hook blocked"}`,
+      );
+    }
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "task_create",
+          payload: { ...task },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+    this._activeTasks.set(task.task_id, task);
+    const counts = this._computeTaskCounts();
+    this.deps.emit({ type: "task_created", task });
+    this._maybeEmitCounts(counts);
+    return {
+      task,
+      counts,
+      state_delta: {
+        active_tasks: this._snapshotTasksToRecord(),
+        task_counts: counts,
+      },
+    };
+  }
+
+  /**
+   * S11 — update an existing task. Validates the transition; appends a
+   * `task_update` SessionEntry with the diff; fires TaskUpdated or the
+   * terminal-specific hook variant.
+   */
+  async taskUpdate(
+    args: {
+      task_id: string;
+      status?: TaskStatus;
+      title?: string;
+      description?: string;
+      priority?: "low" | "normal" | "high";
+      metadata_patch?: Record<string, unknown>;
+    },
+    callerAgentId: string,
+  ): Promise<{
+    task: TaskRecord;
+    counts: TaskCounts;
+    state_delta: {
+      active_tasks: Record<string, TaskRecord>;
+      task_counts: TaskCounts;
+    };
+  }> {
+    void callerAgentId;
+    const prev = this._activeTasks.get(args.task_id);
+    if (!prev) {
+      throw new Error(`ETASK_NOT_FOUND: ${args.task_id}`);
+    }
+    if (isNoop(prev, args)) {
+      const counts = this._computeTaskCounts();
+      return {
+        task: prev,
+        counts,
+        state_delta: {
+          active_tasks: this._snapshotTasksToRecord(),
+          task_counts: counts,
+        },
+      };
+    }
+    // Validate transition early so hooks don't fire on invalid patches.
+    if (args.status !== undefined) validateTransition(prev.status, args.status);
+    let next: TaskRecord;
+    try {
+      next = applyUpdate(prev, args);
+    } catch (e) {
+      if (e instanceof TaskValidationError) throw new Error(e.message);
+      throw e;
+    }
+    const diff = diffForUpdate(prev, next);
+    const event =
+      next.status === "completed"
+        ? "TaskCompleted"
+        : next.status === "failed"
+          ? "TaskFailed"
+          : next.status === "cancelled"
+            ? "TaskCancelled"
+            : "TaskUpdated";
+    const hookExtras: Record<string, unknown> = { task: next };
+    if (event === "TaskUpdated") {
+      hookExtras.diff = diff;
+      hookExtras.prev_status = prev.status;
+      hookExtras.next_status = next.status;
+    }
+    const reason =
+      args.metadata_patch && typeof args.metadata_patch.cancel_reason === "string"
+        ? args.metadata_patch.cancel_reason
+        : undefined;
+    if (reason !== undefined && (event === "TaskCancelled" || event === "TaskFailed")) {
+      hookExtras.reason = reason;
+    }
+    // Observational hooks: veto ignored per spec. TaskCreated is not in this
+    // code path.
+    await this._fireTaskHook(event, hookExtras);
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "task_update",
+          payload: {
+            task_id: next.task_id,
+            diff,
+            prev_status: prev.status,
+            next_status: next.status,
+          },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+    this._activeTasks.set(next.task_id, next);
+    const counts = this._computeTaskCounts();
+    this.deps.emit({
+      type: "task_updated",
+      task: next,
+      diff,
+      prev_status: prev.status,
+      next_status: next.status,
+    });
+    if (next.status === "completed" && prev.status !== next.status) {
+      this.deps.emit({ type: "task_completed", task: next });
+    } else if (next.status === "failed" && prev.status !== next.status) {
+      this.deps.emit({
+        type: "task_failed",
+        task: next,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    } else if (next.status === "cancelled" && prev.status !== next.status) {
+      this.deps.emit({
+        type: "task_cancelled",
+        task: next,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
+    this._maybeEmitCounts(counts);
+    return {
+      task: next,
+      counts,
+      state_delta: {
+        active_tasks: this._snapshotTasksToRecord(),
+        task_counts: counts,
+      },
+    };
+  }
+
+  /** S11 — shortcut for cancellation. */
+  async taskStop(
+    args: { task_id: string; reason?: string },
+    callerAgentId: string,
+  ): Promise<{
+    task: TaskRecord;
+    counts: TaskCounts;
+    state_delta: {
+      active_tasks: Record<string, TaskRecord>;
+      task_counts: TaskCounts;
+    };
+  }> {
+    return this.taskUpdate(
+      {
+        task_id: args.task_id,
+        status: "cancelled",
+        metadata_patch:
+          args.reason !== undefined ? { cancel_reason: args.reason } : {},
+      },
+      callerAgentId,
+    );
+  }
+
+  /** S11 — list tasks with filtering. Synchronous; in-memory only. */
+  taskList(
+    args: {
+      status?: TaskStatus | TaskStatus[];
+      assignee_agent_id?: string;
+      scope?: "mine" | "all";
+      include_terminal?: boolean;
+    },
+    callerAgentId: string,
+  ): Array<TaskRecord & { blocked_by_incomplete_deps: boolean }> {
+    const scope = args.scope ?? "mine";
+    const caller = callerAgentId || this._agentId;
+    const includeTerminal = args.include_terminal === true;
+    let statusFilter: Set<TaskStatus> | null = null;
+    if (Array.isArray(args.status)) {
+      statusFilter = new Set(args.status);
+    } else if (typeof args.status === "string") {
+      statusFilter = new Set([args.status]);
+    }
+    const all = Array.from(this._activeTasks.values()).sort((a, b) =>
+      a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0,
+    );
+    const out: Array<TaskRecord & { blocked_by_incomplete_deps: boolean }> = [];
+    for (const t of all) {
+      // Scope filter.
+      if (args.assignee_agent_id !== undefined) {
+        if (t.assignee_agent_id !== args.assignee_agent_id) continue;
+      } else if (scope === "mine") {
+        if (t.assignee_agent_id !== caller) continue;
+      }
+      // Status filter takes precedence; when supplied explicitly, we include
+      // the requested statuses (even if terminal) regardless of
+      // include_terminal default.
+      if (statusFilter) {
+        if (!statusFilter.has(t.status)) continue;
+      } else if (!includeTerminal && isTerminal(t.status)) {
+        continue;
+      }
+      // Derived: blocked_by_incomplete_deps.
+      let blocked = false;
+      for (const depId of t.depends_on) {
+        const dep = this._activeTasks.get(depId);
+        if (!dep) continue; // missing dep — soft-warn at create; not blocking
+        if (!isTerminal(dep.status) || dep.status !== "completed") {
+          blocked = true;
+          break;
+        }
+      }
+      out.push({ ...t, blocked_by_incomplete_deps: blocked });
+    }
+    return out;
+  }
+
+  /** S11 — single-task lookup; returns null when missing. */
+  taskGet(task_id: string): TaskRecord | null {
+    return this._activeTasks.get(task_id) ?? null;
+  }
+
+  /**
+   * S11 — cancel any in_progress tasks in this thread whose assignee is NOT
+   * this runtime's own agent_id. Called from `abort()` when
+   * `settings.tasks.cancel_subagent_tasks_on_parent_abort` is true.
+   *
+   * S11 uses a lineage approximation (assignee != self in same thread);
+   * S12 will refine this to a proper parent_agent_id lineage walk.
+   */
+  private async _cancelSubagentTasksOnAbort(): Promise<void> {
+    const tasks = Array.from(this._activeTasks.values());
+    for (const t of tasks) {
+      if (t.status !== "in_progress") continue;
+      if (t.assignee_agent_id === this._agentId) continue;
+      try {
+        await this.taskUpdate(
+          {
+            task_id: t.task_id,
+            status: "cancelled",
+            metadata_patch: { cancel_reason: "parent_abort" },
+          },
+          this._agentId,
+        );
+      } catch {
+        /* best-effort; abort must not throw on task side-effects */
+      }
+    }
   }
 
   // ------------------------------------------------------------------ S09 resume --
@@ -1645,6 +2130,25 @@ export function wireRpcContext(
       ...(args.plan_summary !== undefined ? { plan_summary: args.plan_summary } : {}),
     });
   ctx.onRollbackPlan = async (args) => runtime.rollbackPlan(args);
+  // S11 — task lifecycle hooks. Caller identity is the runtime's own
+  // agent_id when invoked through RPC (single-runtime-per-RPC-server).
+  ctx.onTaskCreate = async (args) => {
+    const r = await runtime.taskCreate(args, runtime.agentId);
+    return { task: r.task, counts: r.counts };
+  };
+  ctx.onTaskUpdate = async (args) => {
+    const r = await runtime.taskUpdate(args, runtime.agentId);
+    return { task: r.task, counts: r.counts };
+  };
+  ctx.onTaskList = async (args) => {
+    const tasks = runtime.taskList(args, runtime.agentId);
+    return { tasks };
+  };
+  ctx.onTaskGet = async (args) => ({ task: runtime.taskGet(args.task_id) });
+  ctx.onTaskStop = async (args) => {
+    const r = await runtime.taskStop(args, runtime.agentId);
+    return { task: r.task, counts: r.counts };
+  };
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};

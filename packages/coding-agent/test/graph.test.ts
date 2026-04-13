@@ -65,6 +65,7 @@ describe("codingAgentChannels", () => {
       [
         "aborted",
         "active_plan_id",
+        "active_tasks",
         "agent_id",
         "agent_role",
         "available_tools",
@@ -86,6 +87,7 @@ describe("codingAgentChannels", () => {
         "skills",
         "subagent_brief",
         "system_prompt",
+        "task_counts",
         "thinking_level",
         "turn_count",
         "turn_index",
