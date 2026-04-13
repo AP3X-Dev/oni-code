@@ -11,8 +11,19 @@ export interface PoolRuntimeLike {
   destroy(): Promise<void>;
 }
 
-export type PooledEvent = { type: string; [k: string]: unknown };
+import type { RuntimeEvent } from "./events.js";
+
+/**
+ * Historical name for the runtime-event shape flowing through the pool.
+ * Kept as an alias so existing callers (integration tests, server,
+ * SDK consumers) continue to compile. New code can import
+ * `RuntimeEvent` / `KnownRuntimeEvent` directly from `./events`.
+ */
+export type PooledEvent = RuntimeEvent;
 export type EventSubscriber = (event: PooledEvent) => void;
+
+export type { RuntimeEvent, KnownRuntimeEvent, KnownRuntimeEventType } from "./events.js";
+export { isEvent, isKnownEvent, KNOWN_EVENT_TYPES } from "./events.js";
 
 export interface SessionPoolOpts {
   /** Maximum concurrent pooled sessions. Default 16. */
