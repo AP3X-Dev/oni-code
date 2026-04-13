@@ -147,6 +147,11 @@ process.stdin.on("data", (chunk) => {
           ],
         },
       });
+    } else if (msg.method === "fixture/exit") {
+      // Test-only hook: triggers an unclean transport close so bridge
+      // reconnect logic can be exercised. Not an MCP-standard method.
+      setTimeout(() => process.exit(7), 20);
+      send({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });
     } else if (msg.method === "tools/call") {
       const p = msg.params ?? {};
       const args = p.arguments ?? {};
@@ -161,6 +166,10 @@ process.stdin.on("data", (chunk) => {
         });
       if (mode === "slow-call") {
         pendingCall = setTimeout(reply, 15000);
+      } else if (mode === "exit-after-call") {
+        reply();
+        // Emulate an unclean close shortly after answering.
+        setTimeout(() => process.exit(7), 30);
       } else {
         reply();
       }

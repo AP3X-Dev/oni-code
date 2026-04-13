@@ -144,6 +144,65 @@ describe("McpBridge", () => {
     ).rejects.toThrow(/EMCP_DISCONNECTED/);
   }, 15_000);
 
+  it("reconnect: after an unclean close, bridge reconnects and re-registers tools", async () => {
+    // Connect with reconnect enabled; server exits 30ms after the first
+    // tools/call; we verify a second call succeeds because the bridge
+    // has re-spawned the subprocess.
+    await bridge.connect({
+      id: "fixture",
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "exit-after-call" },
+      reconnect: { enabled: true, initialDelayMs: 50, maxDelayMs: 200 },
+    });
+    const def = reg.get("mcp_fixture_echo");
+    expect(def).toBeDefined();
+
+    // First call: triggers server's exit timer after responding.
+    const r1 = await def!.handler({ text: "first" }, {});
+    expect(r1.success).toBe(true);
+    expect(r1.output).toBe("echoed:first");
+
+    // Wait for the subprocess to exit + the bridge to finish reconnecting.
+    // Need enough time for: exit timer (30ms) + stdout-close detection +
+    // initialDelayMs (50ms) + re-spawn + handshake (~200ms on Windows).
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const servers = bridge.listServers();
+      const entry = servers.find((s) => s.id === "fixture");
+      if (entry) {
+        // Query connected status via a probe call on the new client.
+        try {
+          const r2 = await def!.handler({ text: "after-reconnect" }, {});
+          if (r2.success && r2.output === "echoed:after-reconnect") return;
+        } catch {
+          /* still reconnecting */
+        }
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("bridge did not reconnect within deadline");
+  }, 20_000);
+
+  it("reconnect disabled (default): unclean close leaves the entry disconnected", async () => {
+    await bridge.connect({
+      id: "fixture",
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "exit-after-call" },
+      // No reconnect policy → default is disabled.
+    });
+    const def = reg.get("mcp_fixture_echo");
+    expect(def).toBeDefined();
+    const r1 = await def!.handler({ text: "first" }, {});
+    expect(r1.success).toBe(true);
+    // Give the server time to exit + the client to notice.
+    await new Promise((r) => setTimeout(r, 500));
+    const r2 = await def!.handler({ text: "second" }, {});
+    expect(r2.success).toBe(false);
+    expect(r2.error).toContain("EMCP_DISCONNECTED");
+  }, 15_000);
+
   it("disconnect(): drops unpromoted deferred entries owned by the server", async () => {
     await bridge.connect({
       id: "fixture",
