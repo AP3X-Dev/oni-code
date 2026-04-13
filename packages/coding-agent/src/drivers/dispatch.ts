@@ -84,6 +84,26 @@ export class DispatchDriver implements LLMStreamDriver {
     }
   }
 
+  /**
+   * S08 — resolve an `LLMStreamDriver` for a specific model string.
+   *
+   * The compaction node uses this to route summarization through a cheaper
+   * `summary_model` without also changing the turn's active model. The
+   * returned driver is a thin wrapper around the full DispatchDriver: it
+   * preserves the original provider/model routing on `stream()` so the
+   * caller can pass `{ model: "openai/gpt-4o-mini" }` and have the OpenAI
+   * driver handle the call even when the primary turn is on Anthropic.
+   *
+   * Implementation note: we return `this` rather than pre-resolving the
+   * underlying SDK driver because resolution can fail (missing API key).
+   * Deferring to `stream()` surfaces those errors at call time with the
+   * same error path as normal turns.
+   */
+  getDriver(_modelName: string): LLMStreamDriver {
+    void _modelName;
+    return this;
+  }
+
   private async resolveDriver(
     providerName: string,
     entry: ProviderRegistryEntry,

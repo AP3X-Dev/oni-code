@@ -635,6 +635,10 @@ export class AgentRuntime {
         agent_id: this._agentId,
         agent_role: this._agentRole,
         parent_agent_id: this._parentAgentId,
+        // S08 — escalation counter resets on every turn start. A new
+        // user-facing turn is a fresh task — prior-turn escalation state
+        // must not leak into this turn's overflow decisions.
+        compact_escalation_level: 0,
       };
       // S03 — per-thread freshness reset. `setThreadId` sets a flag; we
       // consume it here by writing an empty `file_freshness` map that the

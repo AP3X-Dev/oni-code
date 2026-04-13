@@ -115,6 +115,21 @@ export type GraphDeps = {
    */
   hooksEngine?: HooksEngine;
   /**
+   * S08 — dispatch driver for cheap-model summary resolution. When the
+   * compaction node's `settings.compaction.summary_model` is set, the
+   * summarizer call routes via `dispatchDriver.getDriver(summary_model)`.
+   * Shape is intentionally minimal (not the concrete DispatchDriver class)
+   * so tests can inject a stub.
+   */
+  dispatchDriver?: { getDriver(modelName: string): LLMStreamDriver };
+  /**
+   * S08 — reader for file restoration. The compaction node calls this once
+   * per restored file after picking the top-K from `state.file_freshness`.
+   * Returns `null` when the file is missing / unreadable. Wired to
+   * `fs.promises.readFile` by main.ts; tests inject an in-memory map.
+   */
+  readFile?: (path: string) => Promise<Buffer | null>;
+  /**
    * S07 — skill registry. When present, the system-prompt-builder node
    * uses `activeFor({cwd, agent_role})` to populate the 'Available
    * Skills' section + the cache fingerprint.
@@ -206,6 +221,9 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(threadIdReader ? { getThreadId: threadIdReader } : {}),
     ...(deps.hooksEngine ? { hooksEngine: deps.hooksEngine } : {}),
     ...(deps.emitDirect ? { emitDirect: deps.emitDirect } : {}),
+    // S08 — summary_model routing + file restoration reader.
+    ...(deps.dispatchDriver ? { dispatchDriver: deps.dispatchDriver } : {}),
+    ...(deps.readFile ? { readFile: deps.readFile } : {}),
     defaultCwd: deps.cwd,
   }));
   // S01 — halt node. Emits structured turn_halted event + halt session entry,

@@ -316,6 +316,12 @@ async function runPrintTurn(
     if (!resolved) return 2;
     driver = resolved.driver;
   }
+  // S08 — when the primary driver is a DispatchDriver, expose it as the
+  // compaction node's summary-routing shim. Other drivers (MockDriver, test
+  // stubs) skip this wiring — `settings.compaction.summary_model` only
+  // activates when a dispatch driver is present.
+  const dispatchDriver: { getDriver(m: string): LLMStreamDriver } | undefined =
+    driver instanceof DispatchDriver ? driver : undefined;
   const toolHost = new ToolHost();
   // S02 — rollback ledger shared between the edit/write tools (which snapshot
   // pre-images on every mutation) and the tool-executor (which replays on a
@@ -477,6 +483,16 @@ async function runPrintTurn(
       hooksEngine,
       skillRegistry: printSkillRegistry,
       getRuntimeCwd: () => printRuntimeRef.runtime?.cwd ?? cwd,
+      // S08 — compaction summary_model override + file restoration wiring.
+      ...(dispatchDriver ? { dispatchDriver } : {}),
+      readFile: async (p) => {
+        try {
+          const buf = await (await import("node:fs/promises")).readFile(p);
+          return buf;
+        } catch {
+          return null;
+        }
+      },
     });
     try {
       const guard = new OutputGuard({ target: io.stdout, jsonLines: format === "json" });
@@ -550,6 +566,10 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     if (!resolved) return 2;
     driver = resolved.driver;
   }
+  // S08 — capture dispatch driver for summary_model routing (only applies
+  // when the primary driver is a real DispatchDriver; mock drivers skip).
+  const dispatchDriver: { getDriver(m: string): LLMStreamDriver } | undefined =
+    driver instanceof DispatchDriver ? driver : undefined;
 
   const toolHost = new ToolHost();
   // S02 — rollback ledger shared between the edit/write tools (which snapshot
@@ -738,6 +758,16 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       hooksEngine,
       skillRegistry: rpcSkillRegistry,
       getRuntimeCwd: () => rpcRuntimeRef.runtime?.cwd ?? cwd,
+      // S08 — compaction summary_model override + file restoration wiring.
+      ...(dispatchDriver ? { dispatchDriver } : {}),
+      readFile: async (p) => {
+        try {
+          const buf = await (await import("node:fs/promises")).readFile(p);
+          return buf;
+        } catch {
+          return null;
+        }
+      },
     });
     try {
       // S04 — wire registry events into ctx.emitEvent.
@@ -794,6 +824,13 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
             driver,
             modelName: formatModelName(ctx.currentModel ?? undefined) ?? "mock",
             thinkingLevel: ctx.currentThinking,
+            // S08 — manual trigger bypasses escalation (OQ-8). Role taken from
+            // the current checkpoint; keepRecentApplied is the settings
+            // baseline (no escalation multiplier).
+            agentRole: cpState.agent_role ?? "root",
+            escalationLevel: 0,
+            keepRecentApplied: sessionCtx.settings.compaction.keep_recent_tokens,
+            priorSummary: null,
             ...(customInstructions ? { customInstructions } : {}),
           });
           try {
