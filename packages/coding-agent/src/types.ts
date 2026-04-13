@@ -446,6 +446,13 @@ export type Settings = {
   // background-worker defaults. Composes on top of S12+S13 surfaces.
   coordinator: CoordinatorSettings;
 
+  // S15 — language-server-protocol client. Governs the `LspGotoDefinition` /
+  // `LspFindReferences` / `LspHover` / `LspWorkspaceSymbols` tools and the
+  // per-runtime `LspManager`. Seed `servers` map is opt-in by binary
+  // availability: tools fail gracefully with `ELSP_SERVER_UNAVAILABLE` when a
+  // configured server's binary is missing on `$PATH`.
+  lsp: LspSettings;
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -984,6 +991,73 @@ export interface CoordinatorResult {
   workers: CoordinatorWorkerResult[];
   scratchpad_final: Record<string, string>;
   duration_ms: number;
+}
+
+// ---------------------------------------------------------------------------
+// S15 — Language Server Protocol client
+// ---------------------------------------------------------------------------
+
+/**
+ * S15 — per-server config. Seed configs target system-installed binaries;
+ * `spawn` at tool-call time surfaces `ELSP_SERVER_UNAVAILABLE` when the
+ * binary is missing on `$PATH`.
+ */
+export interface LspServerConfig {
+  name: string;
+  command: string;
+  args?: string[];
+  /** Lowercased file extensions including leading dot, e.g. `[".ts", ".tsx"]`. */
+  extensions: string[];
+  /** Forwarded into the LSP `initialize` request. */
+  initialization_options?: Record<string, unknown>;
+  /** Forwarded into `workspace/configuration` responses when the server asks. */
+  workspace_settings?: Record<string, unknown>;
+  /** Handshake deadline. Falls back to `settings.lsp.default_spawn_timeout_ms`. */
+  spawn_timeout_ms?: number;
+}
+
+/**
+ * S15 — LspSettings subtree. Canonical values live in `src/defaults.ts`.
+ * Most consumers tune only `servers` + `default_timeout_ms`.
+ */
+export interface LspSettings {
+  /** Config map keyed by logical language name. */
+  servers: Record<string, LspServerConfig>;
+  /** Per-request deadline (ms). */
+  default_timeout_ms: number;
+  /** Fallback handshake deadline (ms). */
+  default_spawn_timeout_ms: number;
+  /** Ring-buffer cap for child stderr capture. */
+  max_stderr_bytes: number;
+  /** shutdown → exit → SIGKILL grace window (ms). */
+  shutdown_grace_ms: number;
+  /** LRU eviction cap for concurrent live servers. */
+  max_concurrent_servers: number;
+  /** Default cap on `LspWorkspaceSymbols` results. */
+  workspace_symbols_limit: number;
+}
+
+/**
+ * S15 — uniform location shape returned by the four tools. Line and column
+ * are 1-based on the wire (tools normalize to/from LSP 0-based).
+ */
+export interface LspLocation {
+  uri: string;
+  range: {
+    start: { line: number; column: number };
+    end: { line: number; column: number };
+  };
+}
+
+/**
+ * S15 — LspWorkspaceSymbols result element. `kind` is the human-readable
+ * SymbolKind name (e.g. "function", "class", "variable").
+ */
+export interface LspSymbol {
+  name: string;
+  kind: string;
+  location: LspLocation;
+  container_name?: string;
 }
 
 // ---------------------------------------------------------------------------

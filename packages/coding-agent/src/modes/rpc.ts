@@ -367,6 +367,37 @@ export type RpcContext = {
     coordinator_id: string;
     workers: import("../types.js").CoordinatorWorkerResult[];
   }>;
+
+  /** S15 — LSP: goto-definition at a 1-based file/line/column position. */
+  onLspGotoDefinition?: (args: {
+    file: string;
+    line: number;
+    column: number;
+  }) => Promise<{ locations: import("../types.js").LspLocation[] }>;
+  /** S15 — LSP: find-references at a 1-based file/line/column position. */
+  onLspFindReferences?: (args: {
+    file: string;
+    line: number;
+    column: number;
+    include_declaration?: boolean;
+  }) => Promise<{ locations: import("../types.js").LspLocation[] }>;
+  /** S15 — LSP: hover markdown at a 1-based file/line/column position. */
+  onLspHover?: (args: {
+    file: string;
+    line: number;
+    column: number;
+  }) => Promise<{ contents: string; range?: import("../types.js").LspLocation["range"] }>;
+  /** S15 — LSP: workspace-wide symbol search. */
+  onLspWorkspaceSymbols?: (args: {
+    query: string;
+    limit?: number;
+  }) => Promise<{ symbols: import("../types.js").LspSymbol[] }>;
+  /** S15 — LSP: enumerate live language servers managed by this runtime. */
+  onLspListServers?: () => Promise<{
+    servers: Array<{ name: string; state: string; pid?: number }>;
+  }>;
+  /** S15 — LSP: force-stop a single named language server. */
+  onLspShutdownServer?: (args: { name: string }) => Promise<{ stopped: boolean }>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -1115,6 +1146,64 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
       if (!coordinator_id) throw new Error('"coordinator_id" is required');
       return ctx.onListCoordinatorWorkers({ coordinator_id });
+    },
+
+    async lsp_goto_definition(args, ctx) {
+      requireGraphHook(ctx.onLspGotoDefinition, "lsp_goto_definition");
+      const file = typeof args.file === "string" ? args.file : "";
+      const line = typeof args.line === "number" ? args.line : NaN;
+      const column = typeof args.column === "number" ? args.column : NaN;
+      if (!file || !Number.isFinite(line) || !Number.isFinite(column)) {
+        throw new Error('"file", "line", and "column" are required');
+      }
+      return ctx.onLspGotoDefinition({ file, line, column });
+    },
+    async lsp_find_references(args, ctx) {
+      requireGraphHook(ctx.onLspFindReferences, "lsp_find_references");
+      const file = typeof args.file === "string" ? args.file : "";
+      const line = typeof args.line === "number" ? args.line : NaN;
+      const column = typeof args.column === "number" ? args.column : NaN;
+      if (!file || !Number.isFinite(line) || !Number.isFinite(column)) {
+        throw new Error('"file", "line", and "column" are required');
+      }
+      const payload: {
+        file: string;
+        line: number;
+        column: number;
+        include_declaration?: boolean;
+      } = { file, line, column };
+      if (typeof args.include_declaration === "boolean") {
+        payload.include_declaration = args.include_declaration;
+      }
+      return ctx.onLspFindReferences(payload);
+    },
+    async lsp_hover(args, ctx) {
+      requireGraphHook(ctx.onLspHover, "lsp_hover");
+      const file = typeof args.file === "string" ? args.file : "";
+      const line = typeof args.line === "number" ? args.line : NaN;
+      const column = typeof args.column === "number" ? args.column : NaN;
+      if (!file || !Number.isFinite(line) || !Number.isFinite(column)) {
+        throw new Error('"file", "line", and "column" are required');
+      }
+      return ctx.onLspHover({ file, line, column });
+    },
+    async lsp_workspace_symbols(args, ctx) {
+      requireGraphHook(ctx.onLspWorkspaceSymbols, "lsp_workspace_symbols");
+      const query = typeof args.query === "string" ? args.query : "";
+      if (!query) throw new Error('"query" is required');
+      const payload: { query: string; limit?: number } = { query };
+      if (typeof args.limit === "number") payload.limit = args.limit;
+      return ctx.onLspWorkspaceSymbols(payload);
+    },
+    async lsp_list_servers(_args, ctx) {
+      requireGraphHook(ctx.onLspListServers, "lsp_list_servers");
+      return ctx.onLspListServers();
+    },
+    async lsp_shutdown_server(args, ctx) {
+      requireGraphHook(ctx.onLspShutdownServer, "lsp_shutdown_server");
+      const name = typeof args.name === "string" ? args.name : "";
+      if (!name) throw new Error('"name" is required');
+      return ctx.onLspShutdownServer({ name });
     },
 
     async permission_decide(args, ctx) {
