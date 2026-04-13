@@ -9,6 +9,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { getProcessEnvSnapshot } from "../config.js";
 
 export interface McpStdioClientOpts {
   command: string;
@@ -129,7 +130,7 @@ export class McpStdioClient {
   private spawnChild(): void {
     const child = spawn(this.opts.command, this.opts.args as string[] ?? [], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: this.opts.env ? { ...process.env, ...this.opts.env } : process.env,
+      env: this.opts.env ? { ...getProcessEnvSnapshot(), ...this.opts.env } : getProcessEnvSnapshot(),
       cwd: this.opts.cwd,
       windowsHide: true,
     });

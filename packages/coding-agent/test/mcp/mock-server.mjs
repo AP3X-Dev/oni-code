@@ -96,7 +96,7 @@ process.stdin.on("data", (chunk) => {
           },
         });
       if (mode === "slow-call") {
-        pendingCall = setTimeout(reply, 3000);
+        pendingCall = setTimeout(reply, 15000);
       } else {
         reply();
       }

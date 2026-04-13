@@ -66,16 +66,19 @@ describe("McpStdioClient — handshake + tools", () => {
   });
 
   it("request timeout → EMCP_TIMEOUT", async () => {
+    // Request timeout wide enough for spawn + initialize handshake on
+    // contended Windows CI, but well inside the mock's 15s slow-call delay
+    // so the tools/call request trips its timer.
     const c = new McpStdioClient({
       command: NODE,
       args: [MOCK_PATH],
       env: { MOCK_MODE: "slow-call" },
-      requestTimeoutMs: 200,
+      requestTimeoutMs: 2000,
     });
     clientUnderTest = c;
     await c.initialize();
     await expect(c.callTool("echo", { text: "x" })).rejects.toThrow(/EMCP_TIMEOUT/);
-  }, 10_000);
+  }, 15_000);
 
   it("fail-init: initialize() rejects with EMCP_RPC_ERROR", async () => {
     const c = new McpStdioClient({
@@ -93,7 +96,7 @@ describe("McpStdioClient — handshake + tools", () => {
       command: NODE,
       args: [MOCK_PATH],
       env: { MOCK_MODE: "slow-call" },
-      requestTimeoutMs: 5000,
+      requestTimeoutMs: 20_000,
     });
     clientUnderTest = c;
     await c.initialize();
