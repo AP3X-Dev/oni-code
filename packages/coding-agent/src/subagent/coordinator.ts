@@ -269,17 +269,20 @@ export async function startCoordinator(
   const parentTools =
     ((parent as unknown as { deps: { listParentTools?: () => readonly string[] } }).deps.listParentTools?.()
       ?? []);
-  // Include scratchpad tools in known-tool set even though they're not
-  // registered statically on the parent — workers get them from the
-  // coordinator path, and profile validation shouldn't reject them.
-  const knownTools = new Set<string>([
-    ...parentTools,
+  // Scratchpad tools are coordinator-injected at the subagent-factory
+  // layer, so they're not in `listParentTools()` but workers CAN call
+  // them. Include them in the effective tool set for profile resolution
+  // AND as synthetic "live tools" for spawn-time allowlist validation
+  // (done by splicing the scratchpad names into spawnArgs.tool_allowlist
+  // — the runtime will then subset-check against parentTools + scratchpad
+  // tools via a coordinator-specific override).
+  const SCRATCHPAD_TOOLS = [
     "ScratchpadRead",
     "ScratchpadWrite",
     "ScratchpadAppend",
     "ScratchpadDelete",
-    "StartCoordinator",
-  ]);
+  ];
+  const effectiveParentTools: string[] = [...parentTools, ...SCRATCHPAD_TOOLS];
 
   // Resolve all workers up-front — fail-fast so no partial spawns.
   const resolved: ResolvedWorker[] = [];
@@ -293,7 +296,7 @@ export async function startCoordinator(
           args.brief,
           profiles,
           coordSettings.default_auto_background_after_ms ?? null,
-          [...knownTools],
+          effectiveParentTools,
           coordSettings.allow_nested_coordinators === true,
         ),
       );
@@ -470,9 +473,17 @@ export async function startCoordinator(
   }
 
   // --- Aggregate status ---------------------------------------------------
+  // Prefer `parent.isAborted` as authoritative signal — the abort listener
+  // captures `aborted` via closure, but the runtime's own abort state is
+  // the source of truth. `timedOut` is coordinator-local and trips before
+  // parent.abort() cascades, so it takes precedence.
+  const parentAborted =
+    (parent as unknown as { isAborted: boolean }).isAborted === true;
   let status: CoordinatorResult["status"];
   if (timedOut) status = "timed_out";
-  else if (aborted) status = "aborted";
+  else if (aborted || parentAborted) status = "aborted";
+  else if (workerResults.every((r) => r.status === "aborted" || r.status === "cancelled"))
+    status = "aborted";
   else if (workerResults.some((r) => r.status === "failed")) status = "failed";
   else if (workerResults.some((r) => r.status === "aborted" || r.status === "cancelled"))
     status = "failed";

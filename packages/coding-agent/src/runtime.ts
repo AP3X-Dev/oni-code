@@ -2306,7 +2306,22 @@ export class AgentRuntime {
 
     // --- 3. Tool allowlist subset check. --------------------------------
     const parentTools = this.deps.listParentTools?.() ?? [];
-    validateToolAllowlist(parentTools, args.tool_allowlist);
+    // S14 — scratchpad tools are coordinator-scoped and injected by the
+    // coordinator's subagentFactory wiring rather than the parent's
+    // `listParentTools`. When the spawn carries `metadata.coordinator_id`,
+    // treat the four Scratchpad* names as parent-available for subset-check
+    // purposes. Runtime wiring surfaces the handlers at child construction.
+    const effectiveParentTools =
+      args.metadata && typeof (args.metadata as Record<string, unknown>).coordinator_id === "string"
+        ? [
+            ...parentTools,
+            "ScratchpadRead",
+            "ScratchpadWrite",
+            "ScratchpadAppend",
+            "ScratchpadDelete",
+          ]
+        : parentTools;
+    validateToolAllowlist(effectiveParentTools, args.tool_allowlist);
 
     // --- 4. Caps. -------------------------------------------------------
     const currentLineageDepth = this._computeCurrentLineageDepth();
@@ -2356,7 +2371,7 @@ export class AgentRuntime {
     const ids = newSpawnIds();
     const childSettings = buildSubagentSettings(settings as Settings, args);
     const effectiveAllowlist = args.tool_allowlist ?? computeDefaultAllowlist(
-      parentTools,
+      effectiveParentTools,
       subSettings.strip_tools_by_default ?? [],
     );
 
@@ -2554,6 +2569,19 @@ export class AgentRuntime {
       markTerminal: markTerminalFn,
       turnEndWaiters,
     });
+
+    // S14 — if abort fired DURING spawn (between abort()'s `_isAborted=true`
+    // and this handle registering in `_subagents`), the abort cascade skipped
+    // us. Flip to terminal immediately so sync-mode spawn returns {aborted}
+    // instead of hanging on the factory's runPromise.
+    if (this._isAborted) {
+      try {
+        factoryResult.runtime.abort();
+      } catch {
+        /* best-effort */
+      }
+      void markTerminalFn("aborted", "parent_abort");
+    }
 
     // Emit spawn event + counts.
     this.deps.emit({
