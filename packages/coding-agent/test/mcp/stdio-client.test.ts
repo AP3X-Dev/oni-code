@@ -1,0 +1,107 @@
+import { describe, expect, it, afterEach } from "vitest";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { McpStdioClient } from "../../src/mcp/stdio-client.js";
+
+/**
+ * S19 — McpStdioClient unit tests. Uses a subprocess mock MCP server
+ * (`mock-server.mjs`) whose behavior is selected via MOCK_MODE env.
+ */
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const MOCK_PATH = join(__dirname, "mock-server.mjs");
+const NODE = process.execPath;
+
+let clientUnderTest: McpStdioClient | null = null;
+
+afterEach(async () => {
+  if (clientUnderTest) {
+    await clientUnderTest.close();
+    clientUnderTest = null;
+  }
+});
+
+describe("McpStdioClient — handshake + tools", () => {
+  it("initialize() returns serverInfo and flips the initialized flag", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
+    clientUnderTest = c;
+    const res = await c.initialize();
+    expect(res.protocolVersion).toBeDefined();
+    expect(res.serverInfo.name).toBe("mock");
+    expect(c.initialized).toBe(true);
+  }, 10_000);
+
+  it("listTools() returns parsed tool definitions", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
+    clientUnderTest = c;
+    await c.initialize();
+    const tools = await c.listTools();
+    expect(tools.length).toBe(1);
+    expect(tools[0]!.name).toBe("echo");
+    expect(tools[0]!.description).toContain("text argument");
+    expect(tools[0]!.inputSchema).toBeDefined();
+  }, 10_000);
+
+  it("listTools() returns [] when server has none", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "no-tools" } });
+    clientUnderTest = c;
+    await c.initialize();
+    expect(await c.listTools()).toEqual([]);
+  }, 10_000);
+
+  it("callTool() round-trips args and returns content", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
+    clientUnderTest = c;
+    await c.initialize();
+    const r = await c.callTool("echo", { text: "hi" });
+    expect(r.isError).toBe(false);
+    expect(r.content[0]?.text).toBe("echoed:hi");
+  }, 10_000);
+
+  it("rejects listTools() before initialize()", async () => {
+    const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
+    clientUnderTest = c;
+    await expect(c.listTools()).rejects.toThrow(/EMCP_INVALID_ARG|not initialized/);
+  });
+
+  it("request timeout → EMCP_TIMEOUT", async () => {
+    const c = new McpStdioClient({
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "slow-call" },
+      requestTimeoutMs: 200,
+    });
+    clientUnderTest = c;
+    await c.initialize();
+    await expect(c.callTool("echo", { text: "x" })).rejects.toThrow(/EMCP_TIMEOUT/);
+  }, 10_000);
+
+  it("fail-init: initialize() rejects with EMCP_RPC_ERROR", async () => {
+    const c = new McpStdioClient({
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "fail-init" },
+      requestTimeoutMs: 1000,
+    });
+    clientUnderTest = c;
+    await expect(c.initialize()).rejects.toThrow(/EMCP_RPC_ERROR|init refused/);
+  }, 10_000);
+
+  it("close() is idempotent and cancels pending requests", async () => {
+    const c = new McpStdioClient({
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "slow-call" },
+      requestTimeoutMs: 5000,
+    });
+    clientUnderTest = c;
+    await c.initialize();
+    const pending = c.callTool("echo", { text: "x" });
+    await new Promise((r) => setTimeout(r, 20));
+    await c.close();
+    await expect(pending).rejects.toThrow(/EMCP_TRANSPORT_CLOSED/);
+    // Second close is a no-op.
+    await c.close();
+  }, 10_000);
+});
