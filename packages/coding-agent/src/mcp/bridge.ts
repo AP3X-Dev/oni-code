@@ -10,12 +10,16 @@ import { DeferredToolRegistry } from "../tools/deferred-registry.js";
 import {
   McpStdioClient,
   type McpStdioClientOpts,
-  type McpToolDefinition,
-  type McpResourceDefinition,
-  type McpReadResourceResult,
-  type McpPromptDefinition,
-  type McpGetPromptResult,
 } from "./stdio-client.js";
+import { McpHttpClient, type McpHttpClientOpts } from "./http-client.js";
+import type {
+  McpClient,
+  McpToolDefinition,
+  McpResourceDefinition,
+  McpReadResourceResult,
+  McpPromptDefinition,
+  McpGetPromptResult,
+} from "./client.js";
 
 export interface McpReconnectPolicy {
   /** Set false to explicitly disable reconnect. Default: undefined → no reconnect. */
@@ -28,8 +32,10 @@ export interface McpReconnectPolicy {
   maxAttempts?: number;
 }
 
-export interface McpServerSpec {
+export interface McpStdioServerSpec {
   id: string;
+  /** Default — omit `transport` for back-compat with pre-Slice-C specs. */
+  transport?: "stdio";
   command: string;
   args?: readonly string[];
   env?: Record<string, string>;
@@ -43,11 +49,33 @@ export interface McpServerSpec {
   reconnect?: McpReconnectPolicy;
 }
 
+export interface McpHttpServerSpec {
+  id: string;
+  transport: "http";
+  /** Endpoint URL (Streamable HTTP — single POST per JSON-RPC request). */
+  url: string;
+  /** Static request headers (auth tokens, API keys, etc.). */
+  headers?: Record<string, string>;
+  requestTimeoutMs?: number;
+  reconnect?: McpReconnectPolicy;
+}
+
+/**
+ * Discriminated union over the supported MCP transports. Default is
+ * stdio (the historical S19-minimal surface — `transport` field was
+ * absent), so existing callers keep compiling unchanged.
+ */
+export type McpServerSpec = McpStdioServerSpec | McpHttpServerSpec;
+
+function isHttpSpec(spec: McpServerSpec): spec is McpHttpServerSpec {
+  return spec.transport === "http";
+}
+
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 interface Entry {
   spec: McpServerSpec;
-  client: McpStdioClient;
+  client: McpClient;
   tools: McpToolDefinition[];
   /** Fully-qualified tool names (`mcp_<id>_<name>`) this server owns. */
   registered: string[];
@@ -106,14 +134,22 @@ export class McpBridge {
    */
   private async spawnAndHandshake(
     spec: McpServerSpec,
-  ): Promise<{ client: McpStdioClient; tools: McpToolDefinition[] }> {
-    const clientOpts: McpStdioClientOpts = { command: spec.command };
-    if (spec.args) clientOpts.args = spec.args;
-    if (spec.env) clientOpts.env = spec.env;
-    if (spec.cwd) clientOpts.cwd = spec.cwd;
-    if (spec.requestTimeoutMs) clientOpts.requestTimeoutMs = spec.requestTimeoutMs;
-    clientOpts.onClose = (reason) => this.handleTransportClose(spec.id, reason);
-    const client = new McpStdioClient(clientOpts);
+  ): Promise<{ client: McpClient; tools: McpToolDefinition[] }> {
+    const onClose = (reason: string) => this.handleTransportClose(spec.id, reason);
+    let client: McpClient;
+    if (isHttpSpec(spec)) {
+      const httpOpts: McpHttpClientOpts = { url: spec.url, onClose };
+      if (spec.headers) httpOpts.headers = spec.headers;
+      if (spec.requestTimeoutMs) httpOpts.requestTimeoutMs = spec.requestTimeoutMs;
+      client = new McpHttpClient(httpOpts);
+    } else {
+      const stdioOpts: McpStdioClientOpts = { command: spec.command, onClose };
+      if (spec.args) stdioOpts.args = spec.args;
+      if (spec.env) stdioOpts.env = spec.env;
+      if (spec.cwd) stdioOpts.cwd = spec.cwd;
+      if (spec.requestTimeoutMs) stdioOpts.requestTimeoutMs = spec.requestTimeoutMs;
+      client = new McpStdioClient(stdioOpts);
+    }
     try {
       await client.initialize();
     } catch (e) {

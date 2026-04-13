@@ -10,6 +10,35 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { getProcessEnvSnapshot } from "../config.js";
+import type {
+  McpCallContent,
+  McpCallResult,
+  McpClient,
+  McpGetPromptResult,
+  McpInitializeResult,
+  McpPromptDefinition,
+  McpReadResourceResult,
+  McpResourceDefinition,
+  McpServerInfo,
+  McpToolDefinition,
+} from "./client.js";
+
+// Re-export the shared surface so existing call-sites that import from
+// `./stdio-client.js` keep compiling unchanged. New code should import
+// the types from `./client.js` directly.
+export type {
+  McpCallContent,
+  McpCallResult,
+  McpClient,
+  McpGetPromptResult,
+  McpInitializeResult,
+  McpPromptDefinition,
+  McpReadResourceResult,
+  McpResourceContent,
+  McpResourceDefinition,
+  McpServerInfo,
+  McpToolDefinition,
+} from "./client.js";
 
 export interface McpStdioClientOpts {
   command: string;
@@ -25,70 +54,13 @@ export interface McpStdioClientOpts {
   onClose?: (reason: string) => void;
 }
 
-export interface McpServerInfo {
-  name: string;
-  version?: string;
-}
-
-export interface McpToolDefinition {
-  name: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
-}
-
-export interface McpCallContent {
-  type: "text";
-  text: string;
-}
-
-export interface McpCallResult {
-  content: McpCallContent[];
-  isError: boolean;
-}
-
-/** MCP resource descriptor — `resources/list` payload entry. */
-export interface McpResourceDefinition {
-  uri: string;
-  name: string;
-  description?: string;
-  mimeType?: string;
-}
-
-/** MCP resource read result — `resources/read` payload. */
-export interface McpResourceContent {
-  uri: string;
-  mimeType?: string;
-  text?: string;
-  blob?: string; // base64
-}
-
-export interface McpReadResourceResult {
-  contents: McpResourceContent[];
-}
-
-/** MCP prompt descriptor — `prompts/list` entry. */
-export interface McpPromptDefinition {
-  name: string;
-  description?: string;
-  arguments?: Array<{ name: string; description?: string; required?: boolean }>;
-}
-
-/** MCP prompt get result — `prompts/get` payload. */
-export interface McpGetPromptResult {
-  description?: string;
-  messages: Array<{
-    role: "user" | "assistant" | "system";
-    content: McpCallContent;
-  }>;
-}
-
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
 }
 
-export class McpStdioClient {
+export class McpStdioClient implements McpClient {
   private child: ChildProcess | null = null;
   private readonly pending = new Map<number, PendingRequest>();
   private nextId = 1;
@@ -102,7 +74,7 @@ export class McpStdioClient {
     return this._initialized;
   }
 
-  async initialize(): Promise<{ protocolVersion: string; serverInfo: McpServerInfo }> {
+  async initialize(): Promise<McpInitializeResult> {
     if (this._initialized) {
       throw new Error("EMCP_INVALID_ARG: already initialized");
     }
@@ -111,7 +83,7 @@ export class McpStdioClient {
       protocolVersion: "2024-11-05",
       capabilities: { tools: {} },
       clientInfo: { name: "oni-code", version: "0.2.0" },
-    })) as { protocolVersion: string; serverInfo: McpServerInfo };
+    })) as McpInitializeResult;
     this.notify("notifications/initialized", {});
     this._initialized = true;
     return result;
