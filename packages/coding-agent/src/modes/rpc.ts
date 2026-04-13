@@ -121,6 +121,13 @@ export type RpcContext = {
     signal?: "SIGTERM" | "SIGKILL";
   }) => Promise<{ killed: boolean; reason?: string }>;
   /**
+   * S19-minimal — MCP bridge introspection. Read-only.
+   */
+  onMcpListServers?: () => Promise<{ servers: Array<{ id: string; tool_count: number }> }>;
+  onMcpListTools?: (args: { server: string }) => Promise<{
+    tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
+  }>;
+  /**
    * S18 — tool-search RPC. Routes to the deferred-tool registry; returns
    * matching schemas and promotes them onto the active tool host.
    */
@@ -725,6 +732,17 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const payload: { task_id: string; signal?: "SIGTERM" | "SIGKILL" } = { task_id };
       if (args.signal === "SIGTERM" || args.signal === "SIGKILL") payload.signal = args.signal;
       return ctx.onBashTaskKill(payload);
+    },
+    // S19-minimal — MCP bridge introspection.
+    async mcp_list_servers(_args, ctx) {
+      requireGraphHook(ctx.onMcpListServers, "mcp_list_servers");
+      return ctx.onMcpListServers();
+    },
+    async mcp_list_tools(args, ctx) {
+      requireGraphHook(ctx.onMcpListTools, "mcp_list_tools");
+      const server = typeof args.server === "string" ? args.server : "";
+      if (!server) throw new Error('"server" is required');
+      return ctx.onMcpListTools({ server });
     },
     // S18 — tool-search RPC (routes to deferred-tool registry).
     async tool_search(args, ctx) {

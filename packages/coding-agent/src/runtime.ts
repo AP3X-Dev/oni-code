@@ -288,6 +288,11 @@ export class AgentRuntime {
        */
       deferredTools?: import("./tools/deferred-registry.js").DeferredToolRegistry;
       /**
+       * S19-minimal — MCP bridge. When provided, `mcp_list_servers` and
+       * `mcp_list_tools` RPC hooks are wired.
+       */
+      mcpBridge?: import("./mcp/bridge.js").McpBridge;
+      /**
        * S09 — permission manager, used by `resume({strategy:"retry_tool"})`
        * to re-run the S05 evaluate() gate fresh (OQ-3). When absent, retry
        * skips the gate (legacy tests).
@@ -430,6 +435,11 @@ export class AgentRuntime {
   /** S18 — live tool host. Present when wired via deps (used as ToolSearch promotion target). */
   get toolHost(): import("./tool-host.js").ToolHost | undefined {
     return this.deps.toolHost;
+  }
+
+  /** S19-minimal — MCP bridge. Present when wired via deps. */
+  get mcpBridge(): import("./mcp/bridge.js").McpBridge | undefined {
+    return this.deps.mcpBridge;
   }
 
   /** S02 — working directory; default used by test_command when settings.edit.test_cwd is null. */
@@ -3643,6 +3653,22 @@ export function wireRpcContext(
     if (args.signal) opts.signal = args.signal;
     return runtime.bashRegistry.kill(args.task_id, opts);
   };
+  // S19-minimal — MCP bridge read-side hooks.
+  if (runtime.mcpBridge) {
+    const bridge = runtime.mcpBridge;
+    ctx.onMcpListServers = async () => ({ servers: bridge.listServers() });
+    ctx.onMcpListTools = async (args) => {
+      const tools = bridge.listTools(args.server);
+      return {
+        tools: tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.inputSchema,
+        })),
+      };
+    };
+  }
+
   // S18 — tool_search RPC. Only wired when both a deferred registry and a
   // tool host are present on the runtime.
   if (runtime.deferredTools && runtime.toolHost) {
