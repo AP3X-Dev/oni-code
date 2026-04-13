@@ -291,6 +291,30 @@ export class McpBridge {
     return this.elicitations.size;
   }
 
+  // ---------------------------------------------------------- Slice E — views
+
+  /** Expose the internal entry map to in-module view machinery. */
+  _getEntry(id: string): Entry | undefined {
+    return this.entries.get(id);
+  }
+
+  /**
+   * Slice E — create a read-only view that shares the parent bridge's
+   * subprocesses with a subagent's `DeferredToolRegistry`. The view
+   * registers `mcp_<server>_<tool>` handlers in the child registry
+   * that forward to the parent's client at call time. Ownership stays
+   * with the parent — `view.disconnect(id)` is a no-op at the parent
+   * level; `parent.disconnect(id)` makes child handlers return
+   * `EMCP_DISCONNECTED`.
+   *
+   * An optional `permissionCheck` gates every child tool call before
+   * the forward. Returns false → the handler surfaces
+   * `EMCP_PERMISSION_DENIED` without touching the parent.
+   */
+  view(opts: McpBridgeViewOpts): McpBridgeView {
+    return new McpBridgeView(this, opts);
+  }
+
   private handleTransportClose(id: string, _reason: string): void {
     const entry = this.entries.get(id);
     if (!entry || entry.closing) return;
@@ -475,5 +499,200 @@ export class McpBridge {
         };
       }
     };
+  }
+}
+
+// ---------------------------------------------------------- Slice E — view
+
+export type McpPermissionCheck = (args: {
+  server_id: string;
+  tool: string;
+  args: Record<string, unknown>;
+}) => Promise<boolean> | boolean;
+
+export interface McpBridgeViewOpts {
+  /**
+   * Subagent's deferred-tool registry. The view registers
+   * `mcp_<server>_<tool>` entries with handlers that forward to the
+   * parent's underlying client.
+   */
+  childDeferred: DeferredToolRegistry;
+  /**
+   * Optional permission gate evaluated before every forwarded call.
+   * Returning false (or a falsey promise) surfaces
+   * `EMCP_PERMISSION_DENIED` without touching the parent. Tagged
+   * `op: "mcp_call"` in PermissionManager terms — callers can wrap.
+   */
+  permissionCheck?: McpPermissionCheck;
+}
+
+/**
+ * Slice E — subagent-facing read-only view of an `McpBridge`. Shares
+ * the parent's subprocesses; maintains its own deferred-tool entries
+ * in a child registry. Implements the same read surface the runtime
+ * consumes (`listServers/listTools/listResources/readResource/list
+ * Prompts/getPrompt/setElicitationListener/resolveElicitation`) so
+ * drop-in substitution at `runtime.mcpBridge` works without special-
+ * casing for subagents.
+ */
+export class McpBridgeView {
+  private readonly ownedNames: string[] = [];
+
+  constructor(
+    private readonly parent: McpBridge,
+    private readonly opts: McpBridgeViewOpts,
+  ) {
+    this.syncTools();
+  }
+
+  /**
+   * Register (or re-register) every tool currently known to the parent
+   * into the child's deferred registry. Idempotent: skips names
+   * already present. Callers re-run after the parent auto-reconnects
+   * so new tools flow through — for now, the factory invokes only at
+   * child creation.
+   */
+  syncTools(): void {
+    for (const serverSpec of this.parent.listServers()) {
+      for (const tool of this.parent.listTools(serverSpec.id)) {
+        const fqn = `mcp_${serverSpec.id}_${tool.name}`;
+        if (this.opts.childDeferred.has(fqn)) continue;
+        this.opts.childDeferred.add({
+          name: fqn,
+          description: tool.description,
+          parameters: tool.inputSchema,
+          handler: this.makeChildHandler(serverSpec.id, tool.name),
+          tags: ["mcp", serverSpec.id, "view"],
+        });
+        this.ownedNames.push(fqn);
+      }
+    }
+  }
+
+  private makeChildHandler(serverId: string, toolName: string) {
+    return async (
+      args: Record<string, unknown>,
+    ): Promise<import("../tools/read.js").CoreToolResult> => {
+      const fqn = `mcp_${serverId}_${toolName}`;
+      // SC-4 — permission gate. Denied calls never touch the parent.
+      if (this.opts.permissionCheck) {
+        let ok: boolean;
+        try {
+          ok = await this.opts.permissionCheck({ server_id: serverId, tool: toolName, args });
+        } catch (e) {
+          const msg = `EMCP_PERMISSION_ERROR: ${(e as Error).message ?? String(e)}`;
+          return { tool_name: fqn, success: false, output: msg, error: msg, class: "recoverable" };
+        }
+        if (!ok) {
+          const msg = `EMCP_PERMISSION_DENIED: ${serverId}/${toolName}`;
+          return { tool_name: fqn, success: false, output: msg, error: msg, class: "recoverable" };
+        }
+      }
+      const entry = this.parent._getEntry(serverId);
+      if (!entry || !entry.connected) {
+        const msg = `EMCP_DISCONNECTED: ${serverId}`;
+        return { tool_name: fqn, success: false, output: msg, error: msg, class: "recoverable" };
+      }
+      try {
+        const res = await entry.client.callTool(toolName, args);
+        const text = res.content.map((c) => c.text).join("");
+        return {
+          tool_name: fqn,
+          success: !res.isError,
+          output: text,
+          class: res.isError ? "recoverable" : "ok",
+          ...(res.isError ? { error: text } : {}),
+        };
+      } catch (e) {
+        const msg = (e as Error).message ?? String(e);
+        return { tool_name: fqn, success: false, output: msg, error: msg, class: "recoverable" };
+      }
+    };
+  }
+
+  // ------------------------ Read passthroughs (forward to parent) ---------
+
+  listServers(): Array<{ id: string; tool_count: number }> {
+    return this.parent.listServers();
+  }
+
+  listTools(id: string): McpToolDefinition[] {
+    return this.parent.listTools(id);
+  }
+
+  async listResources(id: string): Promise<McpResourceDefinition[]> {
+    return this.parent.listResources(id);
+  }
+
+  async readResource(id: string, uri: string): Promise<McpReadResourceResult> {
+    return this.parent.readResource(id, uri);
+  }
+
+  async listPrompts(id: string): Promise<McpPromptDefinition[]> {
+    return this.parent.listPrompts(id);
+  }
+
+  async getPrompt(
+    id: string,
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<McpGetPromptResult> {
+    return this.parent.getPrompt(id, name, args);
+  }
+
+  /**
+   * Elicitation forwards to the parent's registry. Subagents don't run
+   * their own elicitation UI — the parent answers. Setting the
+   * listener here overwrites the parent's, which may not be what a
+   * nested runtime wants; callers prefer to set the listener on the
+   * parent directly.
+   */
+  setElicitationListener(
+    cb: ((event: ElicitationPromptEvent) => void) | null,
+  ): void {
+    this.parent.setElicitationListener(cb);
+  }
+
+  resolveElicitation(
+    prompt_id: string,
+    response: unknown,
+  ): { ok: true } | { error: "unknown_prompt_id" } {
+    return this.parent.resolveElicitation(prompt_id, response);
+  }
+
+  pendingElicitationCount(): number {
+    return this.parent.pendingElicitationCount();
+  }
+
+  // ------------------------ Ownership-respecting disconnect/close ---------
+
+  /**
+   * SC-2 — subagent-scoped disconnect. Removes the view's child
+   * deferred entries for `id` only; does NOT tear down the parent's
+   * subprocess. Subsequent `parent.listTools(id)` still returns the
+   * tools.
+   */
+  async disconnect(id: string): Promise<void> {
+    const prefix = `mcp_${id}_`;
+    const toDelete = this.ownedNames.filter((n) => n.startsWith(prefix));
+    for (const n of toDelete) this.opts.childDeferred.delete(n);
+    for (let i = this.ownedNames.length - 1; i >= 0; i--) {
+      if (this.ownedNames[i]!.startsWith(prefix)) this.ownedNames.splice(i, 1);
+    }
+  }
+
+  /**
+   * Clear every child entry the view owns. Parent subprocesses are
+   * untouched — call `parent.close()` or `parent.disconnect(id)`
+   * to tear those down.
+   */
+  async close(): Promise<void> {
+    for (const n of this.ownedNames) this.opts.childDeferred.delete(n);
+    this.ownedNames.length = 0;
+  }
+
+  /** Number of deferred entries currently owned by this view. */
+  ownedToolCount(): number {
+    return this.ownedNames.length;
   }
 }
