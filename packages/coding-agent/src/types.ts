@@ -453,6 +453,10 @@ export type Settings = {
   // configured server's binary is missing on `$PATH`.
   lsp: LspSettings;
 
+  // S16 — web tools. Governs `WebFetch` / `WebSearch`. Disabled by default
+  // (`enabled: false`); tools are not registered unless opted in.
+  web: WebSettings;
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -1058,6 +1062,61 @@ export interface LspSymbol {
   kind: string;
   location: LspLocation;
   container_name?: string;
+}
+
+// ---------------------------------------------------------------------------
+// S16 — Web Tools
+// ---------------------------------------------------------------------------
+
+/** S16 — supported built-in search providers. `"none"` disables the tool. */
+export type WebSearchProviderKind = "brave" | "duckduckgo_html" | "none";
+
+/** S16 — canonical shape returned by every WebSearchProvider + the tool. */
+export interface WebSearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+  published?: string;
+  rank: number;
+}
+
+/** S16 — canonical shape returned by `fetchUrl` / the `WebFetch` tool. */
+export interface WebFetchResult {
+  content: string;
+  status: number;
+  final_url: string;
+  content_type: string;
+  truncated: boolean;
+  bytes_read: number;
+}
+
+/**
+ * S16 — `settings.web` subtree. Disabled by default. All tools gate on
+ * `enabled === true`. Canonical values live in `src/defaults.ts`.
+ */
+export interface WebSettings {
+  /** Gate — when false, WebFetch / WebSearch tools are not registered. */
+  enabled: boolean;
+  /** Per-request deadline (ms). Callers can override per-call up to hard cap. */
+  default_fetch_timeout_ms: number;
+  /** Hard ceiling — caller override cannot exceed this. */
+  hard_fetch_timeout_ms: number;
+  /** Default byte cap on converted body. */
+  default_max_bytes: number;
+  /** Hard ceiling on converted body; over → EWEB_TOO_LARGE. */
+  hard_max_bytes: number;
+  /** Schemes allowed by the cheap pre-sieve. Lowercase, no trailing colon. */
+  allowed_schemes: string[];
+  /** User-Agent header on every request. */
+  user_agent: string;
+  /** Search subtree. */
+  search: {
+    provider: WebSearchProviderKind;
+    default_limit: number;
+    hard_limit: number;
+    brave_api_key?: string;
+    duckduckgo_region?: string;
+  };
 }
 
 // ---------------------------------------------------------------------------
