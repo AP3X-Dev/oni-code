@@ -51,6 +51,15 @@ export type BuildSystemPromptInput = {
     failed: number;
     cancelled: number;
   };
+  /**
+   * S12-minimal — agent role surfaced from `state.agent_role`. When
+   * `"subagent"`, the builder injects the "Subagent Context" banner so the
+   * model knows it was spawned by a parent. `"coordinator"` deferred to
+   * S13/S14 (kept in the enum so consumers don't need to type-guard).
+   */
+  agentRole?: "root" | "subagent" | "coordinator";
+  /** S12-minimal — parent_agent_id surfaced in the banner when known. */
+  parentAgentId?: string | null;
 };
 
 async function readIfExists(path: string): Promise<string | undefined> {
@@ -220,6 +229,21 @@ export async function buildSystemPrompt(input: BuildSystemPromptInput): Promise<
   // Step 10: tool-use guidelines.
   const toolBlock = renderToolBlock(input.tools);
   if (toolBlock) parts.push(toolBlock);
+
+  // Step 10a2 (S12-minimal): subagent banner. When `agent_role === "subagent"`,
+  // inject the "Subagent Context" section so the model knows it was spawned
+  // by a parent. `parent_agent_id` surfaces when known. Coordinator banner
+  // deferred to S13/S14.
+  if (input.agentRole === "subagent") {
+    const parent = input.parentAgentId ?? "parent";
+    parts.push(
+      [
+        "## Subagent Context",
+        "",
+        `You are a subagent spawned by ${parent}. Your tool allowlist may be narrower than the parent's. Complete the task you were spawned for and return a concise summary via your final assistant message. Do not spawn subagents yourself unless SpawnSubagent is in your allowlist.`,
+      ].join("\n"),
+    );
+  }
 
   // Step 10b (S10): plan-mode banner.
   if (input.planModeActive === true) {
