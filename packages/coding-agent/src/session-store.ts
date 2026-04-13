@@ -2,7 +2,13 @@ import { dirname } from "node:path";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
-import type { SessionEntry, SessionEntryKind, SessionMeta } from "./types.js";
+import type {
+  InterruptedTurnReport,
+  QueuedItem,
+  SessionEntry,
+  SessionEntryKind,
+  SessionMeta,
+} from "./types.js";
 
 export type SessionCreateInput = {
   id?: string;
@@ -225,14 +231,18 @@ export class SessionStore {
     };
   }
 
-  /** All entries for a thread, oldest-first. */
+  /** All entries for a thread, oldest-first (insertion order via rowid). */
   entries(thread_id: string): SessionEntry[] {
+    // S09 — order by rowid so same-millisecond inserts remain in insertion
+    // order. Previously ORDER BY created_at ASC, id ASC which scrambled
+    // within-millisecond inserts (uuid tie-break). All downstream code
+    // (tree traversal, detection, queue helpers) depends on insertion order.
     const rows = this.db
       .prepare(
         `SELECT id, thread_id, parent_id, kind, payload_json, created_at
            FROM session_entries
           WHERE thread_id = ?
-          ORDER BY created_at ASC, id ASC`,
+          ORDER BY rowid ASC`,
       )
       .all(thread_id) as EntryRow[];
     return rows.map(rowToEntry);
@@ -408,5 +418,282 @@ export class SessionStore {
       .prepare(`SELECT leaf_entry_id FROM sessions WHERE id = ?`)
       .get(thread_id) as { leaf_entry_id: string | null } | undefined;
     return row?.leaf_entry_id ?? null;
+  }
+
+  // ------------------------------------------------------------------- S09 --
+
+  /**
+   * S09 — enumerate every known thread id. Used by
+   * `detectInterruptedTurns({})` (no thread_id = scan all threads).
+   */
+  listThreadIds(): string[] {
+    const rows = this.db
+      .prepare(`SELECT id FROM sessions ORDER BY created_at ASC, id ASC`)
+      .all() as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * S09 — active queue state for a thread, reconstructed from the append-only
+   * `queue_enqueue` / `queue_drain` entries. Active = enqueued minus drained
+   * by `item_id`, preserving enqueue order.
+   */
+  getActiveQueue(
+    thread_id: string,
+    queue: "steering" | "follow_up",
+  ): QueuedItem[] {
+    // Use rowid ordering so insertion order is preserved even when multiple
+    // entries share a created_at millisecond (uuid tie-break in `entries()`
+    // scrambles order within-millisecond).
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, parent_id, kind, payload_json, created_at
+           FROM session_entries
+          WHERE thread_id = ? AND (kind = 'queue_enqueue' OR kind = 'queue_drain')
+          ORDER BY rowid ASC`,
+      )
+      .all(thread_id) as EntryRow[];
+    const entries = rows.map(rowToEntry);
+    const enqueued = new Map<string, QueuedItem>();
+    const drained = new Set<string>();
+    for (const e of entries) {
+      if (e.kind === "queue_enqueue") {
+        if (e.payload.queue !== queue) continue;
+        const id = typeof e.payload.item_id === "string" ? e.payload.item_id : "";
+        const text = typeof e.payload.text === "string" ? e.payload.text : "";
+        if (!id) continue;
+        const enqueued_at =
+          typeof e.payload.enqueued_at === "number"
+            ? (e.payload.enqueued_at as number)
+            : e.created_at;
+        // Insertion order into Map preserves first-enqueue order.
+        if (!enqueued.has(id)) {
+          enqueued.set(id, { id, text, enqueued_at });
+        }
+      } else if (e.kind === "queue_drain") {
+        if (e.payload.queue !== queue) continue;
+        const ids = Array.isArray(e.payload.drained_item_ids)
+          ? (e.payload.drained_item_ids as unknown[])
+          : [];
+        for (const id of ids) {
+          if (typeof id === "string") drained.add(id);
+        }
+      }
+    }
+    const out: QueuedItem[] = [];
+    for (const [id, item] of enqueued) {
+      if (!drained.has(id)) out.push(item);
+    }
+    return out;
+  }
+
+  /**
+   * S09 — most-recent `checkpoint` SessionEntry for a thread, or null when
+   * no checkpoint has been written yet.
+   */
+  getLastCheckpoint(thread_id: string): SessionEntry | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, thread_id, parent_id, kind, payload_json, created_at
+           FROM session_entries
+          WHERE thread_id = ? AND kind = 'checkpoint'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1`,
+      )
+      .get(thread_id) as EntryRow | undefined;
+    return row ? rowToEntry(row) : null;
+  }
+
+  /**
+   * S09 — lookup a past `tool_call` (persisted inside a `message` entry
+   * whose payload.content is an array carrying a `tool_use` block) by its
+   * `tool_use_id`. Returns the original SessionEntry so resume's
+   * `retry_tool` strategy can re-extract `name` + `input` for re-invocation.
+   */
+  getToolCallByUseId(thread_id: string, tool_use_id: string): SessionEntry | null {
+    const entries = this.entries(thread_id);
+    for (const e of entries) {
+      if (e.kind !== "message") continue;
+      const content = e.payload.content;
+      if (!Array.isArray(content)) continue;
+      for (const block of content) {
+        if (
+          block &&
+          typeof block === "object" &&
+          (block as Record<string, unknown>).type === "tool_use" &&
+          (block as Record<string, unknown>).id === tool_use_id
+        ) {
+          return e;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * S09 — scan threads for orphan tool_calls without a matching tool_result
+   * inside the most recent turn. A turn is bounded by the most recent
+   * `custom {type:"turn_start"}` SessionEntry; if the turn has a subsequent
+   * `halt` or `custom {type:"turn_end"}`, it is considered terminated and
+   * skipped. Multi-orphan turns get `multi_orphan: true` and the caller is
+   * expected to surface `EINTERRUPTED_MULTI_ORPHAN`.
+   */
+  detectInterruptedTurns(opts: { thread_id?: string } = {}): InterruptedTurnReport[] {
+    const threads = opts.thread_id ? [opts.thread_id] : this.listThreadIds();
+    const out: InterruptedTurnReport[] = [];
+    for (const tid of threads) {
+      const entries = this.entries(tid);
+      // Find the most recent `turn_start` index.
+      let turnStartIdx = -1;
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const e = entries[i];
+        if (!e) continue;
+        if (
+          e.kind === "custom" &&
+          (e.payload as Record<string, unknown>).type === "turn_start"
+        ) {
+          turnStartIdx = i;
+          break;
+        }
+      }
+      if (turnStartIdx === -1) continue;
+      const turnEntries = entries.slice(turnStartIdx);
+      // Terminated? turn_end or halt after turn_start = clean termination.
+      const terminated = turnEntries.some(
+        (e) =>
+          e.kind === "halt" ||
+          (e.kind === "custom" &&
+            (e.payload as Record<string, unknown>).type === "turn_end"),
+      );
+      if (terminated) continue;
+
+      // Collect tool_use calls + tool_result ids within the turn.
+      type CallInfo = {
+        id: string;
+        name: string;
+        args: Record<string, unknown> | undefined;
+      };
+      const calls: CallInfo[] = [];
+      const results = new Set<string>();
+      for (const e of turnEntries) {
+        if (e.kind !== "message") continue;
+        const content = e.payload.content;
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (!block || typeof block !== "object") continue;
+            const b = block as Record<string, unknown>;
+            if (b.type === "tool_use" && typeof b.id === "string") {
+              calls.push({
+                id: b.id,
+                name: typeof b.name === "string" ? b.name : "",
+                args:
+                  typeof b.input === "object" && b.input !== null
+                    ? (b.input as Record<string, unknown>)
+                    : undefined,
+              });
+            } else if (b.type === "tool_result" && typeof b.tool_use_id === "string") {
+              results.add(b.tool_use_id);
+            }
+          }
+        } else if (typeof content === "string") {
+          // Tool-role message persisted with `tool_call_id` field (tool-executor path).
+          const toolCallId = (e.payload as Record<string, unknown>).tool_call_id;
+          if (typeof toolCallId === "string" && (e.payload as Record<string, unknown>).role === "tool") {
+            results.add(toolCallId);
+          }
+        }
+      }
+      const orphans = calls.filter((c) => !results.has(c.id));
+      if (orphans.length === 0) continue;
+
+      // Extract agent_id + turn_index from the turn_start payload if present.
+      const turnStartEntry = entries[turnStartIdx]!;
+      const tsPayload = turnStartEntry.payload as Record<string, unknown>;
+      const agent_id =
+        (typeof tsPayload.agent_id === "string" && tsPayload.agent_id) ||
+        this._mostRecentAgentId(turnEntries) ||
+        "";
+      const turn_index =
+        typeof tsPayload.turn_index === "number" ? (tsPayload.turn_index as number) : 0;
+
+      const lastCheckpoint = this.getLastCheckpoint(tid);
+      const last_checkpoint_at =
+        lastCheckpoint &&
+        typeof (lastCheckpoint.payload as Record<string, unknown>).created_at === "number"
+          ? ((lastCheckpoint.payload as Record<string, unknown>).created_at as number)
+          : lastCheckpoint?.created_at ?? null;
+
+      // Enqueued-since-last-checkpoint: walk entries AFTER the checkpoint
+      // (or from the start) and collect queue_enqueue items whose ids are not
+      // yet drained.
+      const sinceIdx = lastCheckpoint
+        ? entries.findIndex((e) => e.id === lastCheckpoint.id) + 1
+        : 0;
+      const afterCheckpoint = entries.slice(sinceIdx);
+      const draftEnq = new Map<string, QueuedItem>();
+      const draftDrained = new Set<string>();
+      for (const e of afterCheckpoint) {
+        if (e.kind === "queue_enqueue") {
+          const id = typeof e.payload.item_id === "string" ? e.payload.item_id : "";
+          if (!id) continue;
+          const text = typeof e.payload.text === "string" ? e.payload.text : "";
+          const enqueued_at =
+            typeof e.payload.enqueued_at === "number"
+              ? (e.payload.enqueued_at as number)
+              : e.created_at;
+          if (!draftEnq.has(id)) draftEnq.set(id, { id, text, enqueued_at });
+        } else if (e.kind === "queue_drain") {
+          const ids = Array.isArray(e.payload.drained_item_ids)
+            ? (e.payload.drained_item_ids as unknown[])
+            : [];
+          for (const id of ids) if (typeof id === "string") draftDrained.add(id);
+        }
+      }
+      const enqueued_messages_since_checkpoint: QueuedItem[] = [];
+      for (const [id, item] of draftEnq) {
+        if (!draftDrained.has(id)) enqueued_messages_since_checkpoint.push(item);
+      }
+
+      if (orphans.length > 1) {
+        const first = orphans[0]!;
+        out.push({
+          thread_id: tid,
+          agent_id,
+          turn_index,
+          orphan_tool_call_id: first.id,
+          orphan_tool_name: first.name,
+          ...(first.args !== undefined ? { orphan_tool_args: first.args } : {}),
+          last_checkpoint_id: lastCheckpoint?.id ?? null,
+          last_checkpoint_at,
+          enqueued_messages_since_checkpoint,
+          multi_orphan: true,
+        });
+        continue;
+      }
+      const orphan = orphans[0]!;
+      out.push({
+        thread_id: tid,
+        agent_id,
+        turn_index,
+        orphan_tool_call_id: orphan.id,
+        orphan_tool_name: orphan.name,
+        ...(orphan.args !== undefined ? { orphan_tool_args: orphan.args } : {}),
+        last_checkpoint_id: lastCheckpoint?.id ?? null,
+        last_checkpoint_at,
+        enqueued_messages_since_checkpoint,
+      });
+    }
+    return out;
+  }
+
+  /** Best-effort: walk turn entries newest-first to find a message carrying agent_id. */
+  private _mostRecentAgentId(turnEntries: SessionEntry[]): string | null {
+    for (let i = turnEntries.length - 1; i >= 0; i--) {
+      const e = turnEntries[i];
+      if (!e) continue;
+      const aid = (e.payload as Record<string, unknown>).agent_id;
+      if (typeof aid === "string" && aid.length > 0) return aid;
+    }
+    return null;
   }
 }
