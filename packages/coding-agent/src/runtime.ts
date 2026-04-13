@@ -1,6 +1,6 @@
 import type { ONICheckpointer } from "@oni.bot/core";
 import { humanMessage } from "@oni.bot/core/messages";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { CodingAgentState } from "./state.js";
 import type { RpcContext, RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
@@ -1370,7 +1370,6 @@ function computeStateHash(subset: {
     skill_depth: subset.skill_depth,
     turn_count: subset.turn_count,
   };
-  const { createHash } = require("node:crypto") as typeof import("node:crypto");
   return createHash("sha256").update(JSON.stringify(ordered)).digest("hex");
 }
 
