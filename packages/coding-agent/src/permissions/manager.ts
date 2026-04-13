@@ -76,7 +76,34 @@ export interface PermissionManager {
   setMode(mode: PermissionMode): { previous_mode: PermissionMode; mode: PermissionMode };
   getMode(): PermissionMode;
   snapshot(): { mode: PermissionMode; rules: Rule[] };
+  /**
+   * S12a — produce a new PermissionManager scoped for a subagent. The returned
+   * manager shares no mutable state with `this`:
+   *   - `patch.settings` becomes the child's getSettings source.
+   *   - `patch.rules_patch` (if any) is installed in a fresh `spawn` bucket.
+   *   - Parent's snapshot of `cli` / `spawn` / `managed` / `builtin` rules is
+   *     deep-copied so the child inherits ambient authority rules; its
+   *     mutations do not bleed back.
+   *   - `patch.mode_override` becomes the child's starting mode and must be
+   *     equal-or-stricter than the parent's current mode under the strictness
+   *     order `allow < auto < interactive < plan < deny`. Widening throws
+   *     `Error("EPERMISSION_ESCALATION: ...")`.
+   */
+  fork(patch: {
+    settings: Settings;
+    mode_override?: PermissionMode;
+    rules_patch?: Rule[];
+  }): PermissionManager;
 }
+
+/** Strictness rank; larger = stricter. Used by `fork` for narrowing check. */
+const MODE_RANK: Record<PermissionMode, number> = {
+  allow: 0,
+  auto: 1,
+  interactive: 2,
+  plan: 3,
+  deny: 4,
+};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -84,6 +111,7 @@ export interface PermissionManager {
 
 const SOURCE_ORDER: RuleSource[] = [
   "cli",
+  "spawn",
   "local",
   "project",
   "user",
@@ -108,6 +136,7 @@ export function createPermissionManager(opts: PermissionManagerOpts): Permission
   // Per-source buckets. Mutable only for `local`; others are frozen at construction.
   const buckets: Record<RuleSource, Rule[]> = {
     cli: [],
+    spawn: [],
     local: [],
     project: [],
     user: [],
@@ -381,6 +410,71 @@ export function createPermissionManager(opts: PermissionManagerOpts): Permission
       const rules: Rule[] = [];
       for (const s of SOURCE_ORDER) rules.push(...buckets[s]);
       return { mode, rules };
+    },
+    fork(patch: {
+      settings: Settings;
+      mode_override?: PermissionMode;
+      rules_patch?: Rule[];
+    }): PermissionManager {
+      const parentMode = mode;
+      const targetMode: PermissionMode =
+        patch.mode_override ?? patch.settings.permissions?.mode ?? parentMode;
+      // Narrowing-only check. allow < auto < interactive < plan < deny.
+      if (MODE_RANK[targetMode] < MODE_RANK[parentMode]) {
+        throw new Error(
+          `EPERMISSION_ESCALATION: subagent mode "${targetMode}" widens parent "${parentMode}"`,
+        );
+      }
+      // Freeze ambient bucket snapshots so child can't mutate parent state.
+      const inheritedBuiltin: Rule[] = buckets.builtin.map((r) => ({ ...r }));
+      const inheritedManaged: Rule[] = buckets.managed.map((r) => ({ ...r }));
+      const inheritedCli: Rule[] = buckets.cli.map((r) => ({ ...r }));
+      const inheritedSpawn: Rule[] = buckets.spawn.map((r) => ({ ...r }));
+      const inheritedProject: Rule[] = buckets.project.map((r) => ({ ...r }));
+      const inheritedUser: Rule[] = buckets.user.map((r) => ({ ...r }));
+
+      // Child settings snapshot — child uses own getSettings, so we only
+      // need a starter. We do NOT want the child's settings.permissions.rules
+      // to re-seed project bucket (it would double with inheritedProject).
+      // Build a local child settings shim that strips permissions.rules.
+      const childSettingsShim: Settings = {
+        ...patch.settings,
+        permissions: {
+          ...(patch.settings.permissions ?? {}),
+          mode: targetMode,
+          rules: [],
+        },
+      };
+
+      const childRulesPatch = (patch.rules_patch ?? []).map((r) => ({
+        ...r,
+        source: "spawn" as const,
+        id: r.id ?? randomUUID(),
+      }));
+
+      const child = createPermissionManager({
+        getSettings: () => childSettingsShim,
+        writeLocalRule: opts.writeLocalRule,
+        removeLocalRule: opts.removeLocalRule,
+        readLocalRules: () => [],
+        ...(opts.emit ? { emit: opts.emit } : {}),
+        ...(opts.registerPendingPrompt
+          ? { registerPendingPrompt: opts.registerPendingPrompt }
+          : {}),
+        ...(opts.bashSafety ? { bashSafety: opts.bashSafety } : {}),
+        // Seed the union of inherited ambient authority + the spawn patch.
+        seedBuiltinRules: [
+          ...inheritedCli,
+          ...inheritedSpawn,
+          ...childRulesPatch,
+          ...inheritedProject,
+          ...inheritedUser,
+          ...inheritedManaged,
+          ...inheritedBuiltin,
+        ],
+      });
+      child.setMode(targetMode);
+      return child;
     },
   };
 }

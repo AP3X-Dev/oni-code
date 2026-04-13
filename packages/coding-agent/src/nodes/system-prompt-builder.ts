@@ -104,6 +104,12 @@ export function makeSystemPromptBuilderNode(deps: SystemPromptBuilderDeps): Node
       ...(activeTaskCount > 0
         ? { activeTaskCount, activeTaskBreakdown }
         : {}),
+      // S12-minimal — agent_role + parent_agent_id surface the subagent
+      // banner in `buildSystemPrompt` and factor the cache key.
+      agentRole: state.agent_role,
+      ...(state.parent_agent_id !== null && state.parent_agent_id !== undefined
+        ? { parentAgentId: state.parent_agent_id }
+        : {}),
     };
     const system = deps.cache
       ? await deps.cache.get(buildInput, buildSystemPrompt)

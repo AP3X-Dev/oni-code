@@ -67,8 +67,16 @@ export type ToolResult =
 // Permissions (S05)
 // ---------------------------------------------------------------------------
 
-/** Where a rule was loaded from. Evaluation walks these in the listed order. */
-export type RuleSource = "cli" | "local" | "project" | "user" | "managed" | "builtin";
+/**
+ * Where a rule was loaded from. Evaluation walks these in the listed order.
+ *
+ * S12a — `"spawn"` is added for subagent forks: `PermissionManager.fork`
+ * appends `rules_patch` into a dedicated `spawn` bucket that sits between
+ * `cli` and `local` in precedence. Spawn rules cannot widen parent scope
+ * (enforced by `fork` — mode narrowing only; appended rules may only add
+ * constraints, effect evaluation already honors first-match-wins).
+ */
+export type RuleSource = "cli" | "spawn" | "local" | "project" | "user" | "managed" | "builtin";
 
 /** Permission mode set on `settings.permissions.mode`. */
 export type PermissionMode = "auto" | "interactive" | "plan" | "deny" | "allow";
@@ -420,6 +428,13 @@ export type Settings = {
   // when disabled, tools not registered and runtime methods throw.
   tasks: TasksSettings;
 
+  // S12 — subagent foundation. Governs SpawnSubagent + related tools, the
+  // subagent runtime surface, worktree execution, and lineage caps. When
+  // `enabled: false`, subagent tools are not registered and
+  // `runtime.spawnSubagent` throws. Multi-agent swarm work (S13+) layers on
+  // top of this.
+  subagent: SubagentSettings;
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -501,7 +516,18 @@ export type SessionEntryKind =
   // per mutation. Reconstruction walks the chain to rebuild the active-task Map
   // on `setThreadId`.
   | "task_create"
-  | "task_update";
+  | "task_update"
+  // S12 — subagent foundation. `thread_create` links a new thread to its
+  // parent and carries `agent_id`/`parent_agent_id`/`agent_role`; it is
+  // appended to the parent thread at spawn time, not to the new thread.
+  // `subagent_spawn` / `subagent_message` / `subagent_end` / `subagent_aborted`
+  // record lifecycle; all live on the parent thread so a parent-thread scan
+  // reconstructs the full subagent tree on crash-resume.
+  | "thread_create"
+  | "subagent_spawn"
+  | "subagent_message"
+  | "subagent_end"
+  | "subagent_aborted";
 
 // ---------------------------------------------------------------------------
 // S10 — Plan mode
@@ -610,6 +636,144 @@ export type SessionEntry = {
   payload: Record<string, unknown>;
   created_at: number;
 };
+
+// ---------------------------------------------------------------------------
+// S12 — Subagents (SpawnSubagent / SendMessage / lineage walk / worktree)
+// ---------------------------------------------------------------------------
+
+/**
+ * S12 — observable lifecycle states for a spawned subagent. Terminal set:
+ * completed | failed | aborted. `backgrounded` means a sync-mode spawn hit
+ * its auto-background timer; the subagent continues running and its events
+ * continue bubbling — only the parent tool call returned.
+ * `waiting_for_message` is reserved for the SendMessage stall path.
+ */
+export type SubagentStatus =
+  | "running"
+  | "backgrounded"
+  | "waiting_for_message"
+  | "completed"
+  | "failed"
+  | "aborted";
+
+/**
+ * S12 — how the subagent runtime is executed relative to the parent turn.
+ * `sync` blocks the parent turn (racing against `auto_background_after_ms`);
+ * `async` returns immediately; `worktree` runs in a `git worktree` cwd so
+ * file mutations are isolated from the parent's tree.
+ */
+export type SubagentExecutionMode = "sync" | "async" | "worktree";
+
+/**
+ * S12 — halt reason propagated from the subagent runtime's terminal event.
+ * Mirrors the runtime's existing turn-halt vocabulary; listed as a narrow
+ * string alias to stay forward-compatible with S13/S14 extensions.
+ */
+export type HaltReason = string;
+
+/**
+ * S12 — handle describing one subagent. Stored in-memory in
+ * `runtime._subagents`; also reconstructable from SessionStore on
+ * crash-resume by walking `subagent_spawn` / `subagent_end` entries on the
+ * parent thread.
+ */
+export interface SubagentHandle {
+  subagent_id: string;
+  subagent_thread_id: string;
+  agent_role: "subagent" | "coordinator";
+  parent_agent_id: string;
+  parent_thread_id: string;
+  execution_mode: SubagentExecutionMode;
+  worktree_path?: string;
+  status: SubagentStatus;
+  /** ISO-8601. */
+  started_at: string;
+  /** ISO-8601; updated on every bubbled event. */
+  last_event_at?: string;
+  halt_reason?: HaltReason;
+  /** Populated on completion if the subagent produced a final assistant message. */
+  summary?: string;
+  task_id?: string;
+  metadata: Record<string, unknown>;
+  /** Set when reconstructed from SessionStore without a matching end entry. */
+  needs_resume?: boolean;
+}
+
+/**
+ * S12 — arguments accepted by `runtime.spawnSubagent` + the SpawnSubagent
+ * tool + the `spawn_subagent` RPC. `prompt` is the initial user-level
+ * message; the rest narrow scope or alter execution.
+ */
+export interface SpawnSubagentArgs {
+  agent_role?: "subagent" | "coordinator";
+  prompt: string;
+  system_prompt?: string;
+  model?: string;
+  /**
+   * Must be a subset of the parent's live tool set. Spawning with a tool the
+   * parent does not have returns `EAGENT_TOOLS_ESCALATION`. The default
+   * inherits the parent's set minus `settings.subagent.strip_tools_by_default`.
+   */
+  tool_allowlist?: string[];
+  /**
+   * Narrowing only. `allow < auto < interactive < plan < deny`; spawning with
+   * a laxer mode than the parent returns `EPERMISSION_ESCALATION`.
+   */
+  permission_mode?: PermissionMode;
+  /**
+   * Appended to the parent's effective rules at source "spawn" precedence
+   * (S05 rule-source ordering). Additive only.
+   */
+  permission_rules_patch?: Rule[];
+  execution_mode?: SubagentExecutionMode;
+  /** Relative to parent cwd; required when `execution_mode === "worktree"`. */
+  worktree_path?: string;
+  /** Overall cap; sync mode additionally caps at 900_000ms. */
+  timeout_ms?: number;
+  /**
+   * Sync-mode auto-background timer. Null disables (sync blocks to
+   * completion or hard timeout). Defaults to `settings.subagent.default_auto_background_ms`.
+   */
+  auto_background_after_ms?: number | null;
+  metadata?: Record<string, unknown>;
+  /** Optional link to an S11 TaskRecord. */
+  task_id?: string;
+}
+
+/**
+ * S12 — settings subtree. All additive; canonical values live in
+ * `src/defaults.ts`. `strip_tools_by_default` is the default-narrowing set
+ * applied to any spawn that does not supply an explicit `tool_allowlist`.
+ * `inherit_hooks` and `inherit_permissions` control fork semantics on
+ * `HooksEngine` / `PermissionManager`.
+ */
+export interface SubagentSettings {
+  /** When false, subagent tools are not registered and runtime methods throw. */
+  enabled: boolean;
+  /** Per-parent cap; 6th concurrent direct spawn returns `ESUBAGENT_CAP`. */
+  max_concurrent_direct: number;
+  /** Depth of parent→sub chain (parent=1); deeper spawns return `ESUBAGENT_DEPTH`. */
+  max_lineage_depth: number;
+  default_timeout_ms: number;
+  /** Sync-mode auto-background threshold in ms; CC-9 parity default 15_000. */
+  default_auto_background_ms: number;
+  /** Max wait when SendMessage is called with `wait: true`. */
+  send_message_wait_ms: number;
+  /** When true, `HooksEngine.fork()` is called with `inherit: true`. */
+  inherit_hooks: boolean;
+  /** When true, subagent permission manager inherits parent rules. */
+  inherit_permissions: boolean;
+  /**
+   * Default-strip set applied when the caller omits `tool_allowlist`.
+   * Default: `["SpawnSubagent", "EnterPlanMode", "ExitPlanMode"]` —
+   * recursive spawn and plan-mode meta-tools require explicit opt-in.
+   */
+  strip_tools_by_default: string[];
+  /** Relative to parent cwd; default `.oni/worktrees`. */
+  worktree_base_path: string;
+  /** Reserved for S13 merge-semantics slice; default false. */
+  worktree_auto_prune_on_merge: boolean;
+}
 
 // ---------------------------------------------------------------------------
 // S09 — queue durability + interrupted-turn resume

@@ -184,6 +184,20 @@ export type CodingAgentState = {
    * transition so UIs can render counters without reconstructing the map.
    */
   task_counts: TaskCounts;
+  /**
+   * S12 — count of direct children subagents with non-terminal status
+   * (`running`, `backgrounded`, `waiting_for_message`). Emitted by the
+   * runtime on every spawn / terminal transition so UIs can render live
+   * swarm counts without walking the subagents map.
+   */
+  subagents_running: number;
+  /**
+   * S12 — total direct children subagents spawned on the current thread
+   * (running or terminal). Monotonically increasing per-thread. Separate
+   * from `subagents_running` so UIs can distinguish "currently active"
+   * from "spawned so far this session".
+   */
+  subagents_total: number;
 };
 
 /**
@@ -225,4 +239,6 @@ export const codingAgentChannels = {
     failed: 0,
     cancelled: 0,
   })),
+  subagents_running: lastValue<number>(() => 0),
+  subagents_total: lastValue<number>(() => 0),
 };

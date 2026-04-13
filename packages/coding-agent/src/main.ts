@@ -9,6 +9,7 @@ import { getConfig } from "./config.js";
 import { flattenRegistry, readModelsConfig, mergeProviderRegistries } from "./providers.js";
 import { ToolHost } from "./tool-host.js";
 import { registerBuiltinTools } from "./tools/index.js";
+import { createSubagentFactory } from "./subagent/factory.js";
 import { compileCodingAgentGraph } from "./graph.js";
 import { AgentRuntime, wireRpcContext } from "./runtime.js";
 import { createRpcHandlers, runRpcServer, type RpcContext, type RpcEvent } from "./modes/rpc.js";
@@ -414,6 +415,9 @@ async function runPrintTurn(
     // S11 — task-tracking tools reuse the same late-bound runtime accessor.
     tasksRuntime: () => printRuntimeRef.runtime,
     tasksGetSettings: () => ctx.settings,
+    // S12-minimal — SpawnSubagent + AbortSubagent tools (late-bound).
+    subagentRuntime: () => printRuntimeRef.runtime,
+    subagentGetSettings: () => ctx.settings,
   });
 
   // S06 + S07 — hooks engine. getSettings composes base settings with
@@ -544,6 +548,19 @@ async function runPrintTurn(
         // S09 — resume retry path re-invokes via tool host + fresh S05/S06 gates.
         toolHost,
         permissionManager,
+        // S12-minimal — subagent factory + tool lister.
+        subagentFactory: createSubagentFactory({
+          cwd,
+          configRoot,
+          dbPath,
+          parentToolHost: toolHost,
+          parentPermissionManager: permissionManager,
+          parentHooksEngine: hooksEngine,
+          driver: wrappedDriver,
+          ...(dispatchDriver ? { dispatchDriver } : {}),
+          sessionStore: store,
+        }),
+        listParentTools: () => toolHost.list(),
       });
       printRuntimeRef.runtime = runtime;
       // S07 — wire skill-registry events into the main stream.
@@ -641,6 +658,9 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     // S11 — task tools.
     tasksRuntime: () => rpcRuntimeRef.runtime,
     tasksGetSettings: () => sessionCtx.settings,
+    // S12-minimal — SpawnSubagent + AbortSubagent tools.
+    subagentRuntime: () => rpcRuntimeRef.runtime,
+    subagentGetSettings: () => sessionCtx.settings,
   });
 
   // S05 — permissions. Same pattern as print mode.
@@ -893,6 +913,19 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
         // S09 — resume retry path re-invokes via tool host + fresh S05/S06 gates.
         toolHost,
         permissionManager,
+        // S12-minimal — subagent factory + tool lister.
+        subagentFactory: createSubagentFactory({
+          cwd,
+          configRoot,
+          dbPath,
+          parentToolHost: toolHost,
+          parentPermissionManager: permissionManager,
+          parentHooksEngine: hooksEngine,
+          driver: wrappedDriver,
+          ...(dispatchDriver ? { dispatchDriver } : {}),
+          sessionStore: store,
+        }),
+        listParentTools: () => toolHost.list(),
       });
       rpcRuntimeRef.runtime = runtime;
       // S07 — wire skill-registry events into ctx.emitEvent + RPC ctx.

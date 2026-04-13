@@ -686,6 +686,81 @@ export class SessionStore {
     return out;
   }
 
+  // -------------------------------------------------------------- S12a lineage --
+
+  /**
+   * S12a — direct child thread ids of a parent thread. A subagent registers
+   * itself by appending a `thread_create` SessionEntry on the PARENT thread
+   * with payload `{ thread_id, parent_thread_id, agent_id, parent_agent_id,
+   * agent_role, created_at }`. This helper extracts the child thread ids
+   * from those entries.
+   */
+  listChildThreads(parent_thread_id: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT payload_json
+           FROM session_entries
+          WHERE thread_id = ? AND kind = 'thread_create'
+          ORDER BY rowid ASC`,
+      )
+      .all(parent_thread_id) as Array<{ payload_json: string }>;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const r of rows) {
+      try {
+        const p = JSON.parse(r.payload_json) as Record<string, unknown>;
+        const tid = p.thread_id;
+        if (typeof tid === "string" && !seen.has(tid)) {
+          seen.add(tid);
+          out.push(tid);
+        }
+      } catch {
+        // Malformed payload — skip defensively.
+      }
+    }
+    return out;
+  }
+
+  /**
+   * S12a — walk descendant agent_ids via SQL recursive CTE on `thread_create`
+   * entries. Returns `[self, direct children, their children, ...]` in
+   * breadth-first traversal order. Depth capped at 10 to defend against
+   * pathological / cyclic data. Always includes the seed `agent_id` as the
+   * first element, even if unknown.
+   */
+  walkAgentLineage(agent_id: string): string[] {
+    const rows = this.db
+      .prepare(
+        `
+        WITH RECURSIVE lineage(agent_id, depth) AS (
+          SELECT ? AS agent_id, 0 AS depth
+          UNION ALL
+          SELECT json_extract(e.payload_json, '$.agent_id') AS agent_id, lineage.depth + 1
+          FROM session_entries e
+          JOIN lineage
+            ON json_extract(e.payload_json, '$.parent_agent_id') = lineage.agent_id
+          WHERE e.kind = 'thread_create'
+            AND lineage.depth < 10
+            AND json_extract(e.payload_json, '$.agent_id') IS NOT NULL
+        )
+        SELECT DISTINCT agent_id FROM lineage WHERE agent_id IS NOT NULL
+        `,
+      )
+      .all(agent_id) as Array<{ agent_id: string | null }>;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    // Seed first for deterministic ordering.
+    seen.add(agent_id);
+    out.push(agent_id);
+    for (const r of rows) {
+      if (r.agent_id && !seen.has(r.agent_id)) {
+        seen.add(r.agent_id);
+        out.push(r.agent_id);
+      }
+    }
+    return out;
+  }
+
   /** Best-effort: walk turn entries newest-first to find a message carrying agent_id. */
   private _mostRecentAgentId(turnEntries: SessionEntry[]): string | null {
     for (let i = turnEntries.length - 1; i >= 0; i--) {

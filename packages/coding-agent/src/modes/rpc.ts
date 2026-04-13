@@ -244,6 +244,23 @@ export type RpcContext = {
     task_id: string;
     reason?: string;
   }) => Promise<{ task: TaskRecord; counts: TaskCounts }>;
+
+  /**
+   * S12-minimal — subagent lifecycle RPCs. Only two ship in S12-minimal;
+   * SendMessage / WaitSubagent / ListSubagents / PruneSubagent / GetSubagent
+   * are deferred to S12-extended.
+   */
+  onSpawnSubagent?: (args: Record<string, unknown>) => Promise<{
+    subagent_id: string;
+    subagent_thread_id: string;
+    status: "completed" | "failed" | "aborted" | "running";
+    halt_reason?: string;
+    summary?: string;
+  }>;
+  onAbortSubagent?: (args: {
+    subagent_id: string;
+    reason?: string;
+  }) => Promise<{ ack: boolean }>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -854,6 +871,20 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const payload: { task_id: string; reason?: string } = { task_id };
       if (typeof args.reason === "string") payload.reason = args.reason;
       return ctx.onTaskStop(payload);
+    },
+
+    // ---------------------------------------------------- S12-minimal subagents
+    async spawn_subagent(args, ctx) {
+      requireGraphHook(ctx.onSpawnSubagent, "spawn_subagent");
+      return ctx.onSpawnSubagent(args);
+    },
+    async abort_subagent(args, ctx) {
+      requireGraphHook(ctx.onAbortSubagent, "abort_subagent");
+      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+      if (!subagent_id) throw new Error('"subagent_id" is required');
+      const payload: { subagent_id: string; reason?: string } = { subagent_id };
+      if (typeof args.reason === "string") payload.reason = args.reason;
+      return ctx.onAbortSubagent(payload);
     },
 
     async permission_decide(args, ctx) {

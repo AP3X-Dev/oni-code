@@ -34,6 +34,11 @@ function fingerprint(input: BuildSystemPromptInput): string {
     // DOES rebuild because the banner copy changes.
     activeTaskCount: input.activeTaskCount ?? 0,
     activeTaskInProgress: input.activeTaskBreakdown?.in_progress ?? 0,
+    // S12-minimal — agent_role surfaces the subagent banner. Rebuild on
+    // role transitions (e.g. same runtime reused for root then subagent
+    // would otherwise serve a stale root prompt). parentAgentId is NOT in
+    // the key — its only effect is cosmetic text inside the banner.
+    agentRole: input.agentRole ?? "root",
   });
 }
 
