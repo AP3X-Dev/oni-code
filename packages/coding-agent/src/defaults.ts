@@ -221,6 +221,20 @@ export function defaultSettings(): Settings {
       worktree_auto_prune_on_merge: false,
     },
 
+    // S13 — multi-topology swarm defaults. `default_timeout_ms` matches
+    // settings.subagent.default_timeout_ms so a swarm cannot quietly
+    // outlive its constituent workers. `race_loser_grace_ms` mirrors
+    // CC-style cancel grace. `allow_nested: false` strips `Swarm` from the
+    // default per-worker allowlist; opt-in opens nesting.
+    swarm: {
+      default_timeout_ms: 600_000,
+      race_loser_grace_ms: 5_000,
+      allow_nested: false,
+      debate_judge_prompt_template:
+        "Given these {N} candidate answers, pick the best and explain why. " +
+        "Reply with a line `winner: <index>` (0-indexed) followed by your reasoning.\n\nAnswers:\n{ANSWERS}",
+    },
+
     // S04 — bash hardening defaults
     bash: {
       safety_mode: "warn",

@@ -313,6 +313,19 @@ export type RpcContext = {
   onResumeSubagent?: (args: {
     subagent_id: string;
   }) => Promise<{ subagent: import("../types.js").SubagentHandle }>;
+
+  /**
+   * S13 — declarative N-worker swarm topologies. Wired to
+   * `runtime.runSwarm`. The handler accepts the full {topology, tasks, ...}
+   * args envelope and returns a `SwarmResult`. Swarm lifecycle events
+   * (`swarm_started`, `swarm_task_spawned`, `swarm_task_completed`,
+   * `swarm_completed`, `swarm_failed`, `swarm_aborted`, `swarm_timed_out`)
+   * are bubbled through `ctx.emitEvent` from inside the runtime — no
+   * dedicated handler needed for them.
+   */
+  onRunSwarm?: (
+    args: import("../types.js").SwarmArgs,
+  ) => Promise<import("../types.js").SwarmResult>;
 };
 
 export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Promise<unknown>;
@@ -990,6 +1003,25 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
       if (!subagent_id) throw new Error('"subagent_id" is required');
       return ctx.onResumeSubagent({ subagent_id });
+    },
+
+    // ----------------------------------------------------------- S13 swarm
+    async run_swarm(args, ctx) {
+      requireGraphHook(ctx.onRunSwarm, "run_swarm");
+      // Light envelope normalization. The runtime owns full validation.
+      const topology = args.topology;
+      if (
+        topology !== "fan_out" &&
+        topology !== "sequential" &&
+        topology !== "race" &&
+        topology !== "debate"
+      ) {
+        throw new Error(`invalid topology: ${String(topology)}`);
+      }
+      if (!Array.isArray(args.tasks)) {
+        throw new Error('"tasks" must be an array');
+      }
+      return ctx.onRunSwarm(args as unknown as import("../types.js").SwarmArgs);
     },
 
     async permission_decide(args, ctx) {

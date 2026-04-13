@@ -435,6 +435,12 @@ export type Settings = {
   // top of this.
   subagent: SubagentSettings;
 
+  // S13 — multi-topology swarm orchestration. Governs `Swarm` tool +
+  // `runtime.runSwarm` + `run_swarm` RPC. Composes on top of the S12
+  // subagent surface; when `settings.subagent.enabled` is false, swarm work
+  // also falls back to "not wired" errors.
+  swarm: SwarmSettings;
+
   // S04 — bash hardening (safety parse, background tasks, kill escalation,
   // output temp-file spillover). All additive; `bash` tool behavior unchanged
   // when callers don't opt into new args.
@@ -773,6 +779,91 @@ export interface SubagentSettings {
   worktree_base_path: string;
   /** Reserved for S13 merge-semantics slice; default false. */
   worktree_auto_prune_on_merge: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// S13 — Swarm topologies (fan_out / sequential / race / debate)
+// ---------------------------------------------------------------------------
+
+/** S13 — declarative N-worker topology kind. */
+export type SwarmTopology = "fan_out" | "sequential" | "race" | "debate";
+
+/**
+ * S13 — per-task spec inside a `SwarmArgs.tasks` array. Mirrors
+ * `SpawnSubagentArgs` minus the few fields the swarm orchestrator owns
+ * (parent thread bookkeeping). `execution_mode` defaults to `"async"` so
+ * the orchestrator can race terminals via `waitSubagent`.
+ */
+export interface SwarmTaskSpec {
+  prompt: string;
+  agent_role?: "subagent" | "coordinator";
+  tool_allowlist?: string[];
+  permission_mode?: PermissionMode;
+  permission_rules_patch?: Rule[];
+  system_prompt?: string;
+  model?: string;
+  metadata?: Record<string, unknown>;
+  timeout_ms?: number;
+  worktree_path?: string;
+  execution_mode?: SubagentExecutionMode;
+}
+
+/**
+ * S13 — args accepted by `runtime.runSwarm` + the `Swarm` tool +
+ * `run_swarm` RPC.
+ */
+export interface SwarmArgs {
+  topology: SwarmTopology;
+  /** fan_out|race|debate require ≥2; sequential requires ≥1. */
+  tasks: SwarmTaskSpec[];
+  /** sequential only — when true, a non-completed task does NOT halt the chain. Default false. */
+  continue_on_error?: boolean;
+  /**
+   * debate only — judge subagent spec. Prompt is synthesized from the
+   * `prompt_template` (or settings default) + indexed contender summaries.
+   */
+  judge?: Omit<SwarmTaskSpec, "prompt"> & { prompt_template?: string };
+  /** Overall cap; defaults to settings.swarm.default_timeout_ms. */
+  swarm_timeout_ms?: number;
+  /** Caller-supplied id; defaults to `swarm_<random>`. */
+  swarm_id?: string;
+}
+
+/** S13 — per-task observed terminal entry inside a SwarmResult. */
+export interface SwarmTaskResult {
+  index: number;
+  subagent_id: string;
+  status: "completed" | "failed" | "aborted" | "cancelled";
+  halt_reason?: string;
+  summary?: string;
+}
+
+/** S13 — return shape from `runtime.runSwarm`. */
+export interface SwarmResult {
+  swarm_id: string;
+  topology: SwarmTopology;
+  status: "completed" | "failed" | "aborted" | "timed_out";
+  tasks: SwarmTaskResult[];
+  /** race + debate only. -1 on debate parse-failure. */
+  winner_index?: number;
+  /** sequential = last task's summary; debate = judge's summary. */
+  final_summary?: string;
+  duration_ms: number;
+}
+
+/**
+ * S13 — settings subtree for swarm orchestration. All additive; canonical
+ * values live in `src/defaults.ts`.
+ */
+export interface SwarmSettings {
+  /** Overall cap when the caller omits `swarm_timeout_ms`. */
+  default_timeout_ms: number;
+  /** Best-effort grace period to await a loser's terminal after race winner. */
+  race_loser_grace_ms: number;
+  /** When false (default), `Swarm` is stripped from worker allowlists; opt-in opens nesting. */
+  allow_nested: boolean;
+  /** Default debate-judge prompt; `{N}` and `{ANSWERS}` are substituted. */
+  debate_judge_prompt_template: string;
 }
 
 // ---------------------------------------------------------------------------
