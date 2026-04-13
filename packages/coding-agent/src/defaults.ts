@@ -215,6 +215,7 @@ export function defaultSettings(): Settings {
         "ListSubagents",
         "PruneSubagent",
         "Swarm",
+        "StartCoordinator",
         "EnterPlanMode",
         "ExitPlanMode",
       ],
@@ -234,6 +235,76 @@ export function defaultSettings(): Settings {
       debate_judge_prompt_template:
         "Given these {N} candidate answers, pick the best and explain why. " +
         "Reply with a line `winner: <index>` (0-indexed) followed by your reasoning.\n\nAnswers:\n{ANSWERS}",
+    },
+
+    // S14 — coordinator mode defaults. Seeds three built-in worker profiles
+    // (researcher / implementer / reviewer) with restricted tool sets. All
+    // seed profiles strip coordinator / swarm / spawn / plan-mode tools so
+    // workers cannot recurse. `default_auto_background_after_ms` = 30s
+    // matches the PRP §Scope-In beat 3 ("auto-background is the default").
+    coordinator: {
+      worker_profiles: {
+        researcher: {
+          name: "researcher",
+          description:
+            "Read-only researcher. Can read, grep, list, find, and use the scratchpad. No edits, no bash, no spawn.",
+          tool_allowlist: [
+            "read_file",
+            "grep_files",
+            "find_files",
+            "list_dir",
+            "ScratchpadRead",
+            "ScratchpadWrite",
+            "ScratchpadAppend",
+          ],
+        },
+        implementer: {
+          name: "implementer",
+          description:
+            "Read + edit + bash + scratchpad + tasks. No spawn, swarm, or coordinator.",
+          tool_allowlist: [
+            "read_file",
+            "grep_files",
+            "find_files",
+            "list_dir",
+            "write_file",
+            "edit_file",
+            "bash",
+            "TaskCreate",
+            "TaskUpdate",
+            "TaskList",
+            "TaskGet",
+            "TaskStop",
+            "ScratchpadRead",
+            "ScratchpadWrite",
+            "ScratchpadAppend",
+            "ScratchpadDelete",
+          ],
+        },
+        reviewer: {
+          name: "reviewer",
+          description:
+            "Read-only reviewer. Can read code + task surface + scratchpad to produce review notes.",
+          tool_allowlist: [
+            "read_file",
+            "grep_files",
+            "find_files",
+            "list_dir",
+            "TaskUpdate",
+            "TaskList",
+            "TaskGet",
+            "ScratchpadRead",
+            "ScratchpadWrite",
+            "ScratchpadAppend",
+          ],
+        },
+      },
+      default_auto_background_after_ms: 30_000,
+      default_timeout_ms: 900_000,
+      scratchpad_max_bytes: 256 * 1024,
+      scratchpad_max_keys: 128,
+      allow_worker_scratchpad_write: true,
+      allow_nested_coordinators: false,
     },
 
     // S04 — bash hardening defaults

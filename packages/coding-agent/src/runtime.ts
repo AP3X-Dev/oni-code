@@ -2306,7 +2306,22 @@ export class AgentRuntime {
 
     // --- 3. Tool allowlist subset check. --------------------------------
     const parentTools = this.deps.listParentTools?.() ?? [];
-    validateToolAllowlist(parentTools, args.tool_allowlist);
+    // S14 — scratchpad tools are coordinator-scoped and injected by the
+    // coordinator's subagentFactory wiring rather than the parent's
+    // `listParentTools`. When the spawn carries `metadata.coordinator_id`,
+    // treat the four Scratchpad* names as parent-available for subset-check
+    // purposes. Runtime wiring surfaces the handlers at child construction.
+    const effectiveParentTools =
+      args.metadata && typeof (args.metadata as Record<string, unknown>).coordinator_id === "string"
+        ? [
+            ...parentTools,
+            "ScratchpadRead",
+            "ScratchpadWrite",
+            "ScratchpadAppend",
+            "ScratchpadDelete",
+          ]
+        : parentTools;
+    validateToolAllowlist(effectiveParentTools, args.tool_allowlist);
 
     // --- 4. Caps. -------------------------------------------------------
     const currentLineageDepth = this._computeCurrentLineageDepth();
@@ -2356,7 +2371,7 @@ export class AgentRuntime {
     const ids = newSpawnIds();
     const childSettings = buildSubagentSettings(settings as Settings, args);
     const effectiveAllowlist = args.tool_allowlist ?? computeDefaultAllowlist(
-      parentTools,
+      effectiveParentTools,
       subSettings.strip_tools_by_default ?? [],
     );
 
@@ -2554,6 +2569,19 @@ export class AgentRuntime {
       markTerminal: markTerminalFn,
       turnEndWaiters,
     });
+
+    // S14 — if abort fired DURING spawn (between abort()'s `_isAborted=true`
+    // and this handle registering in `_subagents`), the abort cascade skipped
+    // us. Flip to terminal immediately so sync-mode spawn returns {aborted}
+    // instead of hanging on the factory's runPromise.
+    if (this._isAborted) {
+      try {
+        factoryResult.runtime.abort();
+      } catch {
+        /* best-effort */
+      }
+      void markTerminalFn("aborted", "parent_abort");
+    }
 
     // Emit spawn event + counts.
     this.deps.emit({
@@ -3040,6 +3068,75 @@ export class AgentRuntime {
     return runSwarm(this, args);
   }
 
+  // --------------------------------------------------------- S14 coordinator --
+  /**
+   * S14 — supervisor-pattern coordinator over named worker profiles with a
+   * sibling-shared scratchpad and auto-background-worker defaults. See
+   * `src/subagent/coordinator.ts` for full surface documentation.
+   */
+  async startCoordinator(
+    args: import("./types.js").CoordinatorArgs,
+  ): Promise<import("./types.js").CoordinatorResult> {
+    const { startCoordinator } = await import("./subagent/coordinator.js");
+    return startCoordinator(this, args);
+  }
+
+  /** S14 — live snapshot of a coordinator's worker set. */
+  listCoordinatorWorkers(args: {
+    coordinator_id: string;
+  }): Array<import("./types.js").CoordinatorWorkerResult> {
+    const meta = this._coordinators.get(args.coordinator_id);
+    if (!meta) {
+      throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    }
+    return meta.workers.map((w) => ({ ...w }));
+  }
+
+  /** S14 — drop a terminal coordinator's scratchpad + meta. */
+  pruneCoordinator(args: { coordinator_id: string }): { pruned: boolean } {
+    const meta = this._coordinators.get(args.coordinator_id);
+    if (!meta) {
+      throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    }
+    if (
+      meta.status !== "completed" &&
+      meta.status !== "failed" &&
+      meta.status !== "aborted" &&
+      meta.status !== "timed_out"
+    ) {
+      throw new Error(
+        `ECOORDINATOR_NON_TERMINAL: coordinator ${args.coordinator_id} is still running`,
+      );
+    }
+    this._scratchpads.delete(args.coordinator_id);
+    this._coordinators.delete(args.coordinator_id);
+    return { pruned: true };
+  }
+
+  /** S14 — scratchpad accessor (used by workers' scratchpad tool handlers). */
+  getScratchpad(coordinator_id: string): import("./subagent/scratchpad.js").Scratchpad | null {
+    return this._scratchpads.get(coordinator_id) ?? null;
+  }
+
+  /** S14 — internal: set/clear `coordinator_brief` state channel. */
+  _setCoordinatorBrief(brief: string | null): void {
+    this._coordinatorBrief = brief;
+  }
+  /** S14 — read current brief (for system-prompt builder integration / tests). */
+  get coordinatorBrief(): string | null { return this._coordinatorBrief; }
+  private _coordinatorBrief: string | null = null;
+
+  /** S14 — lazily-allocated maps populated by `startCoordinator`. */
+  readonly _scratchpads: Map<string, import("./subagent/scratchpad.js").Scratchpad> = new Map();
+  readonly _coordinators: Map<
+    string,
+    {
+      workers: import("./types.js").CoordinatorWorkerResult[];
+      topology: "fan_out" | "sequential";
+      status: import("./types.js").CoordinatorResult["status"];
+    }
+  > = new Map();
+
   /**
    * S12-extended — return the full in-memory handle by id. Unknown id
    * raises ESUBAGENT_NOT_FOUND.
@@ -3467,6 +3564,52 @@ export function wireRpcContext(
   };
   // S13 — multi-topology swarm orchestration RPC.
   ctx.onRunSwarm = async (args) => runtime.runSwarm(args);
+  // S14 — coordinator mode + scratchpad RPCs.
+  ctx.onStartCoordinator = async (args) => runtime.startCoordinator(args);
+  ctx.onListCoordinatorWorkers = async (args) => ({
+    coordinator_id: args.coordinator_id,
+    workers: runtime.listCoordinatorWorkers({ coordinator_id: args.coordinator_id }),
+  });
+  ctx.onScratchpadRead = async (args) => {
+    const sp = runtime.getScratchpad(args.coordinator_id);
+    if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    if (args.key !== undefined) {
+      return { value: sp.read(args.key) };
+    }
+    return { value: sp.snapshot() };
+  };
+  ctx.onScratchpadWrite = async (args) => {
+    const sp = runtime.getScratchpad(args.coordinator_id);
+    if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    sp.write(args.key, args.value);
+    (runtime as unknown as { deps: { emit: (e: unknown) => void } }).deps.emit({
+      type: "scratchpad_written",
+      coordinator_id: args.coordinator_id,
+      key: args.key,
+      bytes: sp.size().bytes,
+      op: "write",
+    } as unknown as import("./modes/rpc.js").RpcEvent);
+    return { ok: true };
+  };
+  ctx.onScratchpadAppend = async (args) => {
+    const sp = runtime.getScratchpad(args.coordinator_id);
+    if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    sp.append(args.key, args.value);
+    (runtime as unknown as { deps: { emit: (e: unknown) => void } }).deps.emit({
+      type: "scratchpad_written",
+      coordinator_id: args.coordinator_id,
+      key: args.key,
+      bytes: sp.size().bytes,
+      op: "append",
+    } as unknown as import("./modes/rpc.js").RpcEvent);
+    return { ok: true };
+  };
+  ctx.onScratchpadDelete = async (args) => {
+    const sp = runtime.getScratchpad(args.coordinator_id);
+    if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
+    const deleted = sp.delete(args.key);
+    return { deleted };
+  };
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};

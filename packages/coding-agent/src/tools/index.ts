@@ -42,6 +42,20 @@ import {
   PRUNE_SUBAGENT_PARAMETERS,
 } from "./subagent.js";
 import { makeSwarmTool, SWARM_PARAMETERS } from "./swarm.js";
+import {
+  makeStartCoordinatorTool,
+  START_COORDINATOR_PARAMETERS,
+} from "./coordinator.js";
+import {
+  makeScratchpadReadTool,
+  makeScratchpadWriteTool,
+  makeScratchpadAppendTool,
+  makeScratchpadDeleteTool,
+  SCRATCHPAD_READ_PARAMETERS,
+  SCRATCHPAD_WRITE_PARAMETERS,
+  SCRATCHPAD_APPEND_PARAMETERS,
+  SCRATCHPAD_DELETE_PARAMETERS,
+} from "./scratchpad.js";
 import type { AgentRuntime } from "../runtime.js";
 import type { SkillRegistry } from "../skills/registry.js";
 import { getStreamWriter } from "@oni.bot/core";
@@ -211,6 +225,14 @@ export type ToolRegistrationContext = {
    */
   subagentRuntime?: () => AgentRuntime | null;
   subagentGetSettings?: () => import("../types.js").Settings;
+  /**
+   * S14 — scratchpad tool dependency bundle. When provided, the four
+   * Scratchpad* tools are registered on this host. `resolveCoordinatorId`
+   * is a thunk read at tool-call time (for a worker host: reads the
+   * worker's metadata.coordinator_id; for a parent host: the currently
+   * running coordinator's id, if any).
+   */
+  scratchpadDeps?: import("./scratchpad.js").ScratchpadToolDeps;
 };
 
 export type RegisteredTools = {
@@ -680,7 +702,54 @@ export function registerBuiltinTools(
           parameters: SWARM_PARAMETERS,
         },
       );
+
+      // S14 — StartCoordinator tool. Composes on top of SpawnSubagent via
+      // the runtime's coordinator module; worker profiles live in settings.
+      const coordinatorHandler = makeStartCoordinatorTool({
+        runtime: ctx.subagentRuntime,
+      });
+      registry.register(
+        "StartCoordinator",
+        async (args) => coordinatorHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "Supervisor-pattern coordinator over named worker profiles with a sibling-shared scratchpad. brief is shared across workers; each worker resolves a profile from settings.coordinator.worker_profiles. topology: fan_out | sequential. Returns CoordinatorResult; lifecycle events bubble through parent's event stream.",
+          parameters: START_COORDINATOR_PARAMETERS,
+        },
+      );
     }
+  }
+  // --- Scratchpad tools (parent + worker surface) ---------------------------
+  // The scratchpad tool set is registered unconditionally when the subagent
+  // surface is enabled; parent-side `resolveCoordinatorId` is a thunk read at
+  // tool-call time (parent calls from an active coordinator context). Workers
+  // get their own scratchpad tool instances wired via the subagent factory
+  // (see factory.ts) — those bind to the worker's metadata.coordinator_id.
+  if (ctx.scratchpadDeps) {
+    const readHandler = makeScratchpadReadTool(ctx.scratchpadDeps);
+    const writeHandler = makeScratchpadWriteTool(ctx.scratchpadDeps);
+    const appendHandler = makeScratchpadAppendTool(ctx.scratchpadDeps);
+    const deleteHandler = makeScratchpadDeleteTool(ctx.scratchpadDeps);
+    registry.register(
+      "ScratchpadRead",
+      async (args) => readHandler((args ?? {}) as Record<string, unknown>),
+      { description: "Read scratchpad — key returns a single value; omit for full snapshot.", parameters: SCRATCHPAD_READ_PARAMETERS },
+    );
+    registry.register(
+      "ScratchpadWrite",
+      async (args) => writeHandler((args ?? {}) as Record<string, unknown>),
+      { description: "Overwrite scratchpad key. Gated by settings.coordinator.allow_worker_scratchpad_write.", parameters: SCRATCHPAD_WRITE_PARAMETERS },
+    );
+    registry.register(
+      "ScratchpadAppend",
+      async (args) => appendHandler((args ?? {}) as Record<string, unknown>),
+      { description: "Append to scratchpad key. Creates if absent.", parameters: SCRATCHPAD_APPEND_PARAMETERS },
+    );
+    registry.register(
+      "ScratchpadDelete",
+      async (args) => deleteHandler((args ?? {}) as Record<string, unknown>),
+      { description: "Delete a scratchpad key. Returns silently if absent.", parameters: SCRATCHPAD_DELETE_PARAMETERS },
+    );
   }
 
   return { bashController };
