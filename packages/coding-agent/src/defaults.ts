@@ -214,6 +214,7 @@ export function defaultSettings(): Settings {
         "SendMessage",
         "ListSubagents",
         "PruneSubagent",
+        "Swarm",
         "EnterPlanMode",
         "ExitPlanMode",
       ],
