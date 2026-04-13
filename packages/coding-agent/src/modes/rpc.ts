@@ -121,6 +121,23 @@ export type RpcContext = {
     signal?: "SIGTERM" | "SIGKILL";
   }) => Promise<{ killed: boolean; reason?: string }>;
   /**
+   * S18 — tool-search RPC. Routes to the deferred-tool registry; returns
+   * matching schemas and promotes them onto the active tool host.
+   */
+  onToolSearch?: (args: {
+    query: string;
+    max_results?: number;
+  }) => Promise<{
+    tools: Array<{
+      name: string;
+      description: string;
+      parameters: Record<string, unknown>;
+      score?: number;
+    }>;
+    missing?: string[];
+    promoted: string[];
+  }>;
+  /**
    * S17 — cursor-based tail of a background bash task. Reads bytes from
    * [cursor, cursor+max_bytes) on the per-task temp file (falling back to
    * the rolling in-memory tail). When `follow: true`, blocks up to
@@ -708,6 +725,17 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const payload: { task_id: string; signal?: "SIGTERM" | "SIGKILL" } = { task_id };
       if (args.signal === "SIGTERM" || args.signal === "SIGKILL") payload.signal = args.signal;
       return ctx.onBashTaskKill(payload);
+    },
+    // S18 — tool-search RPC (routes to deferred-tool registry).
+    async tool_search(args, ctx) {
+      requireGraphHook(ctx.onToolSearch, "tool_search");
+      const query = typeof args.query === "string" ? args.query : "";
+      if (!query) throw new Error('"query" is required');
+      const payload: { query: string; max_results?: number } = { query };
+      if (typeof args.max_results === "number" && Number.isFinite(args.max_results)) {
+        payload.max_results = Math.max(1, Math.min(25, Math.floor(args.max_results)));
+      }
+      return ctx.onToolSearch(payload);
     },
     // S17 — cursor-based tail of a background bash task.
     async monitor_bash_task(args, ctx) {
