@@ -412,3 +412,16 @@ harvest. Sub-subagent events traverse the full lineage chain.
 - Scratchpad sharing — S14.
 - Subagent pooling.
 - Remote / cross-machine subagents.
+
+## S12a Narrowing (2026-04-12)
+
+This spec was originally scoped for the full S12. Per `clean-room/parity/s12a-prp.md`, the slice is narrowed to S12a; the following work is deferred to S12b:
+
+- **Worktree execution mode** — `execution_mode: "worktree"` returns `ENOT_IMPLEMENTED_YET`; no `git worktree` subprocess. `src/subagent/worktree.ts` not created. T7 (worktree module) deferred.
+- **Crash-resume reconstruction** — `walkSubagentsFromSessionStore` is implemented for `list_subagents({scope: "lineage"})` but `setThreadId` does NOT surface `subagent_resumable` events on resume. Spawn records remain in SessionStore for future reconstitution.
+- **Auto-background timer** — `auto_background_after_ms` arg accepted but no-op; sync mode blocks until `timeout_ms` or `turn_end`. `subagent_backgrounded` event + `status: "backgrounded"` remain reserved.
+- **`PruneSubagent` with `remove_worktree: true`** — accepts flag, returns `ENOT_IMPLEMENTED_YET` on worktree cleanup.
+
+Everything else in this spec lands in S12a including: spawn (sync + async), tool allowlist + permission narrowing, event bubbling + lineage dual-emit, lineage walk via SQL recursive CTE, abort propagation, SendMessage / WaitSubagent / AbortSubagent / ListSubagents / PruneSubagent / GetSubagent, caps, SubagentStart hook veto, system-prompt banners, **S11 `_cancelSubagentTasksOnAbort` swap to real walk**, and the N=3 integration test.
+
+Deferred SCs (scheduled for S12b): #7 (auto-background timeout), #18 (prune+remove_worktree), #19 (worktree spawn), #20 (worktree conflict), #24 (crash-resume reconstructable).

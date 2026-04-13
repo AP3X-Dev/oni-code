@@ -244,3 +244,23 @@ Before T1, read:
 3. `git checkout feat/coding-agent-parity-v0.2 && git merge --no-ff feat/parity-v0.2-s12-subagent-foundation`.
 4. Delete slice branch.
 5. Commit advisor log on umbrella: `docs(s12): advisor decision log for autonomous run`.
+
+## S12a Narrowing (2026-04-12)
+
+Scope narrowed per `clean-room/parity/s12a-prp.md`. Task ordering for S12a resumes at T2 as **T2s** and continues through **T12s**:
+
+- **T2s** — SessionStore SQL extensions + `walkAgentLineage` CTE (TDD).
+- **T3s** — PermissionManager.fork + HooksEngine.fork (TDD).
+- **T4s** — Subagent spawn module (sync + async only; worktree path returns `ENOT_IMPLEMENTED_YET`).
+- **T5s** — Event bridge (bubbling + lineage dual-emit + cleanup).
+- **T6s** — Lineage walk integration (abort cascade + list_subagents scope:lineage). Crash-resume deferred — `walkSubagentsFromSessionStore` exists for lineage scope listing but NOT wired into `setThreadId`.
+- **T7s** — Runtime surface methods (spawn/send_message/wait/abort/list/prune/get). No worktree path; no auto-background timer.
+- **T8s** — Tools registration + permission short-circuit (integration on live graph).
+- **T9s** — RPC commands (8 RPCs; worktree-specific responses return `ENOT_IMPLEMENTED_YET`).
+- **T10s** — S11 lineage walk swap + closure verification test.
+- **T11s** — Full integration coverage incl. N=3 + main.ts wiring.
+- **T12s** — Smoke + final verification + advisor log update + merge.
+
+**Deferred T-tasks (S12b):** original T7 (worktree module); the `setThreadId` + `subagent_resumable` portion of T8; crash-resume-specific portion of T6; worktree integration T11 cases.
+
+Expected test delta: **+~20** (down from original +~30 because worktree/resume tests deferred). Final target: **~975+1**.
