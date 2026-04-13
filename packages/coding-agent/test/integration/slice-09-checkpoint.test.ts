@@ -131,6 +131,94 @@ async function buildRuntime(opts: {
   };
 }
 
+// ---------------------------------------- T10 — N=2 subagent isolation --
+
+describe("S09 — N=2 subagent isolation", () => {
+  let t: Awaited<ReturnType<typeof tempRoots>>;
+  beforeEach(async () => {
+    t = await tempRoots();
+  });
+  afterEach(async () => {
+    await t.clean();
+  });
+
+  it("parent interruption does not cascade to subagent thread queues", async () => {
+    const dbPath = join(t.configRoot, "sessions.db");
+    const store = new SessionStore(dbPath);
+
+    // Parent thread: seed an orphan tool_call + 2 steering enqueues.
+    const parent = store.create({ cwd: t.cwd, model: "mock" });
+    store.appendEntry({
+      thread_id: parent.id,
+      parent_id: null,
+      kind: "custom",
+      payload: { type: "turn_start", turn_index: 1, agent_id: "agent-parent" },
+    });
+    store.appendEntry({
+      thread_id: parent.id,
+      parent_id: store.getLeaf(parent.id),
+      kind: "queue_enqueue",
+      payload: {
+        queue: "steering",
+        item_id: "p-s-1",
+        text: "parent-steer-1",
+        enqueued_at: Date.now(),
+        agent_id: "agent-parent",
+      },
+    });
+    store.appendEntry({
+      thread_id: parent.id,
+      parent_id: store.getLeaf(parent.id),
+      kind: "queue_enqueue",
+      payload: {
+        queue: "steering",
+        item_id: "p-s-2",
+        text: "parent-steer-2",
+        enqueued_at: Date.now(),
+        agent_id: "agent-parent",
+      },
+    });
+    store.appendEntry({
+      thread_id: parent.id,
+      parent_id: store.getLeaf(parent.id),
+      kind: "message",
+      payload: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "tc-parent-orphan", name: "bash", input: {} }],
+      },
+    });
+
+    // Subagent thread: 1 steering enqueue; no orphan; turn_start + turn_end (clean).
+    const sub = store.create({ cwd: t.cwd, model: "mock" });
+    store.appendEntry({
+      thread_id: sub.id,
+      parent_id: null,
+      kind: "queue_enqueue",
+      payload: {
+        queue: "steering",
+        item_id: "s-s-1",
+        text: "sub-steer-1",
+        enqueued_at: Date.now(),
+        agent_id: "agent-sub",
+      },
+    });
+
+    // Scan all threads — only parent should appear.
+    const reports = store.detectInterruptedTurns({});
+    expect(reports.map((r) => r.thread_id)).toEqual([parent.id]);
+
+    // Subagent's steering queue state intact.
+    const subQueue = store.getActiveQueue(sub.id, "steering");
+    expect(subQueue.map((i) => i.text)).toEqual(["sub-steer-1"]);
+
+    // Parent's steering queue is still intact too (orphan doesn't drain it).
+    const parentQueue = store.getActiveQueue(parent.id, "steering");
+    expect(parentQueue.map((i) => i.text)).toEqual(["parent-steer-1", "parent-steer-2"]);
+
+    store.close();
+  });
+});
+
 // -------------------------------------- T9 — list_queue + clear_queue RPCs --
 
 describe("S09 — list_queue + clear_queue RPCs", () => {
