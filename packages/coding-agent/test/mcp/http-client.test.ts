@@ -20,7 +20,15 @@ interface FixtureServerHandle {
   requestCount: () => number;
 }
 
-function startFixture(routes: Record<string, RouteHandler>): Promise<FixtureServerHandle> {
+interface FixtureOpts {
+  /** When set, the server returns it as Mcp-Session-Id on the initialize response. */
+  sessionId?: string;
+}
+
+function startFixture(
+  routes: Record<string, RouteHandler>,
+  fixtureOpts: FixtureOpts = {},
+): Promise<FixtureServerHandle> {
   let lastHeaders: Record<string, string | string[] | undefined> = {};
   let count = 0;
   const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -62,8 +70,93 @@ function startFixture(routes: Record<string, RouteHandler>): Promise<FixtureServ
       out && typeof out === "object" && "error" in (out as Record<string, unknown>)
         ? { jsonrpc: "2.0", id: msg.id, error: (out as { error: unknown }).error }
         : { jsonrpc: "2.0", id: msg.id, result: out };
-    res.writeHead(200, { "content-type": "application/json" });
+    const respHeaders: Record<string, string> = { "content-type": "application/json" };
+    if (fixtureOpts.sessionId && msg.method === "initialize") {
+      respHeaders["mcp-session-id"] = fixtureOpts.sessionId;
+    }
+    res.writeHead(200, respHeaders);
     res.end(JSON.stringify(body));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address() as AddressInfo;
+      resolve({
+        url: `http://127.0.0.1:${addr.port}/`,
+        stop: () => new Promise<void>((r) => server.close(() => r())),
+        lastHeaders: () => lastHeaders,
+        requestCount: () => count,
+      });
+    });
+  });
+}
+
+/**
+ * SSE fixture — every request is answered with a `text/event-stream`
+ * body. Each route handler returns a list of frames to write as
+ * `data: <json>\n\n`. Frames may include intermediate notifications
+ * (no id) and the eventual response (id matching the request).
+ */
+type SseFrame = { id?: number; method?: string; result?: unknown; params?: unknown };
+type SseRouteHandler = (id: number) => SseFrame[];
+
+function startSseFixture(
+  sseRoutes: Record<string, SseRouteHandler>,
+): Promise<FixtureServerHandle> {
+  // initialize/notifications/initialized still go via JSON for simplicity;
+  // only the methods listed in `sseRoutes` switch the response shape.
+  let lastHeaders: Record<string, string | string[] | undefined> = {};
+  let count = 0;
+  const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    lastHeaders = req.headers;
+    count += 1;
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    let msg: { id?: number; method?: string; params?: unknown };
+    try {
+      msg = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    if (msg.id === undefined) {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (msg.method === "initialize") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { protocolVersion: "2025-03-26", serverInfo: { name: "sse-fixture" } },
+      }));
+      return;
+    }
+    const handler = msg.method ? sseRoutes[msg.method] : undefined;
+    if (!handler) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32601, message: `method_not_found: ${msg.method}` },
+      }));
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+    });
+    for (const frame of handler(msg.id!)) {
+      const env: Record<string, unknown> = { jsonrpc: "2.0" };
+      if (frame.id !== undefined) env.id = frame.id;
+      if (frame.method !== undefined) env.method = frame.method;
+      if (frame.params !== undefined) env.params = frame.params;
+      if (frame.result !== undefined) env.result = frame.result;
+      res.write(`data: ${JSON.stringify(env)}\n\n`);
+    }
+    res.end();
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
@@ -207,6 +300,49 @@ describe("McpHttpClient — Streamable HTTP, immediate JSON (C.2)", () => {
     await client.initialize();
     await client.close();
     await expect(client.listTools()).rejects.toThrow(/EMCP_TRANSPORT_CLOSED/);
+  });
+
+  it("C.3 — handles text/event-stream response with single data frame", async () => {
+    await fixture.stop();
+    fixture = await startSseFixture({
+      "tools/list": (id) => [
+        { id, result: { tools: [{ name: "streamy", description: "via sse", inputSchema: {} }] } },
+      ],
+    });
+    const client = new McpHttpClient({ url: fixture.url });
+    await client.initialize();
+    const tools = await client.listTools();
+    expect(tools[0]!.name).toBe("streamy");
+    await client.close();
+  });
+
+  it("C.3 — SSE: ignores intermediate notifications and resolves on matching id", async () => {
+    await fixture.stop();
+    fixture = await startSseFixture({
+      "tools/call": (id) => [
+        { method: "notifications/progress", params: { stage: "starting" } },
+        { method: "notifications/progress", params: { stage: "halfway" } },
+        { id, result: { content: [{ type: "text", text: "done!" }], isError: false } },
+      ],
+    });
+    const client = new McpHttpClient({ url: fixture.url });
+    await client.initialize();
+    const out = await client.callTool("streamy", { x: 1 });
+    expect(out.content[0]!.text).toBe("done!");
+    await client.close();
+  });
+
+  it("C.3 — Mcp-Session-Id round-trip: persists from initialize, echoes on subsequent calls", async () => {
+    await fixture.stop();
+    fixture = await startFixture(baseRoutes(), { sessionId: "ses-abc-123" });
+    const client = new McpHttpClient({ url: fixture.url });
+    await client.initialize();
+    // After initialize, the server's last header capture must include the
+    // session id (sent on the notifications/initialized POST).
+    expect(fixture.lastHeaders()["mcp-session-id"]).toBe("ses-abc-123");
+    await client.listTools();
+    expect(fixture.lastHeaders()["mcp-session-id"]).toBe("ses-abc-123");
+    await client.close();
   });
 
   it("times out slow servers with EMCP_TIMEOUT", async () => {

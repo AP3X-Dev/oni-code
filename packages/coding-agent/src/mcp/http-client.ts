@@ -49,8 +49,20 @@ export class McpHttpClient implements McpClient {
   private nextId = 1;
   private closed = false;
   private _initialized = false;
+  /**
+   * Mcp-Session-Id captured from the first response that carried one
+   * (typically the `initialize` response). Echoed on every subsequent
+   * request per the Streamable HTTP spec. Lost on `close()` —
+   * reconnection means a fresh handshake.
+   */
+  private sessionId: string | null = null;
 
   constructor(private readonly opts: McpHttpClientOpts) {}
+
+  /** Test/diagnostic accessor for the captured session id. */
+  get currentSessionId(): string | null {
+    return this.sessionId;
+  }
 
   get initialized(): boolean {
     return this._initialized;
@@ -142,13 +154,80 @@ export class McpHttpClient implements McpClient {
   }
 
   private buildHeaders(): Record<string, string> {
-    return {
+    const h: Record<string, string> = {
       "content-type": "application/json",
-      // We accept either response shape so streaming-capable servers can
-      // upgrade us when C.3 lands without a re-handshake.
+      // Both response shapes are acceptable — server picks per-request.
       accept: "application/json, text/event-stream",
       ...(this.opts.headers ?? {}),
     };
+    if (this.sessionId) h["mcp-session-id"] = this.sessionId;
+    return h;
+  }
+
+  private captureSessionId(res: Response): void {
+    if (this.sessionId) return;
+    const sid = res.headers.get("mcp-session-id");
+    if (sid) this.sessionId = sid;
+  }
+
+  /**
+   * Drain a `text/event-stream` response and return the JSON-RPC
+   * `result` (or throw `EMCP_RPC_ERROR`) for the frame whose `id`
+   * matches the original request. Intermediate frames without `id`
+   * (server-originated notifications such as `notifications/progress`
+   * or future `elicitation/create`) are silently dropped — Slice D
+   * routes elicitation to a dedicated hook.
+   */
+  private async consumeSse(res: Response, requestId: number, method: string): Promise<unknown> {
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new Error(`EMCP_PROTOCOL_ERROR: ${method} SSE response had no body`);
+    }
+    const decoder = new TextDecoder();
+    let buf = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          throw new Error(
+            `EMCP_PROTOCOL_ERROR: ${method} SSE stream ended without matching response id`,
+          );
+        }
+        buf += decoder.decode(value, { stream: true });
+        let nn: number;
+        while ((nn = buf.indexOf("\n\n")) >= 0) {
+          const block = buf.slice(0, nn);
+          buf = buf.slice(nn + 2);
+          // Concatenate `data:` lines per SSE spec (multi-line payload).
+          let data = "";
+          for (const line of block.split(/\r?\n/)) {
+            if (line.startsWith("data:")) data += line.slice(5).replace(/^ /, "");
+          }
+          if (!data) continue;
+          let frame: { id?: number; result?: unknown; error?: { message?: string } };
+          try {
+            frame = JSON.parse(data) as typeof frame;
+          } catch {
+            // Skip malformed frames — could be a comment / heartbeat.
+            continue;
+          }
+          if (frame.id === undefined || frame.id !== requestId) {
+            // Server-originated notification — Slice D will route it.
+            continue;
+          }
+          if (frame.error) {
+            throw new Error(`EMCP_RPC_ERROR: ${frame.error.message ?? "unknown"}`);
+          }
+          return frame.result;
+        }
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        /* */
+      }
+    }
   }
 
   /**
@@ -185,11 +264,10 @@ export class McpHttpClient implements McpClient {
     if (!res.ok) {
       throw new Error(`EMCP_TRANSPORT_ERROR: HTTP ${res.status}`);
     }
+    this.captureSessionId(res);
     const ct = (res.headers.get("content-type") ?? "").toLowerCase();
     if (ct.includes("text/event-stream")) {
-      // Slice C.3 lands the SSE branch. Until then, surface a clear
-      // protocol error so callers know to upgrade.
-      throw new Error(`EMCP_PROTOCOL_ERROR: text/event-stream response not supported until Slice C.3`);
+      return this.consumeSse(res, id, method);
     }
     if (!ct.includes("application/json")) {
       throw new Error(`EMCP_PROTOCOL_ERROR: unsupported content-type ${ct}`);
@@ -215,11 +293,14 @@ export class McpHttpClient implements McpClient {
     if (this.closed) return;
     const body = JSON.stringify({ jsonrpc: "2.0", method, params });
     try {
-      await fetch(this.opts.url, {
+      const res = await fetch(this.opts.url, {
         method: "POST",
         body,
         headers: this.buildHeaders(),
       });
+      // Servers may also assign the session id on the first call after
+      // initialize — capture either way.
+      this.captureSessionId(res);
     } catch {
       /* fire-and-forget */
     }
