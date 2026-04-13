@@ -143,7 +143,7 @@ function parseSwarmArgs(raw: Record<string, unknown>): SwarmArgs {
   }
   const tasks = (raw.tasks as Record<string, unknown>[]).map(parseTask);
   for (let i = 0; i < tasks.length; i++) {
-    if (!tasks[i].prompt) {
+    if (!tasks[i]!.prompt) {
       throw new Error(`EINVALID_ARG: tasks[${i}].prompt is required`);
     }
   }
@@ -176,7 +176,7 @@ export function makeSwarmTool(deps: SwarmToolDeps) {
     const allowNested = deps.getSettings().swarm?.allow_nested === true;
     if (!allowNested) {
       for (let i = 0; i < parsed.tasks.length; i++) {
-        const al = parsed.tasks[i].tool_allowlist;
+        const al = parsed.tasks[i]!.tool_allowlist;
         if (Array.isArray(al) && al.includes("Swarm")) {
           return toolError(
             "Swarm",

@@ -18,6 +18,7 @@ import type {
   McpInitializeResult,
   McpPromptDefinition,
   McpReadResourceResult,
+  McpResourceContent,
   McpResourceDefinition,
   McpServerInfo,
   McpToolDefinition,

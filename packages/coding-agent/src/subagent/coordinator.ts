@@ -291,7 +291,7 @@ export async function startCoordinator(
       resolved.push(
         resolveWorker(
           parent,
-          args.workers[i],
+          args.workers[i]!,
           i,
           args.brief,
           profiles,
@@ -387,7 +387,7 @@ export async function startCoordinator(
     const spawnRes = await parent.spawnSubagent(spawnArgs);
     // Update result slot with the spawned id immediately so concurrent
     // readers via listCoordinatorWorkers see accurate state.
-    workerResults[w.index].subagent_id = spawnRes.subagent_id;
+    workerResults[w.index]!.subagent_id = spawnRes.subagent_id;
     let finalStatus: CoordinatorWorkerResult["status"];
     let halt_reason: string | undefined;
     let summary: string | undefined;

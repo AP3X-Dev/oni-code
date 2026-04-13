@@ -39,8 +39,8 @@ describe("McpBridge.view() — subagent-facing proxy", () => {
     });
     const childA = new DeferredToolRegistry();
     const childB = new DeferredToolRegistry();
-    const viewA = parentBridge.view({ childDeferred: childA });
-    const viewB = parentBridge.view({ childDeferred: childB });
+    parentBridge.view({ childDeferred: childA });
+    parentBridge.view({ childDeferred: childB });
 
     // Both views see the same tool advertised by the parent.
     expect(childA.has("mcp_shared_echo")).toBe(true);

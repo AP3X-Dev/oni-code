@@ -260,7 +260,7 @@ async function runSequential(
   let final_summary: string | undefined;
   const continueOnError = args.continue_on_error === true;
   for (let i = 0; i < args.tasks.length; i++) {
-    const baseTask = args.tasks[i];
+    const baseTask = args.tasks[i]!;
     const taskWithHandoff: SwarmTaskSpec = priorSummary
       ? { ...baseTask, prompt: `${baseTask.prompt}\n\n[Prior task summary: ${priorSummary}]` }
       : baseTask;
@@ -424,8 +424,9 @@ async function runRace(
   };
   if (winnerIndex >= 0) {
     result.winner_index = winnerIndex;
-    if (tasks[winnerIndex].summary !== undefined) {
-      result.final_summary = tasks[winnerIndex].summary;
+    const winner = tasks[winnerIndex]!;
+    if (winner.summary !== undefined) {
+      result.final_summary = winner.summary;
     }
   }
   emit(parent, {
@@ -454,7 +455,7 @@ function parseJudgeWinner(summary: string | undefined): number {
   if (!summary) return -1;
   const m = /winner:\s*(\d+)/i.exec(summary);
   if (!m) return -1;
-  const n = parseInt(m[1], 10);
+  const n = parseInt(m[1]!, 10);
   return Number.isFinite(n) ? n : -1;
 }
 
@@ -556,7 +557,7 @@ export async function runSwarm(
   // that include `Swarm` are rejected up-front when allow_nested=false.
   if (!allowNested) {
     for (let i = 0; i < args.tasks.length; i++) {
-      const al = args.tasks[i].tool_allowlist;
+      const al = args.tasks[i]!.tool_allowlist;
       if (Array.isArray(al) && al.includes("Swarm")) {
         throw new SwarmValidationError(
           "ESWARM_NESTED_FORBIDDEN",

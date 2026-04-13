@@ -69,7 +69,7 @@ export function makeToolSearchTool(deps: ToolSearchDeps) {
         : 5;
 
     let tools: RankedTool[] = [];
-    let missing: string[] = [];
+    const missing: string[] = [];
 
     if (query.toLowerCase().startsWith("select:")) {
       const names = query

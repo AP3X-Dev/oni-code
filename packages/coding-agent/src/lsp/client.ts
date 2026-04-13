@@ -98,9 +98,10 @@ export const spawnStdioTransport: LspTransportFactory = async (
   // Give `spawn` a tick to surface ENOENT synchronously.
   await new Promise((r) => setImmediate(r));
   if (spawnFailed) {
+    const err = spawnFailed as Error;
     throw new LspError(
       "ELSP_SERVER_UNAVAILABLE",
-      `Failed to spawn '${config.command}': ${spawnFailed.message}`,
+      `Failed to spawn '${config.command}': ${err.message}`,
     );
   }
 

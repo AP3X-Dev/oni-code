@@ -3600,7 +3600,7 @@ export function wireRpcContext(
     const sp = runtime.getScratchpad(args.coordinator_id);
     if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
     if (args.key !== undefined) {
-      return { value: sp.read(args.key) };
+      return { value: sp.read(args.key) ?? "" };
     }
     return { value: sp.snapshot() };
   };
@@ -3705,13 +3705,13 @@ export function wireRpcContext(
     // Slice D — surface server-originated elicitation prompts as runtime
     // events so the UI/SDK layer can collect a response and route back.
     bridge.setElicitationListener((event) => {
-      runtime.deps.emit({
+      (runtime as unknown as { deps: { emit: (e: unknown) => void } }).deps.emit({
         type: "elicitation_prompt",
         server_id: event.server_id,
         prompt_id: event.prompt_id,
         method: event.method,
         params: event.params,
-      });
+      } as unknown as import("./modes/rpc.js").RpcEvent);
     });
     ctx.onMcpElicitationResolve = async (args) => bridge.resolveElicitation(args.prompt_id, args.response);
   }
