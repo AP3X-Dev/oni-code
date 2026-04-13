@@ -56,6 +56,7 @@ export const SPAWN_SUBAGENT_PARAMETERS = {
     },
     permission_rules_patch: {
       type: "array",
+      items: { type: "object", additionalProperties: true },
       description: "Extra permission rules installed at 'spawn' source precedence.",
     },
     execution_mode: {

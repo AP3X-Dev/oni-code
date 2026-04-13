@@ -1953,7 +1953,6 @@ export class AgentRuntime {
     summary?: string;
   }> {
     const {
-      SpawnValidationError,
       buildHandleMeta,
       buildSubagentSettings,
       computeDefaultAllowlist,
