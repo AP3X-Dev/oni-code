@@ -286,3 +286,41 @@ All 12 green via unit + N=2 integration:
 - Phase 3: COMPLETE (full-suite verification 1000+1+flake; smoke PONG).
 - Phase 4: in progress — merge commit immediately after this log commit.
 - Phase 5: DEFER per precedent.
+
+---
+
+# S12-extended completion — 2026-04-12 (continuation)
+
+S12-extended shipped the follow-up surface on top of S12-minimal. S12b items (worktree, crash-resume, auto-background timer) remain deferred.
+
+## What landed
+
+- **T1e** — async spawn: `execution_mode: "async"` lifted from `ENOT_IMPLEMENTED_YET`. `SpawnSubagent` returns `{subagent_id, status: "running"}` immediately; events bubble as they fire.
+- **T2e** — `SendMessage` + RPC + `subagent_message_sent` event. Enqueue via S09 follow-up queue path; optional `wait: true` blocks with a `send_message_wait_ms` cap.
+- **T3e** — `WaitSubagent` RPC. Blocks until terminal or `timeout_ms`; `ESUBAGENT_WAIT_TIMEOUT` normalizes to `{timed_out: true}` on the RPC response.
+- **T4e** — `ListSubagents` tool + RPC. `scope: "direct"` reads in-memory `_subagents`; `scope: "lineage"` walks `SessionStore` via T2s recursive CTE and reconstructs handles from `subagent_spawn` + `subagent_end` entries.
+- **T5e** — `PruneSubagent` tool + RPC. Terminal-only; non-terminal returns `ESUBAGENT_NON_TERMINAL`. `remove_worktree: true` stays `ENOT_IMPLEMENTED_YET` (S12b).
+- **T6e** — `GetSubagent` RPC. `{subagent}` shape; `ESUBAGENT_NOT_FOUND` on unknown id.
+- **T7e** — event-bridge lineage dual-emit: every bubbled event now carries `lineage_path: string[]` (outermost first, direct-emitter last). Grandparent walk happens at emit time via `parent_agent_id` chain. `_bridged` sentinel prevents double-emits when a single event hits multiple bridges in the chain.
+- **T8e (GATE)** — N=3 integration test at `packages/coding-agent/test/integration/slice-12-extended.test.ts`. Three scenarios — happy path, abort cascade, SendMessage mid-flight — all three exercise **real** `AgentRuntime` instances per level with real `SessionStore` + `PermissionManager` + `HooksEngine` + `ToolHost`. Only LLM drivers are scripted; no runtime mocks. **All 3 green.**
+- **T9e** — main.ts + RPC wiring: `RpcContext` gains 5 new hook fields; handler map registers `send_message`, `wait_subagent`, `list_subagents`, `prune_subagent`, `get_subagent`; `buildGraphRpcContext` binds each to the matching runtime API. Tool registry gains `SendMessage`, `ListSubagents`, `PruneSubagent` alongside existing `SpawnSubagent` + `AbortSubagent`. `strip_tools_by_default` extended to the new three so subagents do not inherit lifecycle tools by default.
+- **T10e** — smoke (`node dist/cli.js --version` → `0.1.0`), typecheck clean, eslint clean, build clean.
+
+## Final test count
+
+- **Before (baseline): 1001 pass / 1 skip / 0 fail**
+- **After S12-extended: 1018 pass / 1 skip / 0 fail (117 test files)**
+- Delta: +17 tests on the live-fork singleton run. Multi-fork OOMs on this Windows host in the legacy worker pool config (unchanged from prior slices) — S04 flakes noted and accepted per prior policy; we verify via `--poolOptions.forks.singleFork=true` which is deterministic.
+
+## Deviations approved
+
+1. **Parent toolhost wired manually in T8e** — in-app `SpawnSubagent` / `AbortSubagent` are registered from `tools/index.ts` only when `ctx.subagentRuntime` is provided. The N=3 test harness builds its runtime chain by hand, so it registers those tools directly on `parentToolHost` with late-bound runtime refs (same pattern on the child ToolHost). This keeps `validateToolAllowlist` honest without bypassing the escalation check. Approved as a test-accommodation deviation (per spec: scripted drivers OK, runtime mocks not).
+2. **Windows cleanup tolerance** — the N=3 test's cleanup swallows EBUSY retries on sqlite sub-db files. Tests are already green before cleanup runs; the try/catch is best-effort tmp removal. Approved.
+3. **`PruneSubagent` response shape** — runtime returns `{subagent_id, pruned}`; RPC normalizes to `{pruned: boolean}` to keep the wire contract tight. Approved.
+
+## Phase status (final)
+
+- Phase 5 [S12-extended]: **COMPLETE**.
+- Phase 5 [S12b]: deferred (worktree + crash-resume + auto-bg timer).
+- Phase 5 [S13]: **unblocked** — coordinator has `SendMessage` + `ListSubagents` + lineage primitives it needs.
+- Phase 5 [S14]: remaining (coordinator profiles, scratchpad, worker fan-out).
