@@ -1,0 +1,207 @@
+/**
+ * S12-minimal — SpawnSubagent + AbortSubagent built-in tools. Thin async
+ * wrappers over `runtime.spawnSubagent` / `runtime.abortSubagent`. Both
+ * registered behind `settings.subagent.enabled` (default true).
+ *
+ * Deferred tools (SendMessage, WaitSubagent, ListSubagents, PruneSubagent,
+ * GetSubagent) are NOT registered in S12-minimal — they ship in S12-extended.
+ */
+
+import type { AgentRuntime } from "../runtime.js";
+import type {
+  SpawnSubagentArgs,
+  SubagentExecutionMode,
+  PermissionMode,
+  Rule,
+} from "../types.js";
+import type { CoreToolResult } from "./read.js";
+
+export type SubagentToolDeps = {
+  /** Late-bound runtime accessor — tools register before runtime construction. */
+  runtime: () => AgentRuntime | null;
+};
+
+// ---------------------------------------------------------------------------
+// JSON-schema parameters
+// ---------------------------------------------------------------------------
+
+export const SPAWN_SUBAGENT_PARAMETERS = {
+  type: "object" as const,
+  properties: {
+    prompt: {
+      type: "string",
+      description: "Initial user-level message the subagent receives on turn 1.",
+    },
+    agent_role: {
+      type: "string",
+      enum: ["subagent", "coordinator"],
+      description: 'Defaults to "subagent".',
+    },
+    system_prompt: {
+      type: "string",
+      description: "Override the subagent's system prompt. Parent's system prompt + subagent banner when omitted.",
+    },
+    model: { type: "string" },
+    tool_allowlist: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Tools available to the subagent. Must be a subset of the parent's live tools. Defaults to parent set minus settings.subagent.strip_tools_by_default.",
+    },
+    permission_mode: {
+      type: "string",
+      enum: ["allow", "auto", "interactive", "plan", "deny"],
+      description:
+        "Narrowing only. allow < auto < interactive < plan < deny. Widening parent returns EPERMISSION_ESCALATION.",
+    },
+    permission_rules_patch: {
+      type: "array",
+      description: "Extra permission rules installed at 'spawn' source precedence.",
+    },
+    execution_mode: {
+      type: "string",
+      enum: ["sync", "async", "worktree"],
+      description:
+        'S12-minimal supports "sync" only; "async" and "worktree" return ENOT_IMPLEMENTED_YET.',
+    },
+    timeout_ms: { type: "integer", minimum: 1 },
+    metadata: { type: "object", additionalProperties: true },
+    task_id: { type: "string" },
+  },
+  required: ["prompt"],
+  additionalProperties: false,
+};
+
+export const ABORT_SUBAGENT_PARAMETERS = {
+  type: "object" as const,
+  properties: {
+    subagent_id: { type: "string" },
+    reason: { type: "string" },
+  },
+  required: ["subagent_id"],
+  additionalProperties: false,
+};
+
+// ---------------------------------------------------------------------------
+// Tool handler factories
+// ---------------------------------------------------------------------------
+
+function toolError(tool: string, e: unknown): CoreToolResult {
+  const msg = (e as Error).message ?? String(e);
+  return {
+    tool_name: tool,
+    success: false,
+    output: msg,
+    error: msg,
+    class: "recoverable",
+  };
+}
+
+function parseSpawnArgs(raw: Record<string, unknown>): SpawnSubagentArgs {
+  const out: SpawnSubagentArgs = {
+    prompt: typeof raw.prompt === "string" ? raw.prompt : "",
+  };
+  if (raw.agent_role === "subagent" || raw.agent_role === "coordinator") {
+    out.agent_role = raw.agent_role;
+  }
+  if (typeof raw.system_prompt === "string") out.system_prompt = raw.system_prompt;
+  if (typeof raw.model === "string") out.model = raw.model;
+  if (Array.isArray(raw.tool_allowlist)) {
+    out.tool_allowlist = (raw.tool_allowlist as unknown[]).filter(
+      (v): v is string => typeof v === "string",
+    );
+  }
+  if (
+    raw.permission_mode === "allow" ||
+    raw.permission_mode === "auto" ||
+    raw.permission_mode === "interactive" ||
+    raw.permission_mode === "plan" ||
+    raw.permission_mode === "deny"
+  ) {
+    out.permission_mode = raw.permission_mode as PermissionMode;
+  }
+  if (Array.isArray(raw.permission_rules_patch)) {
+    out.permission_rules_patch = raw.permission_rules_patch as Rule[];
+  }
+  if (
+    raw.execution_mode === "sync" ||
+    raw.execution_mode === "async" ||
+    raw.execution_mode === "worktree"
+  ) {
+    out.execution_mode = raw.execution_mode as SubagentExecutionMode;
+  }
+  if (typeof raw.timeout_ms === "number") out.timeout_ms = raw.timeout_ms;
+  if (typeof raw.metadata === "object" && raw.metadata !== null) {
+    out.metadata = raw.metadata as Record<string, unknown>;
+  }
+  if (typeof raw.task_id === "string") out.task_id = raw.task_id;
+  return out;
+}
+
+export function makeSpawnSubagentTool(deps: SubagentToolDeps) {
+  return async (args: Record<string, unknown>): Promise<CoreToolResult> => {
+    const runtime = deps.runtime();
+    if (!runtime) {
+      return toolError("SpawnSubagent", new Error("subagent: runtime not wired"));
+    }
+    try {
+      const parsed = parseSpawnArgs(args);
+      if (!parsed.prompt) {
+        return toolError(
+          "SpawnSubagent",
+          new Error("EINVALID_ARG: prompt is required"),
+        );
+      }
+      const result = await runtime.spawnSubagent(parsed);
+      const lines: string[] = [
+        `Subagent ${result.subagent_id} (thread ${result.subagent_thread_id}) finished with status ${result.status}.`,
+      ];
+      if (result.halt_reason) lines.push(`halt_reason: ${result.halt_reason}`);
+      if (result.summary) {
+        lines.push("", "summary:", result.summary);
+      }
+      return {
+        tool_name: "SpawnSubagent",
+        success: result.status === "completed",
+        output: lines.join("\n"),
+        class: result.status === "completed" ? "ok" : "recoverable",
+      };
+    } catch (e) {
+      return toolError("SpawnSubagent", e);
+    }
+  };
+}
+
+export function makeAbortSubagentTool(deps: SubagentToolDeps) {
+  return async (args: Record<string, unknown>): Promise<CoreToolResult> => {
+    const runtime = deps.runtime();
+    if (!runtime) {
+      return toolError("AbortSubagent", new Error("subagent: runtime not wired"));
+    }
+    const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
+    if (!subagent_id) {
+      return toolError(
+        "AbortSubagent",
+        new Error("EINVALID_ARG: subagent_id is required"),
+      );
+    }
+    const reason = typeof args.reason === "string" ? args.reason : undefined;
+    try {
+      const ack = await runtime.abortSubagent(subagent_id, reason);
+      if (!ack) {
+        return toolError(
+          "AbortSubagent",
+          new Error(`ESUBAGENT_NOT_FOUND: no direct subagent with id ${subagent_id}`),
+        );
+      }
+      return {
+        tool_name: "AbortSubagent",
+        success: true,
+        output: `Aborted subagent ${subagent_id}${reason ? ` (${reason})` : ""}.`,
+        class: "ok",
+      };
+    } catch (e) {
+      return toolError("AbortSubagent", e);
+    }
+  };
+}

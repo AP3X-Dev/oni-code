@@ -2548,6 +2548,51 @@ export function wireRpcContext(
     const r = await runtime.taskStop(args, runtime.agentId);
     return { task: r.task, counts: r.counts };
   };
+  // S12-minimal — subagent lifecycle RPC hooks.
+  ctx.onSpawnSubagent = async (args) => {
+    const parsed: import("./types.js").SpawnSubagentArgs = {
+      prompt: typeof args.prompt === "string" ? args.prompt : "",
+    };
+    if (args.agent_role === "subagent" || args.agent_role === "coordinator") {
+      parsed.agent_role = args.agent_role;
+    }
+    if (typeof args.system_prompt === "string") parsed.system_prompt = args.system_prompt;
+    if (typeof args.model === "string") parsed.model = args.model;
+    if (Array.isArray(args.tool_allowlist)) {
+      parsed.tool_allowlist = (args.tool_allowlist as unknown[]).filter(
+        (v): v is string => typeof v === "string",
+      );
+    }
+    if (
+      args.permission_mode === "allow" ||
+      args.permission_mode === "auto" ||
+      args.permission_mode === "interactive" ||
+      args.permission_mode === "plan" ||
+      args.permission_mode === "deny"
+    ) {
+      parsed.permission_mode = args.permission_mode as import("./types.js").PermissionMode;
+    }
+    if (Array.isArray(args.permission_rules_patch)) {
+      parsed.permission_rules_patch = args.permission_rules_patch as import("./types.js").Rule[];
+    }
+    if (
+      args.execution_mode === "sync" ||
+      args.execution_mode === "async" ||
+      args.execution_mode === "worktree"
+    ) {
+      parsed.execution_mode = args.execution_mode as import("./types.js").SubagentExecutionMode;
+    }
+    if (typeof args.timeout_ms === "number") parsed.timeout_ms = args.timeout_ms;
+    if (typeof args.metadata === "object" && args.metadata !== null) {
+      parsed.metadata = args.metadata as Record<string, unknown>;
+    }
+    if (typeof args.task_id === "string") parsed.task_id = args.task_id;
+    return runtime.spawnSubagent(parsed);
+  };
+  ctx.onAbortSubagent = async (args) => {
+    const ack = await runtime.abortSubagent(args.subagent_id, args.reason);
+    return { ack };
+  };
   // S04 — background bash task RPC hooks.
   ctx.onBashTaskList = async (args) => {
     const filter: { agent_id?: string; state?: "running" | "finished" } = {};

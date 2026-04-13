@@ -29,6 +29,12 @@ import {
   TASK_GET_PARAMETERS,
   TASK_STOP_PARAMETERS,
 } from "./tasks.js";
+import {
+  makeSpawnSubagentTool,
+  makeAbortSubagentTool,
+  SPAWN_SUBAGENT_PARAMETERS,
+  ABORT_SUBAGENT_PARAMETERS,
+} from "./subagent.js";
 import type { AgentRuntime } from "../runtime.js";
 import type { SkillRegistry } from "../skills/registry.js";
 import { getStreamWriter } from "@oni.bot/core";
@@ -189,6 +195,15 @@ export type ToolRegistrationContext = {
    * are not registered.
    */
   tasksGetSettings?: () => import("../types.js").Settings;
+  /**
+   * S12-minimal — late-bound runtime accessor for subagent tools. When
+   * provided with a `settings.subagent.enabled` snapshot, SpawnSubagent +
+   * AbortSubagent are registered. The deferred subagent tools
+   * (SendMessage / WaitSubagent / ListSubagents / PruneSubagent /
+   * GetSubagent) are NOT registered in S12-minimal.
+   */
+  subagentRuntime?: () => AgentRuntime | null;
+  subagentGetSettings?: () => import("../types.js").Settings;
 };
 
 export type RegisteredTools = {
@@ -579,6 +594,35 @@ export function registerBuiltinTools(
           description:
             "Cancel a task. Shortcut for TaskUpdate({status: 'cancelled'}). Optional reason is stored on metadata.cancel_reason.",
           parameters: TASK_STOP_PARAMETERS,
+        },
+      );
+    }
+  }
+
+  // S12-minimal — register SpawnSubagent + AbortSubagent when enabled. The
+  // deferred subagent tools (SendMessage, WaitSubagent, ListSubagents,
+  // PruneSubagent, GetSubagent) are NOT registered in S12-minimal.
+  if (ctx.subagentRuntime && ctx.subagentGetSettings) {
+    const sub = ctx.subagentGetSettings().subagent;
+    if (sub?.enabled !== false) {
+      const spawnHandler = makeSpawnSubagentTool({ runtime: ctx.subagentRuntime });
+      const abortHandler = makeAbortSubagentTool({ runtime: ctx.subagentRuntime });
+      registry.register(
+        "SpawnSubagent",
+        async (args) => spawnHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "Spawn a subagent (sync mode) with a narrowed permission mode + tool allowlist. Blocks the parent turn until the subagent reaches a terminal state.",
+          parameters: SPAWN_SUBAGENT_PARAMETERS,
+        },
+      );
+      registry.register(
+        "AbortSubagent",
+        async (args) => abortHandler((args ?? {}) as Record<string, unknown>),
+        {
+          description:
+            "Cancel a direct-child subagent by id. Propagates via the runtime's lineage walk.",
+          parameters: ABORT_SUBAGENT_PARAMETERS,
         },
       );
     }
