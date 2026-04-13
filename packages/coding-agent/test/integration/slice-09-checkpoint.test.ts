@@ -89,6 +89,9 @@ async function buildRuntime(opts: {
     opts.threadId ?? store.create({ cwd: opts.cwd, model: "mock" }).id;
   const settings = opts.settings ?? defaultSettings();
 
+  // S09 — late-bound ref so `emitCheckpoint` forwarded to the graph can call
+  // into the runtime (constructed after the graph is compiled).
+  const runtimeRef: { current: AgentRuntime | null } = { current: null };
   const { compiled, checkpointer } = await compileCodingAgentGraph({
     toolHost,
     driver: opts.driver,
@@ -99,6 +102,7 @@ async function buildRuntime(opts: {
     sessionStore: store,
     threadId,
     dbPath,
+    emitCheckpoint: (info) => runtimeRef.current?.emitCheckpoint(info),
   });
 
   const emitted: Array<{ type: string; [k: string]: unknown }> = [];
@@ -110,7 +114,9 @@ async function buildRuntime(opts: {
     skills: [],
     sessionStore: store,
     checkpointer,
+    toolHost,
   });
+  runtimeRef.current = runtime;
 
   return {
     runtime,
@@ -124,6 +130,121 @@ async function buildRuntime(opts: {
     },
   };
 }
+
+// --------------------------------------------------- T6 — checkpoint emission --
+
+describe("S09 — checkpoint emission", () => {
+  let t: Awaited<ReturnType<typeof tempRoots>>;
+  beforeEach(async () => {
+    t = await tempRoots();
+  });
+  afterEach(async () => {
+    await t.clean();
+  });
+
+  it("writes one checkpoint SessionEntry per tool result (default every_n=1)", async () => {
+    // Scripted driver: emit 3 tool_calls across 3 turns, then end.
+    const driver = new ToolThenEndDriver([
+      { id: "tc-1", name: "read_file", args: { path: "/x" } },
+      { id: "tc-2", name: "read_file", args: { path: "/y" } },
+      { id: "tc-3", name: "read_file", args: { path: "/z" } },
+    ]);
+    const bundle = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver,
+      toolSetup: (h) => {
+        h.register("read_file", async () => ({
+          tool_name: "read_file",
+          success: true,
+          output: "file content",
+        }));
+      },
+      registerBuiltins: false,
+    });
+    try {
+      await bundle.runtime.prompt({ text: "go" });
+      const entries = bundle.store.entries(bundle.threadId);
+      const checkpoints = entries.filter((e) => e.kind === "checkpoint");
+      expect(checkpoints.length).toBe(3);
+      // Each checkpoint carries a last_tool_call_id.
+      const ids = checkpoints.map((e) => (e.payload as Record<string, unknown>).last_tool_call_id);
+      expect(ids).toEqual(["tc-1", "tc-2", "tc-3"]);
+      // checkpoint_written events emitted.
+      const cw = bundle.emitted.filter((e) => e.type === "checkpoint_written");
+      expect(cw.length).toBe(3);
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it("every_n_tool_results:2 writes half as many checkpoints", async () => {
+    const driver = new ToolThenEndDriver([
+      { id: "tc-1", name: "read_file", args: {} },
+      { id: "tc-2", name: "read_file", args: {} },
+      { id: "tc-3", name: "read_file", args: {} },
+      { id: "tc-4", name: "read_file", args: {} },
+      { id: "tc-5", name: "read_file", args: {} },
+    ]);
+    const settings = defaultSettings();
+    settings.checkpoint.every_n_tool_results = 2;
+    const bundle = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver,
+      settings,
+      toolSetup: (h) => {
+        h.register("read_file", async () => ({
+          tool_name: "read_file",
+          success: true,
+          output: "",
+        }));
+      },
+      registerBuiltins: false,
+    });
+    try {
+      await bundle.runtime.prompt({ text: "go" });
+      const entries = bundle.store.entries(bundle.threadId);
+      const checkpoints = entries.filter((e) => e.kind === "checkpoint");
+      expect(checkpoints.length).toBe(2); // tool #2 and #4
+      const ids = checkpoints.map((e) => (e.payload as Record<string, unknown>).last_tool_call_id);
+      expect(ids).toEqual(["tc-2", "tc-4"]);
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it("checkpoint.enabled:false writes zero checkpoints", async () => {
+    const driver = new ToolThenEndDriver([
+      { id: "tc-1", name: "read_file", args: {} },
+      { id: "tc-2", name: "read_file", args: {} },
+    ]);
+    const settings = defaultSettings();
+    settings.checkpoint.enabled = false;
+    const bundle = await buildRuntime({
+      cwd: t.cwd,
+      configRoot: t.configRoot,
+      driver,
+      settings,
+      toolSetup: (h) => {
+        h.register("read_file", async () => ({
+          tool_name: "read_file",
+          success: true,
+          output: "",
+        }));
+      },
+      registerBuiltins: false,
+    });
+    try {
+      await bundle.runtime.prompt({ text: "go" });
+      const entries = bundle.store.entries(bundle.threadId);
+      const checkpoints = entries.filter((e) => e.kind === "checkpoint");
+      expect(checkpoints.length).toBe(0);
+    } finally {
+      await bundle.close();
+    }
+  });
+});
 
 // --------------------------------------------------- T5 — queue persistence --
 
