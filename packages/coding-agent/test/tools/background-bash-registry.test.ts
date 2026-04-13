@@ -219,6 +219,66 @@ describe("createBackgroundBashRegistry", () => {
   });
 });
 
+describe("createBackgroundBashRegistry — readTail (S17)", () => {
+  it("returns the rolling output from cursor=0, advances next_cursor, exposes task_state", async () => {
+    const child = spawnNode(
+      "process.stdout.write('hello-world'); setTimeout(()=>process.exit(0), 30)",
+    );
+    const task = reg.register({
+      task_id: "tail-1",
+      agent_id: "A",
+      cmd: "x",
+      cwd: process.cwd(),
+      child,
+    });
+    await waitForExit(child);
+    // Allow the registry's exit handler to finalize.
+    await new Promise((r) => setTimeout(r, 50));
+    const r1 = await reg.readTail(task.task_id, 0);
+    expect(r1).toBeTruthy();
+    expect(r1!.task_state).toBe("finished");
+    expect(r1!.output).toContain("hello-world");
+    expect(r1!.next_cursor).toBeGreaterThan(0);
+    expect(r1!.next_cursor).toBeGreaterThanOrEqual(r1!.output.length);
+    // Follow-up read at the new cursor is empty.
+    const r2 = await reg.readTail(task.task_id, r1!.next_cursor);
+    expect(r2).toBeTruthy();
+    expect(r2!.output).toBe("");
+    expect(r2!.next_cursor).toBe(r1!.next_cursor);
+    expect(r2!.eof_reached).toBe(true);
+  }, 10_000);
+
+  it("unknown task_id returns undefined", async () => {
+    const res = await reg.readTail("does-not-exist", 0);
+    expect(res).toBeUndefined();
+  });
+
+  it("caps a single read at the max slice bytes (64 KiB)", async () => {
+    // Produce > 64 KiB via a tight write loop inside the child (keeps the
+    // command line short on Windows while exercising the slice cap).
+    const child = spawnNode(
+      "let s='x'.repeat(1024); for (let i=0;i<70;i++) process.stdout.write(s); setTimeout(()=>process.exit(0), 30)",
+    );
+    const task = reg.register({
+      task_id: "tail-big",
+      agent_id: "A",
+      cmd: "x",
+      cwd: process.cwd(),
+      child,
+    });
+    await waitForExit(child);
+    await new Promise((r) => setTimeout(r, 100));
+    const r1 = await reg.readTail(task.task_id, 0);
+    expect(r1).toBeTruthy();
+    // Single-call slice cap is 64 KiB.
+    expect(r1!.output.length).toBeLessThanOrEqual(64 * 1024);
+    expect(r1!.next_cursor).toBeLessThanOrEqual(64 * 1024);
+    // Continue past the cap to drain.
+    const r2 = await reg.readTail(task.task_id, r1!.next_cursor);
+    expect(r2!.output.length).toBeGreaterThan(0);
+  }, 15_000);
+});
+
 describe("createBackgroundBashRegistry — temp file path", () => {
   it("places temp files in configured tempDir with task_id in filename", async () => {
     const t = join(tmpdir(), "oni-test-" + Math.random().toString(36).slice(2));

@@ -72,12 +72,32 @@ export interface KillOptions {
   signal?: "SIGTERM" | "SIGKILL";
 }
 
+export interface ReadTailResult {
+  output: string;
+  next_cursor: number;
+  eof_reached: boolean;
+  task_state: BackgroundTaskState;
+  seq: number;
+}
+
+export interface ReadTailOptions {
+  /** Max bytes returned in a single call. Defaults to 64 KiB. */
+  max_bytes?: number;
+}
+
 export interface BackgroundBashRegistry {
   register(args: RegisterArgs): BackgroundTask;
   get(task_id: string): BackgroundTask | undefined;
   list(filter?: ListFilter): BackgroundTask[];
   kill(task_id: string, opts?: KillOptions): Promise<{ killed: boolean; reason?: string }>;
   killByAgent(agent_id: string): Promise<string[]>;
+  /**
+   * S17 — Cursor-based tail. Reads bytes [cursor, cursor+max_bytes) from the
+   * per-task temp file (or rolling buffer when the temp file is absent), and
+   * returns the utf-8 string plus a new monotonic cursor. Returns undefined
+   * for unknown `task_id`.
+   */
+  readTail(task_id: string, cursor: number, opts?: ReadTailOptions): Promise<ReadTailResult | undefined>;
   size(): number;
   shutdown(): Promise<void>;
 }
@@ -395,6 +415,56 @@ export function createBackgroundBashRegistry(
     return entries.size;
   }
 
+  async function readTail(
+    task_id: string,
+    cursor: number,
+    readOpts: ReadTailOptions = {},
+  ): Promise<ReadTailResult | undefined> {
+    const entry = entries.get(task_id);
+    if (!entry) return undefined;
+    const max = Math.max(1, readOpts.max_bytes ?? 64 * 1024);
+    const startCursor = Math.max(0, Math.floor(cursor));
+
+    // Preferred path: read from temp file between [startCursor, startCursor+max).
+    let bytes: Buffer | null = null;
+    try {
+      const handle = await fs.open(entry.task.temp_file_path, "r");
+      try {
+        const buf = Buffer.alloc(max);
+        const { bytesRead } = await handle.read(buf, 0, max, startCursor);
+        bytes = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      bytes = null;
+    }
+
+    // Fallback: rolling in-memory buffer. Cursor semantics are different here
+    // — the rolling buffer is only the last `maxOutputBytes` of output, so
+    // we clamp `cursor` at `rolling.length`.
+    if (bytes === null) {
+      const rolling = entry.task.rolling_output;
+      const rollStart = Math.min(startCursor, rolling.length);
+      const rollEnd = Math.min(rollStart + max, rolling.length);
+      bytes = rolling.subarray(rollStart, rollEnd);
+    }
+
+    // Decode; if the tail slice ends mid-multibyte, `toString("utf8")` still
+    // produces replacement chars. That's acceptable — callers can refetch
+    // from the same next_cursor to drain subsequent reads.
+    const output = bytes.toString("utf8");
+    const next_cursor = startCursor + bytes.length;
+    const eof_reached = bytes.length < max;
+    return {
+      output,
+      next_cursor,
+      eof_reached,
+      task_state: entry.task.state,
+      seq: entry.task.output_seq,
+    };
+  }
+
   async function shutdown(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -428,5 +498,5 @@ export function createBackgroundBashRegistry(
     }
   }
 
-  return { register, get, list, kill, killByAgent, size, shutdown };
+  return { register, get, list, kill, killByAgent, readTail, size, shutdown };
 }
