@@ -553,9 +553,16 @@ describe("S04 — bash hardening", () => {
       await bundle.runtime.prompt({ text: "go" });
       const end = toolEndResults(bundle.emitted).find((r) => r.name === "bash");
       const parsed = JSON.parse(end!.result) as { background_task_id: string };
-      // Give the child + retention timer time to run.
-      await new Promise((r) => setTimeout(r, 400));
-      const got = bundle.runtime.bashRegistry.get(parsed.background_task_id);
+      // Poll until the child exits and the 0ms retention timer fires. Node
+      // process startup on Windows under full-suite load can run hundreds
+      // of ms past the spawn, so a fixed 400ms wait was flaky (rule 8).
+      const deadline = Date.now() + 5000;
+      let got: unknown;
+      while (Date.now() < deadline) {
+        got = bundle.runtime.bashRegistry.get(parsed.background_task_id);
+        if (got === undefined) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
       expect(got).toBeUndefined();
     } finally {
       await bundle.close();
@@ -566,9 +573,13 @@ describe("S04 — bash hardening", () => {
 
   it("large output spills to temp file; foreground result carries truncated + full_output_path", async () => {
     // 200k bytes through BashController's existing 100k BUFFER_CAP → truncated.
-    const bigEmit = IS_WINDOWS
-      ? 'for /L %i in (1,1,2000) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
-      : 'for i in $(seq 1 2000); do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done';
+    // Pre-write a file in cwd and stream it via `type`/`cat` against the
+    // relative name. An absolute path with spaces breaks under Node's
+    // cmd.exe argv escaping; relative name + cwd sidesteps that. See rule 8
+    // history — prior shell-loop emit was flaky under Windows full-suite load.
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(join(t.cwd, "big.txt"), "x".repeat(200000), "utf8");
+    const bigEmit = IS_WINDOWS ? `type big.txt` : `cat big.txt`;
     const driver = new ScriptedDriver(
       scriptSingleToolCall("bash", { command: bigEmit, timeout_ms: 15000 }),
     );

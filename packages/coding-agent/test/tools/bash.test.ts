@@ -123,10 +123,12 @@ describe("BashController.exec", () => {
   it("writes overflow tail to tmp file and returns full_output_path", async () => {
     const t = await tree();
     try {
-      // Generate >100KB of output.
-      const cmd = IS_WINDOWS
-        ? 'for /L %i in (1,1,2000) do @echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-        : 'for i in $(seq 1 2000); do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; done';
+      // Generate >100KB of output by pre-writing a file in cwd and
+      // streaming it via `type`/`cat` against the relative name. An
+      // absolute path with spaces breaks under Node's cmd.exe argv
+      // escaping; relative name + BashController cwd sidesteps that.
+      await fs.writeFile(join(t.root, "big.txt"), "a".repeat(200000), "utf8");
+      const cmd = IS_WINDOWS ? `type big.txt` : `cat big.txt`;
       const bc = new BashController({ cwd: t.root });
       const r = await bc.exec({ command: cmd, timeout_ms: 15000 });
       const parsed = JSON.parse(r.output);
