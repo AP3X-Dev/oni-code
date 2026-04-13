@@ -34,15 +34,38 @@ export interface HttpRuntimeFactoryArgs {
   onEvent: (event: PooledEvent) => void;
 }
 
+export interface ApiKeySpec {
+  key: string;
+  /**
+   * Session scope. `"all"` (default) can access any session; `"own"`
+   * restricts to sessions created by this key (multi-tenant isolation).
+   */
+  scope?: "own" | "all";
+  /**
+   * Per-key rate limit. Token bucket; each request costs 1 token. Omit
+   * for unlimited.
+   */
+  rate?: { capacity: number; refillPerSec: number };
+}
+
 export interface HttpServerOpts<R extends HttpServerPromptingRuntime> {
   /** Caller-supplied runtime factory. Responsible for wiring `onEvent`. */
   runtimeFactory: (args: HttpRuntimeFactoryArgs) => Promise<R>;
   /** Pool of live runtimes. */
   pool: SessionPool<R>;
-  /** Allowed API keys. All requests require one of these. */
-  apiKeys: readonly string[];
+  /**
+   * Allowed API keys. Strings are shorthand for `{ key, scope: "all" }`
+   * (back-compat with S20-minimal). Use `ApiKeySpec` for scoped keys and
+   * per-key rate limiting.
+   */
+  apiKeys: readonly (string | ApiKeySpec)[];
   /** Max request body bytes (non-SSE). Default 1 MiB. */
   maxBodyBytes?: number;
+  /**
+   * CORS allowed origins. `["*"]` allows all; omit / `[]` emits no CORS
+   * headers (local-first default).
+   */
+  corsOrigins?: readonly string[];
 }
 
 export interface HttpServerHandle {
@@ -52,16 +75,64 @@ export interface HttpServerHandle {
   readonly address: string | null;
 }
 
-function timingSafeKeyMatch(provided: string, allowed: readonly string[]): boolean {
-  if (!provided) return false;
+interface NormalizedKey {
+  key: string;
+  scope: "own" | "all";
+  rate: { capacity: number; refillPerSec: number } | null;
+}
+
+function normalizeKeys(raw: readonly (string | ApiKeySpec)[]): NormalizedKey[] {
+  return raw.map((k) => {
+    if (typeof k === "string") return { key: k, scope: "all" as const, rate: null };
+    return {
+      key: k.key,
+      scope: k.scope ?? "all",
+      rate: k.rate ?? null,
+    };
+  });
+}
+
+/**
+ * Constant-time match across the configured key set. Returns the matching
+ * spec when found. Runs timingSafeEqual across every entry regardless of
+ * early match so total time is constant.
+ */
+function timingSafeKeyMatch(
+  provided: string,
+  allowed: readonly NormalizedKey[],
+): NormalizedKey | null {
+  if (!provided) return null;
   const pb = Buffer.from(provided, "utf8");
-  let match = false;
-  for (const key of allowed) {
-    const kb = Buffer.from(key, "utf8");
+  let found: NormalizedKey | null = null;
+  for (const entry of allowed) {
+    const kb = Buffer.from(entry.key, "utf8");
     if (kb.length !== pb.length) continue;
-    if (timingSafeEqual(kb, pb)) match = true;
+    if (timingSafeEqual(kb, pb)) found = entry;
   }
-  return match;
+  return found;
+}
+
+interface TokenBucket {
+  tokens: number;
+  capacity: number;
+  refillPerSec: number;
+  lastRefill: number;
+}
+
+function refillBucket(b: TokenBucket, now: number): void {
+  const elapsed = (now - b.lastRefill) / 1000;
+  if (elapsed <= 0) return;
+  b.tokens = Math.min(b.capacity, b.tokens + elapsed * b.refillPerSec);
+  b.lastRefill = now;
+}
+
+function tryConsume(b: TokenBucket, cost = 1): boolean {
+  refillBucket(b, Date.now());
+  if (b.tokens >= cost) {
+    b.tokens -= cost;
+    return true;
+  }
+  return false;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -105,17 +176,67 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
   let server: Server | null = null;
   let port: number | null = null;
   let address: string | null = null;
+  const keys = normalizeKeys(opts.apiKeys);
+  const corsOrigins = opts.corsOrigins ?? [];
+  const corsAllowAll = corsOrigins.includes("*");
+  // Per-key rate-limit buckets.
+  const buckets = new Map<string, TokenBucket>();
+  for (const k of keys) {
+    if (k.rate) {
+      buckets.set(k.key, {
+        tokens: k.rate.capacity,
+        capacity: k.rate.capacity,
+        refillPerSec: k.rate.refillPerSec,
+        lastRefill: Date.now(),
+      });
+    }
+  }
+  // Ownership map: session_id → key that created it. Populated on POST /v1/task.
+  const sessionOwner = new Map<string, string>();
+
+  function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
+    if (corsOrigins.length === 0) return;
+    const origin = req.headers.origin;
+    const originStr = Array.isArray(origin) ? origin[0] : origin;
+    if (corsAllowAll) {
+      res.setHeader("access-control-allow-origin", "*");
+    } else if (originStr && corsOrigins.includes(originStr)) {
+      res.setHeader("access-control-allow-origin", originStr);
+      res.setHeader("vary", "Origin");
+    }
+    res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+    res.setHeader("access-control-allow-headers", "content-type, x-api-key");
+    res.setHeader("access-control-max-age", "600");
+  }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    applyCorsHeaders(req, res);
+    const method = (req.method ?? "GET").toUpperCase();
+
+    // CORS preflight bypasses auth + routing.
+    if (method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     const apiKey = req.headers["x-api-key"];
     const keyStr = Array.isArray(apiKey) ? apiKey[0] ?? "" : apiKey ?? "";
-    if (!timingSafeKeyMatch(keyStr, opts.apiKeys)) {
+    const matched = timingSafeKeyMatch(keyStr, keys);
+    if (!matched) {
       sendJson(res, 401, { error: "unauthorized" });
       return;
     }
 
+    // Rate-limit gate (per-key, after auth).
+    const bucket = buckets.get(matched.key);
+    if (bucket && !tryConsume(bucket)) {
+      res.setHeader("retry-after", "1");
+      sendJson(res, 429, { error: "rate_limited" });
+      return;
+    }
+
     const url = req.url ?? "/";
-    const method = (req.method ?? "GET").toUpperCase();
 
     // POST /v1/task
     if (method === "POST" && TASK_RE.test(url)) {
@@ -134,6 +255,17 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
           ? parsed.session_id
           : `sess-${randomUUID()}`;
       const cwd = typeof parsed.cwd === "string" ? parsed.cwd : undefined;
+
+      // Scope gate: a caller-provided session_id that belongs to a different
+      // "own"-scoped owner is forbidden.
+      if (matched.scope === "own") {
+        const existing = sessionOwner.get(session_id);
+        if (existing && existing !== matched.key) {
+          sendJson(res, 403, { error: "forbidden", reason: "session_scope" });
+          return;
+        }
+      }
+
       try {
         const runtime = await opts.pool.acquire(session_id, () =>
           opts.runtimeFactory({
@@ -142,6 +274,8 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
             onEvent: (event) => opts.pool.emit(session_id, event),
           }),
         );
+        // Record ownership for scope enforcement across future calls.
+        if (!sessionOwner.has(session_id)) sessionOwner.set(session_id, matched.key);
         // Fire and forget — errors surface as events on the stream.
         void runtime.prompt({ text: parsed.text }).catch((e) => {
           opts.pool.emit(session_id, {
@@ -168,6 +302,14 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       if (!runtime) {
         sendJson(res, 404, { error: "session_not_found", session_id: id });
         return;
+      }
+      // Scope gate: "own" keys may only touch sessions they created.
+      if (matched.scope === "own") {
+        const owner = sessionOwner.get(id);
+        if (owner !== matched.key) {
+          sendJson(res, 403, { error: "forbidden", reason: "session_scope" });
+          return;
+        }
       }
 
       if (method === "POST" && action === "message") {
@@ -267,6 +409,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       server = null;
       await new Promise<void>((resolve) => s.close(() => resolve()));
       await opts.pool.close();
+      sessionOwner.clear();
     },
   };
 }

@@ -91,13 +91,11 @@ export class McpBridge {
     if (!entry) return;
     entry.connected = false;
     await entry.client.close();
-    // Remove any tools that are still deferred (not yet promoted).
+    // Drop any deferred-pool entries this server still owned (not yet
+    // promoted). Promoted entries stay — their handler closures return
+    // EMCP_DISCONNECTED on subsequent calls.
     for (const fqn of entry.registered) {
-      // If still in deferred pool, drop it; if promoted, leave it — the
-      // handler closure will throw EMCP_DISCONNECTED when called.
-      // DeferredToolRegistry has no `delete` today; keeping the entry in
-      // the pool with a handler that throws is equivalent and simpler.
-      void fqn;
+      this.deferred.delete(fqn);
     }
     this.entries.delete(id);
   }

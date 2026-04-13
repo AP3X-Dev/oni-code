@@ -111,4 +111,11 @@ describe("DeferredToolRegistry", () => {
     const r = reg.promote("nope", target);
     expect(r).toBe(false);
   });
+
+  it("delete removes without promoting; returns false for unknown", () => {
+    reg.add(def("x", "y"));
+    expect(reg.delete("x")).toBe(true);
+    expect(reg.has("x")).toBe(false);
+    expect(reg.delete("x")).toBe(false);
+  });
 });

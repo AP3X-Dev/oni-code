@@ -106,6 +106,16 @@ export class DeferredToolRegistry {
     return Array.from(this.defs.keys()).sort();
   }
 
+  /**
+   * Remove a deferred entry without promoting it. Returns true when a
+   * removal happened. Use-case: a source that owns a batch of deferred
+   * tools (e.g. an MCP server) disconnects and wants to reclaim pool
+   * budget — previously the entries would linger behind.
+   */
+  delete(name: string): boolean {
+    return this.defs.delete(name);
+  }
+
   size(): number {
     return this.defs.size;
   }
