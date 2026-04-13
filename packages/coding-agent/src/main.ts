@@ -794,6 +794,13 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
             driver,
             modelName: formatModelName(ctx.currentModel ?? undefined) ?? "mock",
             thinkingLevel: ctx.currentThinking,
+            // S08 — manual trigger bypasses escalation (OQ-8). Role taken from
+            // the current checkpoint; keepRecentApplied is the settings
+            // baseline (no escalation multiplier).
+            agentRole: cpState.agent_role ?? "root",
+            escalationLevel: 0,
+            keepRecentApplied: sessionCtx.settings.compaction.keep_recent_tokens,
+            priorSummary: null,
             ...(customInstructions ? { customInstructions } : {}),
           });
           try {

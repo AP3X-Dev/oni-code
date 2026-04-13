@@ -148,6 +148,10 @@ export function makeCompactionNode(deps: CompactionNodeDeps = {}): NodeFn<Coding
       driver: deps.driver,
       modelName: effectiveModel,
       thinkingLevel: effectiveThinking,
+      agentRole: state.agent_role,
+      escalationLevel: 0,
+      keepRecentApplied: state.settings.compaction.keep_recent_tokens,
+      priorSummary: null,
       ...(deps.customInstructions ? { customInstructions: deps.customInstructions } : {}),
     });
 
