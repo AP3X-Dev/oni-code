@@ -213,6 +213,72 @@ export function buildHandleMeta(args: {
   return meta;
 }
 
+/**
+ * S12-minimal — fully-validated spawn request. Assembled by the runtime's
+ * `spawnSubagent` method and handed to the injected `subagentFactory` so
+ * main.ts (or a test harness) can construct the child runtime.
+ */
+export type SubagentSpawnRequest = {
+  subagent_id: string;
+  subagent_thread_id: string;
+  parent_agent_id: string;
+  parent_thread_id: string;
+  agent_role: "subagent" | "coordinator";
+  execution_mode: SubagentExecutionMode;
+  /** Narrowed Settings snapshot for the child runtime. */
+  settings: Settings;
+  /**
+   * Effective tool allowlist (either user-supplied or computed defaults).
+   * The factory uses this to scope the child's ToolHost.
+   */
+  tool_allowlist: string[];
+  /** Parent's rules_patch installed at "spawn" source precedence. */
+  permission_rules_patch: Rule[];
+  /** Target permission mode (narrowed; validated by caller). */
+  permission_mode: PermissionMode;
+  /** Parent-supplied initial prompt text for the subagent's first turn. */
+  prompt: string;
+  /** Optional system-prompt override for the subagent. */
+  system_prompt?: string;
+  /** Optional model override (falls through to parent's default when unset). */
+  model?: string;
+  /** Caller metadata pass-through (surfaced on the handle). */
+  metadata?: Record<string, unknown>;
+  task_id?: string;
+  /** Bridge callback to re-emit the subagent's events on the parent runtime. */
+  parentEmit: (event: import("../modes/rpc.js").RpcEvent) => void;
+  /**
+   * Called by the factory when the subagent runtime reaches a terminal
+   * state. The runtime surface uses this to transition the handle and
+   * resolve the sync-mode terminal promise.
+   */
+  onTerminal: (status: "completed" | "failed" | "aborted", halt_reason?: string, summary?: string) => void;
+  /** Timeout ms. Falls back to settings.subagent.default_timeout_ms. */
+  timeout_ms: number;
+};
+
+/**
+ * Result of the injected factory. The runtime surface stores `runtime` in
+ * `_subagents`; `cleanup` is called on the handle's terminal transition
+ * (also on parent abort). `runPromise` resolves when the subagent's turn
+ * loop completes — sync-mode spawns await this.
+ */
+export type SubagentFactoryResult = {
+  runtime: import("../runtime.js").AgentRuntime;
+  cleanup: () => void | Promise<void>;
+  /**
+   * Resolves to the terminal status + summary when the subagent completes.
+   * The factory is responsible for starting the first turn and resolving
+   * this promise when the subagent's runtime reaches turn_end / halt /
+   * abort. The runtime surface awaits it in sync mode.
+   */
+  runPromise: Promise<{
+    status: "completed" | "failed" | "aborted";
+    halt_reason?: string;
+    summary?: string;
+  }>;
+};
+
 /** Generate canonical ids for a new spawn. Separate for test determinism. */
 export function newSpawnIds(
   ids?: { subagent_id?: string; subagent_thread_id?: string },

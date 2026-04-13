@@ -287,6 +287,24 @@ export class AgentRuntime {
        * skips the gate (legacy tests).
        */
       permissionManager?: import("./permissions/manager.js").PermissionManager;
+      /**
+       * S12-minimal — factory that constructs a child AgentRuntime for a
+       * spawned subagent. Lives in main.ts (or a test harness) so the
+       * runtime doesn't import the graph module directly. Receives the
+       * fully-validated `SubagentSpawnRequest` and must return a
+       * constructed runtime + cleanup callback. When omitted,
+       * `spawnSubagent` throws `ESUBAGENT_NOT_WIRED`.
+       */
+      subagentFactory?: (
+        req: import("./subagent/spawn.js").SubagentSpawnRequest,
+      ) => Promise<import("./subagent/spawn.js").SubagentFactoryResult>;
+      /**
+       * S12-minimal — list of tool names available on this runtime's ToolHost.
+       * Used to validate that a subagent's `tool_allowlist` is a subset.
+       * When absent, allowlist validation falls back to an empty set
+       * (callers should wire this from `toolHost.list()`).
+       */
+      listParentTools?: () => readonly string[];
     },
   ) {
     this.activeThreadId = deps.threadId;
@@ -1010,6 +1028,21 @@ export class AgentRuntime {
     // cancellation side-effects land shortly after.
     if (this.deps.settings?.tasks?.cancel_subagent_tasks_on_parent_abort !== false) {
       void this._cancelSubagentTasksOnAbort();
+    }
+    // S12-minimal — propagate abort to every registered direct-child
+    // subagent. Fire-and-forget to keep abort() synchronous in spirit;
+    // each subagent's runtime cascades its own abort internally.
+    for (const [id, handle] of this._subagents.entries()) {
+      // Skip already-terminal handles (idempotent).
+      const st = handle.meta.status;
+      if (st === "completed" || st === "failed" || st === "aborted") continue;
+      try {
+        handle.runtime.abort();
+      } catch {
+        /* best-effort */
+      }
+      void handle.markTerminal("aborted", "parent_abort");
+      void id; // silence unused
     }
   }
 
@@ -1836,14 +1869,19 @@ export class AgentRuntime {
    * this runtime's own agent_id. Called from `abort()` when
    * `settings.tasks.cancel_subagent_tasks_on_parent_abort` is true.
    *
-   * S11 uses a lineage approximation (assignee != self in same thread);
-   * S12 will refine this to a proper parent_agent_id lineage walk.
+   * S12-minimal T7m — swap to real `_walkLineage()` (T2s SQL recursive
+   * CTE). Any task assigned to a descendant agent in our lineage is
+   * cancelled; sibling/unrelated agents are untouched. When no store is
+   * wired the walk returns `[self]` so we cancel nothing — matching the
+   * old approximation's degenerate case.
    */
   private async _cancelSubagentTasksOnAbort(): Promise<void> {
+    const lineage = new Set(this._walkLineage());
+    lineage.delete(this._agentId); // never cancel self-assigned tasks
     const tasks = Array.from(this._activeTasks.values());
     for (const t of tasks) {
       if (t.status !== "in_progress") continue;
-      if (t.assignee_agent_id === this._agentId) continue;
+      if (!lineage.has(t.assignee_agent_id)) continue;
       try {
         await this.taskUpdate(
           {
@@ -1857,6 +1895,367 @@ export class AgentRuntime {
         /* best-effort; abort must not throw on task side-effects */
       }
     }
+  }
+
+  // -------------------------------------------------------- S12-minimal subagents --
+
+  /**
+   * S12-minimal — in-memory map of spawned subagents, keyed by `subagent_id`.
+   * Parent runtime owns every entry. `abort()` iterates this map to cascade
+   * cancellation. Handles survive beyond the spawning tool call (async mode
+   * ships in S12-extended; in S12-minimal sync-mode spawns remove the handle
+   * on terminal transition via `_pruneSubagentOnTerminal`).
+   */
+  private readonly _subagents: Map<
+    string,
+    import("./subagent/handle.js").SubagentHandleRuntime
+  > = new Map();
+
+  /** Read-only view of direct children handles. */
+  get subagents(): ReadonlyMap<string, import("./subagent/handle.js").SubagentHandleRuntime> {
+    return this._subagents;
+  }
+
+  /**
+   * S12-minimal — walk the agent lineage from this runtime via the T2s
+   * SessionStore CTE. Returns `[self, child, grandchild, ...]`; falls back
+   * to `[self]` when no store is wired. Used by `abort()` to cascade and by
+   * `_cancelSubagentTasksOnAbort` (T7m) to replace the S11 approximation.
+   */
+  _walkLineage(): string[] {
+    if (!this.deps.sessionStore) return [this._agentId];
+    try {
+      return this.deps.sessionStore.walkAgentLineage(this._agentId);
+    } catch {
+      return [this._agentId];
+    }
+  }
+
+  /**
+   * S12-minimal — spawn a subagent under this runtime. Validates caps,
+   * permission narrowing, and tool allowlist subset; persists
+   * `thread_create` + `subagent_spawn` SessionEntries; delegates runtime
+   * construction to the injected `subagentFactory`; in sync mode awaits the
+   * subagent's terminal transition and returns a completion report.
+   *
+   * Errors throw with stable codes: EPERMISSION_ESCALATION,
+   * EAGENT_TOOLS_ESCALATION, ESUBAGENT_CAP, ESUBAGENT_DEPTH,
+   * ESUBAGENT_NOT_WIRED, ENOT_IMPLEMENTED_YET (async/worktree),
+   * EHOOK_BLOCKED (SubagentStart veto).
+   */
+  async spawnSubagent(
+    args: import("./types.js").SpawnSubagentArgs,
+  ): Promise<{
+    subagent_id: string;
+    subagent_thread_id: string;
+    status: "completed" | "failed" | "aborted" | "running";
+    halt_reason?: string;
+    summary?: string;
+  }> {
+    const {
+      SpawnValidationError,
+      buildHandleMeta,
+      buildSubagentSettings,
+      computeDefaultAllowlist,
+      newSpawnIds,
+      validateCaps,
+      validateExecutionMode,
+      validatePermissionNarrowing,
+      validateToolAllowlist,
+    } = await import("./subagent/spawn.js");
+    const { createEventBridge } = await import("./subagent/event-bridge.js");
+
+    if (!this.deps.subagentFactory) {
+      throw new Error("ESUBAGENT_NOT_WIRED: runtime.spawnSubagent requires a subagentFactory dep");
+    }
+    const settings = this.deps.settings;
+    const subSettings = settings?.subagent;
+    if (!subSettings || subSettings.enabled === false) {
+      throw new Error("ESUBAGENT_DISABLED: settings.subagent.enabled is false");
+    }
+
+    // --- 1. Execution mode gate (sync-only in S12-minimal). -------------
+    const execMode = validateExecutionMode(args.execution_mode);
+
+    // --- 2. Permission narrowing on mode override. ----------------------
+    const parentMode = this.deps.permissionManager?.getMode()
+      ?? settings?.permissions?.mode
+      ?? "interactive";
+    validatePermissionNarrowing(parentMode, args.permission_mode);
+
+    // --- 3. Tool allowlist subset check. --------------------------------
+    const parentTools = this.deps.listParentTools?.() ?? [];
+    validateToolAllowlist(parentTools, args.tool_allowlist);
+
+    // --- 4. Caps. -------------------------------------------------------
+    const currentLineageDepth = this._computeCurrentLineageDepth();
+    validateCaps({
+      currentDirectChildren: this._subagents.size,
+      maxConcurrentDirect: subSettings.max_concurrent_direct,
+      currentLineageDepth,
+      maxLineageDepth: subSettings.max_lineage_depth,
+    });
+
+    // --- 5. SubagentStart hook veto (before any state change). ----------
+    if (this.deps.hooksEngine) {
+      const payload = {
+        ...this._buildHookPayload("SubagentStart"),
+        prompt: args.prompt,
+        agent_role: args.agent_role ?? "subagent",
+      };
+      const result = await this.deps.hooksEngine.run("SubagentStart", payload).catch(() => null);
+      if (result && !result.allowed) {
+        const reason = result.blockers[0]?.reason ?? "blocked";
+        throw new Error(`EHOOK_BLOCKED: SubagentStart veto (${reason})`);
+      }
+    }
+
+    // --- 6. Compute spawn inputs. ---------------------------------------
+    const ids = newSpawnIds();
+    const childSettings = buildSubagentSettings(settings as Settings, args);
+    const effectiveAllowlist = args.tool_allowlist ?? computeDefaultAllowlist(
+      parentTools,
+      subSettings.strip_tools_by_default ?? [],
+    );
+
+    // --- 7. Persist thread_create + subagent_spawn SessionEntries. ------
+    if (this.deps.sessionStore) {
+      try {
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "thread_create",
+          payload: {
+            thread_id: ids.subagent_thread_id,
+            parent_thread_id: this.activeThreadId,
+            agent_id: ids.subagent_id,
+            parent_agent_id: this._agentId,
+            agent_role: args.agent_role ?? "subagent",
+            created_at: Date.now(),
+          },
+        });
+        this.deps.sessionStore.appendEntry({
+          thread_id: this.activeThreadId,
+          parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+          kind: "subagent_spawn",
+          payload: {
+            subagent_id: ids.subagent_id,
+            subagent_thread_id: ids.subagent_thread_id,
+            parent_agent_id: this._agentId,
+            execution_mode: execMode,
+            tool_allowlist: effectiveAllowlist,
+            permission_mode: args.permission_mode ?? parentMode,
+            prompt: args.prompt,
+            ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+            ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
+          },
+        });
+      } catch {
+        /* best-effort — spawn still proceeds */
+      }
+    }
+
+    // --- 8. Build bridge + handle meta. ---------------------------------
+    const bridge = createEventBridge({
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      parentEmit: this.deps.emit,
+    });
+    const meta = buildHandleMeta({
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      parent_thread_id: this.activeThreadId,
+      agent_role: args.agent_role ?? "subagent",
+      execution_mode: execMode,
+      ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+      ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
+    });
+
+    // --- 9. Terminal transition plumbing. --------------------------------
+    let terminalResolve: ((v: { status: "completed" | "failed" | "aborted"; halt_reason?: string; summary?: string }) => void) | null = null;
+    const terminalPromise = new Promise<{
+      status: "completed" | "failed" | "aborted";
+      halt_reason?: string;
+      summary?: string;
+    }>((resolve) => {
+      terminalResolve = resolve;
+    });
+    const markTerminalFn = async (
+      status: "completed" | "failed" | "aborted",
+      halt_reason?: string,
+      summary?: string,
+    ): Promise<void> => {
+      const handleEntry = this._subagents.get(ids.subagent_id);
+      if (!handleEntry) return;
+      if (
+        handleEntry.meta.status === "completed" ||
+        handleEntry.meta.status === "failed" ||
+        handleEntry.meta.status === "aborted"
+      ) {
+        return; // idempotent
+      }
+      handleEntry.meta.status = status;
+      handleEntry.meta.last_event_at = new Date().toISOString();
+      if (halt_reason !== undefined) handleEntry.meta.halt_reason = halt_reason;
+      if (summary !== undefined) handleEntry.meta.summary = summary;
+      // Persist terminal SessionEntry.
+      if (this.deps.sessionStore) {
+        try {
+          this.deps.sessionStore.appendEntry({
+            thread_id: this.activeThreadId,
+            parent_id: this.deps.sessionStore.getLeaf(this.activeThreadId),
+            kind: status === "aborted" ? "subagent_aborted" : "subagent_end",
+            payload: {
+              subagent_id: ids.subagent_id,
+              subagent_thread_id: ids.subagent_thread_id,
+              status,
+              ...(halt_reason !== undefined ? { halt_reason } : {}),
+              ...(summary !== undefined ? { summary } : {}),
+              ended_at: Date.now(),
+            },
+          });
+        } catch {
+          /* best-effort */
+        }
+      }
+      // Emit lifecycle event on parent.
+      this.deps.emit({
+        type: status === "aborted" ? "subagent_aborted" : "subagent_end",
+        subagent_id: ids.subagent_id,
+        subagent_thread_id: ids.subagent_thread_id,
+        status,
+        ...(halt_reason !== undefined ? { halt_reason } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+      });
+      // Detach bridge + run cleanups.
+      bridge.detach();
+      for (const fn of handleEntry.cleanup) {
+        try {
+          await fn();
+        } catch {
+          /* best-effort */
+        }
+      }
+      terminalResolve?.({ status, ...(halt_reason !== undefined ? { halt_reason } : {}), ...(summary !== undefined ? { summary } : {}) });
+    };
+
+    // --- 10. Delegate to factory to construct child runtime. ------------
+    const factoryResult = await this.deps.subagentFactory({
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      parent_thread_id: this.activeThreadId,
+      agent_role: args.agent_role ?? "subagent",
+      execution_mode: execMode,
+      settings: childSettings,
+      tool_allowlist: [...effectiveAllowlist],
+      permission_rules_patch: args.permission_rules_patch ?? [],
+      permission_mode: args.permission_mode ?? parentMode,
+      prompt: args.prompt,
+      ...(args.system_prompt !== undefined ? { system_prompt: args.system_prompt } : {}),
+      ...(args.model !== undefined ? { model: args.model } : {}),
+      ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+      ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
+      parentEmit: bridge.subagentEmit,
+      onTerminal: (status, halt_reason, summary) => {
+        void markTerminalFn(status, halt_reason, summary);
+      },
+      timeout_ms: args.timeout_ms ?? subSettings.default_timeout_ms,
+    });
+
+    // --- 11. Register handle. -------------------------------------------
+    this._subagents.set(ids.subagent_id, {
+      meta,
+      runtime: factoryResult.runtime,
+      cleanup: [factoryResult.cleanup],
+      terminalPromise,
+      markTerminal: markTerminalFn,
+    });
+
+    // Emit spawn event + counts.
+    this.deps.emit({
+      type: "subagent_spawned",
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      parent_agent_id: this._agentId,
+      agent_role: meta.agent_role,
+      execution_mode: execMode,
+      tool_allowlist: effectiveAllowlist,
+    });
+
+    // --- 12. Couple factory's runPromise with terminal transition. ------
+    void factoryResult.runPromise.then(
+      (res) => markTerminalFn(res.status, res.halt_reason, res.summary),
+      (err) => markTerminalFn("failed", (err as Error).message ?? "factory_error"),
+    );
+
+    // --- 13. Sync mode: await terminal with timeout. --------------------
+    // In S12-minimal only sync mode exists; all other modes rejected above.
+    const timeoutMs = args.timeout_ms ?? subSettings.default_timeout_ms;
+    const timeout = new Promise<"timeout">((resolve) =>
+      setTimeout(() => resolve("timeout"), timeoutMs),
+    );
+    const outcome = await Promise.race([
+      terminalPromise.then((r) => r),
+      timeout,
+    ]);
+    if (outcome === "timeout") {
+      // Trigger abort to clean up; await its terminal transition.
+      try {
+        factoryResult.runtime.abort();
+      } catch {
+        /* */
+      }
+      await markTerminalFn("aborted", "timeout");
+      return {
+        subagent_id: ids.subagent_id,
+        subagent_thread_id: ids.subagent_thread_id,
+        status: "aborted",
+        halt_reason: "timeout",
+      };
+    }
+    const result: {
+      subagent_id: string;
+      subagent_thread_id: string;
+      status: "completed" | "failed" | "aborted";
+      halt_reason?: string;
+      summary?: string;
+    } = {
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      status: outcome.status,
+    };
+    if (outcome.halt_reason !== undefined) result.halt_reason = outcome.halt_reason;
+    if (outcome.summary !== undefined) result.summary = outcome.summary;
+    return result;
+  }
+
+  /**
+   * S12-minimal — parent-initiated abort of a single subagent by id. Calls
+   * the subagent's runtime.abort() and transitions the handle to `aborted`.
+   * Returns true when the handle was found.
+   */
+  async abortSubagent(subagent_id: string, reason?: string): Promise<boolean> {
+    const handle = this._subagents.get(subagent_id);
+    if (!handle) return false;
+    try {
+      handle.runtime.abort();
+    } catch {
+      /* */
+    }
+    await handle.markTerminal("aborted", reason ?? "parent_abort");
+    return true;
+  }
+
+  /**
+   * S12-minimal — compute the current lineage depth of this runtime.
+   * Root = 1; every `parent_agent_id` adds a level. Used by the caps check
+   * so spawning a child beyond the configured max_lineage_depth throws
+   * `ESUBAGENT_DEPTH`.
+   */
+  private _computeCurrentLineageDepth(): number {
+    return this._agentRole === "root" ? 1 : 2; // simple for S12-minimal; S12-extended uses full walk
   }
 
   // ------------------------------------------------------------------ S09 resume --

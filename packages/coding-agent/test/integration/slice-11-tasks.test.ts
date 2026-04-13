@@ -609,6 +609,21 @@ describe("S11 — task tracking integration", () => {
       agentIdProvider: () => "parent-agent",
     });
     try {
+      // S12-minimal T7m — register sub-agent-1 in the lineage via
+      // thread_create so the real CTE walk picks it up as a descendant.
+      b.store.appendEntry({
+        thread_id: b.threadId,
+        parent_id: b.store.getLeaf(b.threadId),
+        kind: "thread_create",
+        payload: {
+          thread_id: `${b.threadId}-sub`,
+          parent_thread_id: b.threadId,
+          agent_id: "sub-agent-1",
+          parent_agent_id: "parent-agent",
+          agent_role: "subagent",
+          created_at: Date.now(),
+        },
+      });
       const sub = await b.runtime.taskCreate(
         { title: "sub-work", assignee_agent_id: "sub-agent-1" },
         "parent-agent",

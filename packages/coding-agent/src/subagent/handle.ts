@@ -20,12 +20,14 @@ export type SubagentHandleRuntime = {
   /** Detach callbacks registered at spawn time (event bridge, etc.). */
   cleanup: Array<() => void | Promise<void>>;
   /**
-   * Resolves when the subagent reaches a terminal state (completed / failed /
-   * aborted). Stays `undefined` until resolved — the spawn module replaces
-   * this with a real Promise on first wait request. Filled by the runtime
-   * surface (T6m) when sync-mode spawns block on terminal transitions.
+   * Resolves to the terminal outcome when the subagent reaches a terminal
+   * state (completed / failed / aborted). Sync-mode spawns block on this.
    */
-  terminalPromise?: Promise<void>;
+  terminalPromise?: Promise<{
+    status: "completed" | "failed" | "aborted";
+    halt_reason?: string;
+    summary?: string;
+  }>;
   /** Called by spawn.ts to mark the subagent terminal and fire cleanup. */
   markTerminal: (status: "completed" | "failed" | "aborted", halt_reason?: string, summary?: string) => Promise<void>;
 };
