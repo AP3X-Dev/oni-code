@@ -3627,6 +3627,54 @@ export function wireRpcContext(
     if (args.signal) opts.signal = args.signal;
     return runtime.bashRegistry.kill(args.task_id, opts);
   };
+  // S17 — cursor-based tail + optional follow on a background bash task.
+  ctx.onMonitorBashTask = async (args) => {
+    const task_id = args.task_id;
+    const cursor = args.cursor ?? 0;
+    const follow = args.follow === true;
+    const timeoutMs = args.timeout_ms ?? 500;
+    const maxBytes = args.max_bytes ?? 64 * 1024;
+
+    const snapshot = runtime.bashRegistry.get(task_id);
+    if (!snapshot) throw new Error(`ETASK_NOT_FOUND: ${task_id}`);
+
+    async function readOnce(): Promise<ReturnType<typeof runtime.bashRegistry.readTail>> {
+      return runtime.bashRegistry.readTail(task_id, cursor, { max_bytes: maxBytes });
+    }
+    let tail = await readOnce();
+    if (!tail) throw new Error(`ETASK_NOT_FOUND: ${task_id}`);
+
+    // Follow loop: wait until new bytes arrive OR the task exits the running
+    // state OR the timeout elapses. Poll on 50 ms; temp-file writes are buffered
+    // but the registry forwards chunks synchronously, so latency is minimal.
+    if (follow && tail.task_state === "running" && tail.next_cursor === cursor) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, Math.min(50, Math.max(0, deadline - Date.now()))));
+        const t = await readOnce();
+        if (!t) break;
+        if (t.next_cursor > cursor || t.task_state !== "running") {
+          tail = t;
+          break;
+        }
+      }
+    }
+
+    const task = runtime.bashRegistry.get(task_id);
+    return {
+      task_id,
+      agent_id: task?.agent_id ?? snapshot.agent_id,
+      state: tail.task_state,
+      output: tail.output,
+      next_cursor: tail.next_cursor,
+      seq: tail.seq,
+      finished: tail.task_state !== "running",
+      exit_code: task?.exit_code ?? null,
+      exit_signal: task?.exit_signal ?? null,
+      duration_ms: task?.duration_ms ?? null,
+      truncated: task?.truncated ?? false,
+    };
+  };
   // S05 — permission_decide always wires to the runtime's prompt registry.
   ctx.onPermissionDecide = async (args) => {
     const ack = runtime.resolvePermissionPrompt(args.prompt_id, args.effect, args.reason);

@@ -121,6 +121,31 @@ export type RpcContext = {
     signal?: "SIGTERM" | "SIGKILL";
   }) => Promise<{ killed: boolean; reason?: string }>;
   /**
+   * S17 — cursor-based tail of a background bash task. Reads bytes from
+   * [cursor, cursor+max_bytes) on the per-task temp file (falling back to
+   * the rolling in-memory tail). When `follow: true`, blocks up to
+   * `timeout_ms` waiting for new bytes or a task-state transition.
+   */
+  onMonitorBashTask?: (args: {
+    task_id: string;
+    cursor?: number;
+    follow?: boolean;
+    timeout_ms?: number;
+    max_bytes?: number;
+  }) => Promise<{
+    task_id: string;
+    agent_id: string;
+    state: "running" | "finished" | "killed" | "error";
+    output: string;
+    next_cursor: number;
+    seq: number;
+    finished: boolean;
+    exit_code: number | null;
+    exit_signal: string | null;
+    duration_ms: number | null;
+    truncated: boolean;
+  }>;
+  /**
    * S05 — permission manager hooks. Runtime wiring delegates to the
    * per-session `PermissionManager`. The `permission_decide` hook
    * delegates to the runtime's in-memory prompt registry
@@ -683,6 +708,30 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       const payload: { task_id: string; signal?: "SIGTERM" | "SIGKILL" } = { task_id };
       if (args.signal === "SIGTERM" || args.signal === "SIGKILL") payload.signal = args.signal;
       return ctx.onBashTaskKill(payload);
+    },
+    // S17 — cursor-based tail of a background bash task.
+    async monitor_bash_task(args, ctx) {
+      requireGraphHook(ctx.onMonitorBashTask, "monitor_bash_task");
+      const task_id = typeof args.task_id === "string" ? args.task_id : "";
+      if (!task_id) throw new Error('"task_id" is required');
+      const payload: {
+        task_id: string;
+        cursor?: number;
+        follow?: boolean;
+        timeout_ms?: number;
+        max_bytes?: number;
+      } = { task_id };
+      if (typeof args.cursor === "number" && Number.isFinite(args.cursor)) {
+        payload.cursor = Math.max(0, Math.floor(args.cursor));
+      }
+      if (typeof args.follow === "boolean") payload.follow = args.follow;
+      if (typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms)) {
+        payload.timeout_ms = Math.max(0, Math.min(30_000, Math.floor(args.timeout_ms)));
+      }
+      if (typeof args.max_bytes === "number" && Number.isFinite(args.max_bytes)) {
+        payload.max_bytes = Math.max(1, Math.floor(args.max_bytes));
+      }
+      return ctx.onMonitorBashTask(payload);
     },
 
     // ---------------------------------------------------- S05 — permissions
