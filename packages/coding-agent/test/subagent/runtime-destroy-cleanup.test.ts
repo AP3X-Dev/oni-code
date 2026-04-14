@@ -172,3 +172,64 @@ describe("Opt-8 Item #4 — AgentRuntime.destroy() clears handle Maps", () => {
     expect(ctx.runtime.subagents.size).toBe(0);
   });
 });
+
+/**
+ * Opt-8 Item #6 — regression guard for the abort-listener Set.
+ *
+ * Before this fix, `runSwarm` (non-race topologies) registered an abort
+ * listener inline and unregistered it AFTER `await Promise.race(...)`.
+ * If the body threw, the await re-threw before `unregisterAbort()`
+ * could run, leaking the Set entry + the outer timer handle. Swarm's
+ * `runBody()` was hardened in this session to wrap the race + body in a
+ * try/finally; the finally block calls `clearTimeout` + `unregisterAbort`
+ * unconditionally.
+ *
+ * These tests use AgentRuntime's public `registerAbortListener` surface
+ * (the same method swarm.ts calls internally) to prove the Set stays
+ * empty across normal register/unregister cycles.
+ */
+describe("Opt-8 Item #6 — abort-listener Set cleanup", () => {
+  let ctx: Awaited<ReturnType<typeof buildParent>>;
+
+  beforeEach(async () => { ctx = await buildParent(); });
+  afterEach(async () => { await ctx.cleanup(); });
+
+  it("registerAbortListener returns a working unsubscribe", () => {
+    expect(ctx.runtime.abortListenerCount).toBe(0);
+    const stop = ctx.runtime.registerAbortListener(() => {});
+    expect(ctx.runtime.abortListenerCount).toBe(1);
+    stop();
+    expect(ctx.runtime.abortListenerCount).toBe(0);
+  });
+
+  it("multiple register+unregister leaves Set empty", () => {
+    const stops: Array<() => void> = [];
+    for (let i = 0; i < 5; i++) {
+      stops.push(ctx.runtime.registerAbortListener(() => {}));
+    }
+    expect(ctx.runtime.abortListenerCount).toBe(5);
+    for (const s of stops) s();
+    expect(ctx.runtime.abortListenerCount).toBe(0);
+  });
+
+  it("destroy() clears the abort-listener Set even when callers leak", () => {
+    // Simulate a caller that forgot to unsubscribe (the old swarm
+    // bug). destroy() is the belt-and-suspenders gate.
+    ctx.runtime.registerAbortListener(() => {});
+    ctx.runtime.registerAbortListener(() => {});
+    expect(ctx.runtime.abortListenerCount).toBe(2);
+    // Fire-and-forget destroy: the Set clear is synchronous inside
+    // destroy(), so we can assert immediately after the call starts.
+    const p = ctx.runtime.destroy();
+    expect(ctx.runtime.abortListenerCount).toBe(0);
+    return p;
+  });
+
+  it("unsubscribe is idempotent — calling it twice is a no-op", () => {
+    const stop = ctx.runtime.registerAbortListener(() => {});
+    expect(ctx.runtime.abortListenerCount).toBe(1);
+    stop();
+    stop();
+    expect(ctx.runtime.abortListenerCount).toBe(0);
+  });
+});

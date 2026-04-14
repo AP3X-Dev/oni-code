@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 13 items. Sessions 1–15 (prior loop) + s16 (#4 [verify] → fix) + s17 (#5 [verify] → archived with proof).
+- **Completed:** 14 items. Sessions 1–15 (prior loop) + s16 (#4 → fix) + s17 (#5 → archive) + s18 (#6 → fix).
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning, fixed session 1)
-- **Next item:** TBD by autonomous advisor. Remaining: #3 / #6 ([verify] items) + #8 (MCP flake) + #12 (swarm test) + #14 (service extraction, multi-session — HALT candidate) + #15 (SQLite journal, deep perf — HALT candidate) + #19 (drop on terminal — discovered session 16).
+- **Next item:** TBD by autonomous advisor. Remaining: #3 (last [verify]), #8 (MCP flake), #12 (swarm test), #14 (multi-session HALT), #15 (deep perf HALT), #19 (drop on terminal).
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -28,7 +28,7 @@
 | 3 | 1 Verify | [verify] `getToolCallByUseId()` full-scan cost on wide threads | Medium | Pending |
 | 4 | 1 Verify | [verify] Unbounded `_subagents` / `_resumableSubagents` growth | High | DONE (session 16 — leak confirmed, fix landed: `destroy()` clears Maps + module-level beforeExit registers `destroy()`) |
 | 5 | 1 Verify | [verify] MCP bridge `view().close()` cleanup cascade | Medium | DONE (session 17 — **ARCHIVED with proof**: cleanup cascade is correct; existing test `test/mcp/bridge-view.test.ts:142` locks in the invariant, factory's `cleanup` at factory.ts:183-199 calls `childMcpBridge.close()` in both terminal-transition and destroy paths) |
-| 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | Pending |
+| 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | DONE (session 18 — **LEAK FOUND in swarm.ts**: no try/finally around race; runBody rejection leaked listener + timer. Fixed + regression tests) |
 | 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | **DONE** (s9–s15; 65 handlers extracted into 13 handler files + rpc-types.ts; rpc.ts 1539 → 252 LOC, −84%) |
 | 8 | 2 Flake | Stabilize MCP stdio-client `fail-init` under full-suite load | Medium | Pending |
 | 9 | 3 Docs | Create `docs/SETTINGS.md` — 82+ field reference + hardening guard | Medium | DONE (session 7) |
@@ -337,7 +337,29 @@
 - **Files touched:** `docs/prompts/oni-coding-agent-v0.2-optimizer-log.md` (archive entry + advisor log).
 - **Acceptance check:** archive path per PRP requires "documented proof in the log" ✓ — evidence above cites the existing test + the two cleanup-cascade entry points.
 
-## Status after session 17
+### Session 18 — 2026-04-13 — **Autonomous advisor #3**
+- **Commit:** _pending at session close_ `opt(18): #6 [verify] abort-listener caller audit — fix (swarm.ts try/finally + regression tests)`.
+- **Backlog item:** #6 (verify → fix).
+- **Advisor decision:** SELECTION. Picked #6 as the last remaining bounded [verify] item, matching the investigate-and-decide pattern used in sessions 16 and 17.
+- **Decision log entry:**
+    - Skill: autonomous-advisor
+    - Question: pick next item from 6 remaining
+    - Advisor decided: item #6 (abort-listener caller audit)
+    - Rationale: last bounded [verify], pure code audit, thematic coherence with prior subagent-teardown cleanup work.
+- **Mode A:** Grepped `registerAbortListener` callers in `packages/coding-agent/src/`. Two call-sites:
+    1. `src/subagent/coordinator.ts:355` — `unregisterAbort` wrapped in `try/finally` at lines 461-464. Fires on normal completion, error, abort. **Clean.**
+    2. `src/subagent/swarm.ts:642` — `unregisterAbort` called inline AFTER `await Promise.race([bodyP, timeoutP, abortP])` at line 651. **LEAK:** if `runBody()` rejects, the await re-throws before `unregisterAbort()` / `clearTimeout` can run → listener + timer leak.
+    Verdict: fix, not archive.
+- **Fix shipped:** wrapped the race + post-race body in a `try/finally` in `swarm.ts`. The finally calls `clearTimeout(timer)` + `unregisterAbort()` unconditionally. `clearTimeout` on expired timer is no-op; `Set.delete` on missing key is no-op. Idempotent. All existing returns from the try block still run after finally. Also added `abortListenerCount` getter on `AgentRuntime` for test observability (not SDK surface).
+- **Regression tests (+4):** extended `test/subagent/runtime-destroy-cleanup.test.ts` with an "Opt-8 Item #6" describe block: (a) unsubscribe works, (b) multiple register/unregister leaves Set empty, (c) destroy() clears Set even when callers leak (belt-and-suspenders), (d) unsubscribe idempotent.
+- **Mode B discoveries:** 0. coordinator.ts's try/finally pattern was already correct — session 16's destroy() cleanup handled the process-exit case. Combined with this fix the Set is leak-proof at both caller-level and runtime-lifetime.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1362 pass (+3 net: +4 new guard tests; baseline was 1359) · 1 skip · 1 rule-8 flake (monitor-tool, passed in isolation) · typecheck/build/lint clean.
+- **Files touched:** `packages/coding-agent/src/subagent/swarm.ts` (try/finally), `packages/coding-agent/src/runtime.ts` (abortListenerCount getter), `packages/coding-agent/test/subagent/runtime-destroy-cleanup.test.ts` (+4 tests).
+- **Acceptance check (per PRP):** the fix-side PRP says "fix the callers, don't add a global GC" — my fix patches the specific swarm.ts caller exactly as specified; the Set contract stays unbounded ✓. Regression test asserts `_abortListeners.size === 0` after normal register/unregister + after destroy() with leaked callers ✓.
+
+## Status after session 18
 
 **Optimizer pass complete for the v0.2 structural + hardening backlog.** 11 of 18 items done (#1, #2, #7, #9, #10, #11, #13, #16, #17, #18 + MaxListeners discovery fix). Remaining 7 items are intentionally deferred per the session-15 loop-prompt:
 

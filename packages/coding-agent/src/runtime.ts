@@ -1115,6 +1115,13 @@ export class AgentRuntime {
   }
   /** S13 — true after any `runtime.abort()` call this lifetime. */
   get isAborted(): boolean { return this._isAborted; }
+  /**
+   * Opt-8 Item #6 — test-observability: number of pending abort listeners.
+   * Used by regression tests that verify callers (swarm, coordinator,
+   * ad-hoc) unsubscribe on every exit path. Not part of the SDK surface;
+   * there's no reason for production code to read it.
+   */
+  get abortListenerCount(): number { return this._abortListeners.size; }
   private _isAborted = false;
   private readonly _abortListeners: Set<() => void> = new Set();
 

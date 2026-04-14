@@ -642,55 +642,61 @@ export async function runSwarm(
   const unregisterAbort = parent.registerAbortListener(() => {
     abortResolve?.();
   });
-  const stopAbortPoll = (): void => {
-    unregisterAbort();
-  };
-  const bodyP = runBody();
-  const outcome = await Promise.race([bodyP, timeoutP, abortP]);
-  if (timer) clearTimeout(timer);
-  stopAbortPoll();
-  if (outcome === "timeout" || outcome === "aborted") {
-    // Force-abort any subagents the body may have left running. Best-effort.
-    const handles = parent._internals().subagents;
-    for (const [sid, h] of handles.entries()) {
-      const md = h.meta.metadata;
-      if (md?.swarm_id !== swarm_id) continue;
-      if (h.meta.status === "completed" || h.meta.status === "failed" || h.meta.status === "aborted") continue;
+  // Opt-8 Item #6 — wrap the body in try/finally so the abort listener
+  // (and outer timer) always release even if `runBody()` rejects. Before
+  // this guard, an exception from the race leaked the Set entry + timer
+  // because unregisterAbort / clearTimeout were inline AFTER the await.
+  // Idempotent: clearTimeout on an expired timer is a no-op; Set.delete
+  // on a missing key is a no-op.
+  try {
+    const bodyP = runBody();
+    const outcome = await Promise.race([bodyP, timeoutP, abortP]);
+    if (outcome === "timeout" || outcome === "aborted") {
+      // Force-abort any subagents the body may have left running. Best-effort.
+      const handles = parent._internals().subagents;
+      for (const [sid, h] of handles.entries()) {
+        const md = h.meta.metadata;
+        if (md?.swarm_id !== swarm_id) continue;
+        if (h.meta.status === "completed" || h.meta.status === "failed" || h.meta.status === "aborted") continue;
+        try {
+          await parent.abortSubagent(sid, outcome === "timeout" ? "swarm_timeout" : "parent_abort");
+        } catch {
+          /* */
+        }
+      }
+      // Best-effort: let the body resolve so we capture observed task results.
+      let observed: SwarmResult | "timeout" | "aborted" = outcome;
       try {
-        await parent.abortSubagent(sid, outcome === "timeout" ? "swarm_timeout" : "parent_abort");
+        observed = await Promise.race([
+          bodyP,
+          new Promise<"timeout">((resolve) =>
+            setTimeout(() => resolve(outcome as "timeout"), 250),
+          ),
+        ]);
       } catch {
         /* */
       }
+      const baseTasks: SwarmTaskResult[] =
+        typeof observed === "object" && observed !== null && "tasks" in observed
+          ? (observed as SwarmResult).tasks
+          : [];
+      const result: SwarmResult = {
+        swarm_id,
+        topology: args.topology,
+        status: outcome === "timeout" ? "timed_out" : "aborted",
+        tasks: baseTasks,
+        duration_ms: Date.now() - startedAt,
+      };
+      emit(parent, {
+        type: outcome === "timeout" ? "swarm_timed_out" : "swarm_aborted",
+        swarm_id,
+        ...(outcome === "aborted" ? { reason: "parent_abort" } : {}),
+      });
+      return result;
     }
-    // Best-effort: let the body resolve so we capture observed task results.
-    let observed: SwarmResult | "timeout" | "aborted" = outcome;
-    try {
-      observed = await Promise.race([
-        bodyP,
-        new Promise<"timeout">((resolve) =>
-          setTimeout(() => resolve(outcome as "timeout"), 250),
-        ),
-      ]);
-    } catch {
-      /* */
-    }
-    const baseTasks: SwarmTaskResult[] =
-      typeof observed === "object" && observed !== null && "tasks" in observed
-        ? (observed as SwarmResult).tasks
-        : [];
-    const result: SwarmResult = {
-      swarm_id,
-      topology: args.topology,
-      status: outcome === "timeout" ? "timed_out" : "aborted",
-      tasks: baseTasks,
-      duration_ms: Date.now() - startedAt,
-    };
-    emit(parent, {
-      type: outcome === "timeout" ? "swarm_timed_out" : "swarm_aborted",
-      swarm_id,
-      ...(outcome === "aborted" ? { reason: "parent_abort" } : {}),
-    });
-    return result;
+    return outcome as SwarmResult;
+  } finally {
+    if (timer) clearTimeout(timer);
+    unregisterAbort();
   }
-  return outcome as SwarmResult;
 }
