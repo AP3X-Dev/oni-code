@@ -1,6 +1,6 @@
 # ADR 0006 — Runtime-internals typed view (`_internals()` / `_internalsMut()`)
 
-**Status:** Accepted (v0.2 refactor 2026-04-13, commits `8169921`..`e1d33e6`). Active. Scheduled for retirement under backlog item #14 once the runtime is decomposed into composed services.
+**Status:** Accepted (v0.2 refactor 2026-04-13, commits `8169921`..`e1d33e6`). Active. Originally framed as transitional pending backlog #14; ADR 0007 (2026-04-14) defers #14 indefinitely, making the `_internals()` boundary the accepted long-term pattern until a concrete service-extraction driver surfaces.
 **Refactor plan:** `clean-room/parity/runtime-internals-refactor-prp.md` (gitignored).
 **Affected modules:** `src/runtime.ts`, `src/runtime-internals.ts` (new), `src/subagent/subagent-ops.ts`, `src/subagent/coordinator.ts`, `src/subagent/swarm.ts`, `src/modes/rpc-wire.ts`.
 
@@ -27,7 +27,7 @@ Shapes live in `src/runtime-internals.ts` — no runtime code, only types — so
 
 - Ops modules import `import type { RuntimeInternals, RuntimeInternalsMut } from "../runtime-internals.js"` and receive strongly-typed access. Fields added to the runtime must be added to the view to be visible; the compiler guarantees this.
 - `_internals` and `_internalsMut` are explicitly internal (the leading underscore is load-bearing). Neither is re-exported from `src/sdk.ts`; they're not part of the public surface.
-- This is a transitional hatch. The end state (backlog item #14) decomposes `AgentRuntime` into composed services — `SubagentService`, `QueueService`, `PersistenceBridge`, `AbortCoordinator`, `HookBridge` — each with a narrow constructor-injected deps view. At that point, `_internals` / `_internalsMut` disappear.
+- Originally framed as a transitional hatch pending a five-service decomposition of `AgentRuntime` (backlog #14). ADR 0007 defers that extraction indefinitely: the typed boundary has no known correctness bugs, no consumer driver has emerged, and the optimizer loop closed 16 bounded wins around this hatch without friction. Revisit when a concrete driver appears (new runtime host, cross-process subagent, SDK consumer pain).
 
 ## Tests
 

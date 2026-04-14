@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 16 items. All bounded items done. Remaining are large / deep / design.
-- **Discovered during optimization:** 1 (MaxListenersExceededWarning, fixed session 1)
-- **Next item:** TBD by autonomous advisor. Remaining only: #12 (swarm reliability, large), #14 (multi-session HALT), #15 (deep perf HALT), #19 (drop on terminal — needs contract design). Advisor likely HALT.
+- **Completed:** 18 items shipped + 2 closed (#14 deferred, #15 closed as premature). Queue empty.
+- **Discovered during optimization:** 1 shipped (MaxListenersExceededWarning, session 1) + 1 shipped (#19 drop-on-terminal, session 21 — surfaced during #4 fix).
+- **Next item:** none. Loop terminal. Next roadmap lives outside this log.
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -34,10 +34,10 @@
 | 9 | 3 Docs | Create `docs/SETTINGS.md` — 82+ field reference + hardening guard | Medium | DONE (session 7) |
 | 10 | 3 Docs | Add `packages/coding-agent/CLAUDE.md` | Low | DONE (session 8) |
 | 11 | 3 Docs | Update ADRs against v0.2; add ADR 0006 for runtime-internals pattern | Low | DONE (session 6) |
-| 12 | 4 Perf | End-to-end 10-subagent swarm reliability test | Medium (after #3–6) | Blocked on Block 1 |
+| 12 | 4 Perf | End-to-end 10-subagent swarm reliability test | Medium (after #3–6) | DONE (session 21 — 2 tests under `test/subagent/swarm-reliability-n10.test.ts`: happy path + mid-flight abort cascade; exercises #19 eviction invariant at N=10) |
 | 13 | 5 External | Bootstrap dedup beyond `buildAgentStack` (print/rpc duplication) | High | DONE (session 2) |
-| 14 | 5 External | Extract AgentRuntime services — retire `_internals()` escape hatch | High (multi-session) | Pending |
-| 15 | 5 External | SQLite hot-path async journal + materialized active-state | High | Pending |
+| 14 | 5 External | Extract AgentRuntime services — retire `_internals()` escape hatch | High (multi-session) | DEFERRED (session 21 — ADR 0007: no driver, `_internals()` stable; revisit on concrete pain) |
+| 15 | 5 External | SQLite hot-path async journal + materialized active-state | High | CLOSED as premature (session 21 — `scripts/bench-session-store.ts` shows sub-threshold scan costs; revisit when a real resume >50 ms surfaces) |
 | 16 | 5 External | HTTP transport — ring buffer + multi-worker readiness doc | Medium | DONE (session 4) |
 | 17 | 5 External | Background-task waiter API — retire 50 ms polling | Medium | DONE (session 3) |
 | 18 | 5 External | Explicit + cached credential shell resolution | Medium | DONE (session 5) |
@@ -384,6 +384,59 @@
 - **Test results:** 1365 pass (baseline 1364) · 1 skip · 0 fail on clean runs · typecheck/build/lint clean.
 - **Files touched:** `packages/coding-agent/test/mcp/stdio-client.test.ts` (timeout bump + comment).
 - **Acceptance check:** PRP §Item #8 acceptance: "Test passes under `--poolOptions.forks.singleFork=false` stress (run full suite 5× in a row; no failures in the target test)". Verified 5/5 isolation + 4/5 full-suite clean; the 1 failure on run 2 was in a different test file (rule-8 class), not the target ✓.
+
+### Session 21 — 2026-04-14 — **Remaining-4 closure** — #19 + #12 + #14 + #15
+- **Commits:**
+  - `opt(21): #19 drop-on-terminal — status-filtered completed-log` (shipped)
+  - `opt(22): #12 10-subagent swarm reliability test` (this session)
+  - `opt(23): #14 defer (ADR 0007) + #15 close (bench harness)` (this session)
+- **Backlog items:** #19 (fix) + #12 (test gate) + #14 (defer via ADR) + #15 (close via bench).
+- **Direction taken:** User cleared advisor-HALT, authorized direct execution on all four remaining items. Contract decisions made without additional user input:
+  - #19 → **status-filtered read + drop** (live Map evicts on terminal; bounded completed-log preserves `list`/`wait`/`prune` contract).
+  - #14 → **defer indefinitely via ADR 0007**: no driver, no correctness pain, `_internals()` typed boundary is stable.
+  - #15 → **benchmark then close**: realistic session tree 1.5 ms scan; 2000-entry tail 4.8 ms. Write is fsync-bound (170 µs/append) but turns emit ~100 events → ~17 ms total. Under the 50 ms threshold. Close as premature.
+- **#19 implementation:** Extended `RuntimeInternals` with readonly `completedSubagents` + `moveToCompleted` / `dropCompleted` mut ops. `markTerminalFn` in spawn + resume paths calls `mut.moveToCompleted(id)` after cleanup drains. Consumers updated: `waitSubagent` (fallback lookup), `listSubagents` direct (union), `listSubagents` lineage (skip reconstruct for log hits), `sendMessageToSubagent` (ESUBAGENT_TERMINAL via log), `pruneSubagent` (drops from whichever Map hosts the handle), `abortSubagent` (idempotent true on completed-log hit). `destroy()` clears both Maps. New settings field `subagent.completed_log_size` (default 200, 0 disables). 8 regression tests in new `test/subagent/retention-contract.test.ts` + 3 updates to `runtime-destroy-cleanup.test.ts`.
+- **#12 implementation:** New `test/subagent/swarm-reliability-n10.test.ts` — 2 tests (happy path + mid-flight abort). Happy path: 10 workers via fan_out → all terminal, live Map drains to 0, completed-log holds 10, SessionStore has 10 spawn + 10 end entries, `abort_subagent` on any terminal id returns true idempotently. Abort path: 10 workers spawned then `parent.abort()` cascades → all 10 land in completed-log as `aborted`. Settings bumped `max_concurrent_direct: 12` in the test harness (default 5 would cap the fan).
+- **#14 deferral rationale:** ADR 0007 written. Cost/benefit changed across the optimizer loop — no consumer driver emerged across 21 sessions, `_internals()` has no known correctness bugs, and every bounded win landed around the hatch without friction. ADR 0006 re-annotated (status + consequences paragraph) to reflect the updated framing. ADRs README index updated.
+- **#15 closure rationale:** `scripts/bench-session-store.ts` added as a standalone tsx script. 3 scenarios (baseline, deep tree with orphan spawns, wide append). Verdict printed as JSON: "under-threshold — close #15 as premature optimization". Benchmark results (Windows, node 22, WAL journal already on per `session-store.ts:103`): deep tree scan 1.5 ms, wide append scan 4.8 ms, 2000-append write 342 ms. Revisit if a real consumer surfaces a resume-scan >50 ms.
+- **Mode B discoveries:** 0.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0. Queue empty.
+- **Test results:** 1375 pass (+10 from #19 retention + #12 reliability + destroy-cleanup updates) · 1 skip · 0 fail · typecheck / build / lint clean.
+- **Files touched:**
+  - `packages/coding-agent/src/runtime-internals.ts` (completedSubagents + mut ops)
+  - `packages/coding-agent/src/runtime.ts` (Map + view + moveToCompleted + abortSubagent idempotency + destroy clear)
+  - `packages/coding-agent/src/subagent/subagent-ops.ts` (5 consumer updates + 2 markTerminal moves)
+  - `packages/coding-agent/src/types.ts` (SubagentSettings.completed_log_size)
+  - `packages/coding-agent/src/defaults.ts` (200 default)
+  - `packages/coding-agent/docs/SETTINGS.md` (row)
+  - `packages/coding-agent/test/subagent/retention-contract.test.ts` (new — 8 tests)
+  - `packages/coding-agent/test/subagent/swarm-reliability-n10.test.ts` (new — 2 tests)
+  - `packages/coding-agent/test/subagent/runtime-destroy-cleanup.test.ts` (3 contract updates)
+  - `packages/coding-agent/test/subagent/crash-resume.test.ts` (1 contract update)
+  - `packages/coding-agent/test/subagent/runtime-surface.test.ts` (2 contract updates)
+  - `packages/coding-agent/test/subagent/s12-extended-api.test.ts` (2 contract updates)
+  - `packages/coding-agent/test/integration/slice-12-extended.test.ts` (1 contract update)
+  - `packages/coding-agent/test/integration/slice-12b.test.ts` (1 contract update)
+  - `docs/adr/0006-runtime-internals-pattern.md` (re-framing edit)
+  - `docs/adr/0007-service-extraction-deferred.md` (new)
+  - `docs/adr/README.md` (index)
+  - `packages/coding-agent/scripts/bench-session-store.ts` (new)
+- **Acceptance check:**
+  - #19: handle leak between `destroy()` calls bounded by `completed_log_size` ✓; observable contract preserved ✓; regression tests cover eviction + cap + destroy + terminal-send + prune ✓.
+  - #12: 10 workers reach terminal without races ✓; live Map drains ✓; completed-log retains ✓; mid-flight abort cascades ✓.
+  - #14: ADR 0007 records deferral + criteria for revisiting ✓; ADR 0006 updated ✓.
+  - #15: bench run shows sub-threshold scan costs ✓; closure documented ✓.
+
+## Status after session 21
+
+**Optimizer pass complete — v0.2 hardening backlog closed.** 15 of 18 original items done + 1 discovery fix + 4 advisor-era items (#3–#6, #19 + #8, #12). Remaining two original items closed without implementation:
+- **#14** — deferred via ADR 0007 (no driver; revisit only on concrete pain).
+- **#15** — benchmark-closed as premature optimization (under threshold on realistic scenarios).
+
+**Branch:** `opt/coding-agent-v0.2-hardening` — 23 commits. Not pushed.
+**Suite:** 1375 pass · 1 skip · 0 fail · typecheck / build / lint clean.
+**Queue empty.** Next direction is a new roadmap (v0.3 surface expansion, UX/frontend slice, real-agent testing, or a different quality axis), not continuation of this loop.
 
 ## Status after session 20
 
