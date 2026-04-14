@@ -122,7 +122,7 @@ type WorkerHandle = {
 
 function emit(parent: AgentRuntime, event: RpcEvent): void {
   try {
-    (parent as unknown as { deps: { emit: (e: RpcEvent) => void } }).deps.emit(event);
+    parent._internals().deps.emit(event);
   } catch {
     /* best-effort */
   }
@@ -541,7 +541,7 @@ export async function runSwarm(
   args: SwarmArgs,
 ): Promise<SwarmResult> {
   validateArgs(args);
-  const settings = (parent as unknown as { deps: { settings?: import("../types.js").Settings } }).deps.settings;
+  const settings = parent._internals().deps.settings;
   const swarmDefaults = settings?.swarm ?? {
     default_timeout_ms: 600_000,
     race_loser_grace_ms: 5_000,
@@ -580,7 +580,7 @@ export async function runSwarm(
   // abort() and Promise registration still races. Using
   // `registerAbortListener` makes the abort fire deterministically.
   const initiallyAborted =
-    (parent as unknown as { isAborted: boolean }).isAborted === true;
+    parent.isAborted === true;
   if (initiallyAborted) {
     const result: SwarmResult = {
       swarm_id,
@@ -639,9 +639,7 @@ export async function runSwarm(
   const abortP = new Promise<"aborted">((resolve) => {
     abortResolve = () => resolve("aborted");
   });
-  const unregisterAbort = (parent as unknown as {
-    registerAbortListener: (fn: () => void) => () => void;
-  }).registerAbortListener(() => {
+  const unregisterAbort = parent.registerAbortListener(() => {
     abortResolve?.();
   });
   const stopAbortPoll = (): void => {
@@ -653,11 +651,9 @@ export async function runSwarm(
   stopAbortPoll();
   if (outcome === "timeout" || outcome === "aborted") {
     // Force-abort any subagents the body may have left running. Best-effort.
-    const handles = (parent as unknown as {
-      _subagents: Map<string, { meta: { subagent_id: string; status: string }; runtime: unknown }>;
-    })._subagents;
+    const handles = parent._internals().subagents;
     for (const [sid, h] of handles.entries()) {
-      const md = (h as unknown as { meta: { metadata?: Record<string, unknown> } }).meta.metadata;
+      const md = h.meta.metadata;
       if (md?.swarm_id !== swarm_id) continue;
       if (h.meta.status === "completed" || h.meta.status === "failed" || h.meta.status === "aborted") continue;
       try {
