@@ -81,11 +81,18 @@ describe("McpStdioClient — handshake + tools", () => {
   }, 15_000);
 
   it("fail-init: initialize() rejects with EMCP_RPC_ERROR", async () => {
+    // Opt-8 Item #8 — backlog: under full-suite load this flaked
+    // because the 1000ms requestTimeoutMs was tighter than Windows'
+    // node-spawn cold-start time (~1-3s under vitest-forks
+    // concurrency). The server always sends the error frame; the
+    // race was on whether the client's timer tripped first. 8000ms
+    // is well inside the 10_000ms test deadline AND well above any
+    // observed spawn + stdin-framing latency.
     const c = new McpStdioClient({
       command: NODE,
       args: [MOCK_PATH],
       env: { MOCK_MODE: "fail-init" },
-      requestTimeoutMs: 1000,
+      requestTimeoutMs: 8000,
     });
     clientUnderTest = c;
     await expect(c.initialize()).rejects.toThrow(/EMCP_RPC_ERROR|init refused/);

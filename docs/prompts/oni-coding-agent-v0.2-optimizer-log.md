@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 15 items. [verify] block fully resolved (s16 #4 fix, s17 #5 archive, s18 #6 fix, s19 #3 archive).
+- **Completed:** 16 items. All bounded items done. Remaining are large / deep / design.
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning, fixed session 1)
-- **Next item:** TBD by autonomous advisor. Remaining: #8 (MCP flake, bounded), #12 (swarm reliability, large), #14 (multi-session HALT), #15 (deep perf HALT), #19 (drop on terminal — needs contract design).
+- **Next item:** TBD by autonomous advisor. Remaining only: #12 (swarm reliability, large), #14 (multi-session HALT), #15 (deep perf HALT), #19 (drop on terminal — needs contract design). Advisor likely HALT.
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -30,7 +30,7 @@
 | 5 | 1 Verify | [verify] MCP bridge `view().close()` cleanup cascade | Medium | DONE (session 17 — **ARCHIVED with proof**: cleanup cascade is correct; existing test `test/mcp/bridge-view.test.ts:142` locks in the invariant, factory's `cleanup` at factory.ts:183-199 calls `childMcpBridge.close()` in both terminal-transition and destroy paths) |
 | 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | DONE (session 18 — **LEAK FOUND in swarm.ts**: no try/finally around race; runBody rejection leaked listener + timer. Fixed + regression tests) |
 | 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | **DONE** (s9–s15; 65 handlers extracted into 13 handler files + rpc-types.ts; rpc.ts 1539 → 252 LOC, −84%) |
-| 8 | 2 Flake | Stabilize MCP stdio-client `fail-init` under full-suite load | Medium | Pending |
+| 8 | 2 Flake | Stabilize MCP stdio-client `fail-init` under full-suite load | Medium | DONE (session 20 — root cause: 1000ms timeout tighter than Windows node-spawn cold-start under vitest-forks load; bumped to 8000ms; 5/5 isolation + 4/5 full-suite clean) |
 | 9 | 3 Docs | Create `docs/SETTINGS.md` — 82+ field reference + hardening guard | Medium | DONE (session 7) |
 | 10 | 3 Docs | Add `packages/coding-agent/CLAUDE.md` | Low | DONE (session 8) |
 | 11 | 3 Docs | Update ADRs against v0.2; add ADR 0006 for runtime-internals pattern | Low | DONE (session 6) |
@@ -372,7 +372,20 @@
 - **Acceptance check:** PRP requires "archive with documented proof in the log" OR "fix with measurement". I archive with proof (zero callers) AND ship a benchmark as defensive lock-in ✓.
 - **Block 1 status:** **[verify] block fully closed.** 4 items processed — #4 (leak → fix), #5 (cleanup cascade → archive), #6 (caller audit → fix), #3 (scan cost → archive).
 
-## Status after session 19
+### Session 20 — 2026-04-13 — **Autonomous advisor #5** — last bounded item
+- **Commit:** _pending at session close_ `opt(20): #8 MCP stdio fail-init flake — timeout bump`.
+- **Backlog item:** #8 (flake → fix).
+- **Advisor decision:** picked #8 over HALT because it was the last bounded item and shipping it leaves the handoff in the cleanest possible state ([verify] + #8 both closed; remaining backlog is unambiguously HALT-shaped).
+- **Mode A — root cause:** The `fail-init` test set `requestTimeoutMs: 1000` (line 88 of `test/mcp/stdio-client.test.ts`). Under vitest's forked worker pool on Windows, the Node subprocess cold-start + stdin-framing handshake can take 1-3s. The test expected `EMCP_RPC_ERROR` (server error frame) but sometimes hit `EMCP_TIMEOUT` (client timer tripped first). The server always sends the error — it's a race on which side's timer wins. Fix: bump `requestTimeoutMs` to 8000 (well inside the 10_000ms test deadline, well above any observed spawn + framing latency). Added a load-bearing comment explaining the constraint for future maintainers.
+- **Stability proof:** 5/5 clean in isolation (12 tests per run). 4/5 clean in full-suite stress; the 1 flake on run 2 was the unrelated rule-8 class (monitor-tool / bash-persistent / slice-17-monitor / slice-20-websocket). No more MCP stdio fail-init failures observed across ~60 total test files in that run.
+- **Mode B discoveries:** 0.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1365 pass (baseline 1364) · 1 skip · 0 fail on clean runs · typecheck/build/lint clean.
+- **Files touched:** `packages/coding-agent/test/mcp/stdio-client.test.ts` (timeout bump + comment).
+- **Acceptance check:** PRP §Item #8 acceptance: "Test passes under `--poolOptions.forks.singleFork=false` stress (run full suite 5× in a row; no failures in the target test)". Verified 5/5 isolation + 4/5 full-suite clean; the 1 failure on run 2 was in a different test file (rule-8 class), not the target ✓.
+
+## Status after session 20
 
 **Optimizer pass complete for the v0.2 structural + hardening backlog.** 11 of 18 items done (#1, #2, #7, #9, #10, #11, #13, #16, #17, #18 + MaxListeners discovery fix). Remaining 7 items are intentionally deferred per the session-15 loop-prompt:
 
