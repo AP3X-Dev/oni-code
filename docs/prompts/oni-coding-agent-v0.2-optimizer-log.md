@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 14 items. Sessions 1–15 (prior loop) + s16 (#4 → fix) + s17 (#5 → archive) + s18 (#6 → fix).
+- **Completed:** 15 items. [verify] block fully resolved (s16 #4 fix, s17 #5 archive, s18 #6 fix, s19 #3 archive).
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning, fixed session 1)
-- **Next item:** TBD by autonomous advisor. Remaining: #3 (last [verify]), #8 (MCP flake), #12 (swarm test), #14 (multi-session HALT), #15 (deep perf HALT), #19 (drop on terminal).
+- **Next item:** TBD by autonomous advisor. Remaining: #8 (MCP flake, bounded), #12 (swarm reliability, large), #14 (multi-session HALT), #15 (deep perf HALT), #19 (drop on terminal — needs contract design).
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -25,7 +25,7 @@
 |---|-------|-------|----------|--------|
 | 1 | 0 Regression | Clear `const self = this` lint error at runtime.ts:2503 | **Critical (CI red)** | DONE (session 1) |
 | 2 | 0 Regression | Clear 5 surviving lint warnings (1 unused import + 4 stale directives) | High | DONE (session 1) |
-| 3 | 1 Verify | [verify] `getToolCallByUseId()` full-scan cost on wide threads | Medium | Pending |
+| 3 | 1 Verify | [verify] `getToolCallByUseId()` full-scan cost on wide threads | Medium | DONE (session 19 — **ARCHIVED with proof**: zero production callers, only exercised by 1 test; benchmark test added as lock-in) |
 | 4 | 1 Verify | [verify] Unbounded `_subagents` / `_resumableSubagents` growth | High | DONE (session 16 — leak confirmed, fix landed: `destroy()` clears Maps + module-level beforeExit registers `destroy()`) |
 | 5 | 1 Verify | [verify] MCP bridge `view().close()` cleanup cascade | Medium | DONE (session 17 — **ARCHIVED with proof**: cleanup cascade is correct; existing test `test/mcp/bridge-view.test.ts:142` locks in the invariant, factory's `cleanup` at factory.ts:183-199 calls `childMcpBridge.close()` in both terminal-transition and destroy paths) |
 | 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | DONE (session 18 — **LEAK FOUND in swarm.ts**: no try/finally around race; runBody rejection leaked listener + timer. Fixed + regression tests) |
@@ -359,7 +359,20 @@
 - **Files touched:** `packages/coding-agent/src/subagent/swarm.ts` (try/finally), `packages/coding-agent/src/runtime.ts` (abortListenerCount getter), `packages/coding-agent/test/subagent/runtime-destroy-cleanup.test.ts` (+4 tests).
 - **Acceptance check (per PRP):** the fix-side PRP says "fix the callers, don't add a global GC" — my fix patches the specific swarm.ts caller exactly as specified; the Set contract stays unbounded ✓. Regression test asserts `_abortListeners.size === 0` after normal register/unregister + after destroy() with leaked callers ✓.
 
-## Status after session 18
+### Session 19 — 2026-04-13 — **Autonomous advisor #4** — **[verify] block CLOSED**
+- **Commit:** _pending at session close_ `opt(19): #3 [verify] getToolCallByUseId scan cost — archive with proof + benchmark`.
+- **Backlog item:** #3 (verify → archive).
+- **Advisor decision:** picked #3 to close the [verify] block cleanly before pivoting to different-character work.
+- **Mode A:** Grepped `getToolCallByUseId` across `packages/coding-agent/src/`. Result: **zero production callers**. Only `test/session-store/checkpoint.test.ts:100` exercises it. The audit's claim ("used by compaction restore path") was wrong — `src/compaction-restore.ts` does not invoke it. JSDoc at `src/session-store.ts:507-512` names the intended consumer as resume's `retry_tool` strategy, which is a once-per-interrupted-turn operation, not a per-turn hot path. Scan cost is therefore irrelevant to any current code path.
+- **Benchmark lock-in:** added `test/session-store/get-tool-call-by-use-id-bench.test.ts` (+2 tests). Seeds 500 message entries with `tool_use` blocks + one target at the end (worst case). Measures 10 consecutive lookups; asserts max < 50 ms (the PRP's re-open threshold). Typical <5 ms locally; the guard fires well before that ceiling. Also covers the miss-path (unknown tool_use_id, full scan). If a future commit wires `getToolCallByUseId` into a per-turn hot path and the scan becomes hot, the benchmark will notice.
+- **Mode B discoveries:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1364 pass (+2 bench tests, baseline 1362) · 1 skip · 0 fail · typecheck/build/lint clean.
+- **Files touched:** `packages/coding-agent/test/session-store/get-tool-call-by-use-id-bench.test.ts` (new).
+- **Acceptance check:** PRP requires "archive with documented proof in the log" OR "fix with measurement". I archive with proof (zero callers) AND ship a benchmark as defensive lock-in ✓.
+- **Block 1 status:** **[verify] block fully closed.** 4 items processed — #4 (leak → fix), #5 (cleanup cascade → archive), #6 (caller audit → fix), #3 (scan cost → archive).
+
+## Status after session 19
 
 **Optimizer pass complete for the v0.2 structural + hardening backlog.** 11 of 18 items done (#1, #2, #7, #9, #10, #11, #13, #16, #17, #18 + MaxListeners discovery fix). Remaining 7 items are intentionally deferred per the session-15 loop-prompt:
 
