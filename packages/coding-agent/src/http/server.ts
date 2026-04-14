@@ -28,6 +28,15 @@ import {
   type SessionOwnershipStore,
 } from "./ownership-store.js";
 import type { StorageHealth } from "./storage-health.js";
+import {
+  InProcessRateLimitStore,
+  type RateLimitStore,
+  type RateLimitConfig,
+} from "./rate-limit-store.js";
+import {
+  InProcessConnectionRegistry,
+  type ConnectionRegistry,
+} from "./connection-registry.js";
 
 export interface HttpServerPromptingRuntime extends PoolRuntimeLike {
   prompt(args: { text: string }): Promise<unknown>;
@@ -100,6 +109,18 @@ export interface HttpServerOpts<R extends HttpServerPromptingRuntime> {
    * durability catch sites.
    */
   storageHealth?: StorageHealth;
+  /**
+   * Rate-limit token buckets. Defaults to an in-process store seeded
+   * from `apiKeys[].rate` configs. Passing a v0.3 distributed impl
+   * lets per-key budgets stay correct across multiple workers.
+   */
+  rateLimitStore?: RateLimitStore;
+  /**
+   * SSE + WebSocket connection registry. Defaults to in-process sets.
+   * The v0.3 distributed impl would add cross-worker pub/sub so an
+   * event emitted on worker A reaches a subscriber on worker B.
+   */
+  connectionRegistry?: ConnectionRegistry;
 }
 
 export interface HttpServerHandle {
@@ -144,29 +165,6 @@ function timingSafeKeyMatch(
     if (timingSafeEqual(kb, pb)) found = entry;
   }
   return found;
-}
-
-interface TokenBucket {
-  tokens: number;
-  capacity: number;
-  refillPerSec: number;
-  lastRefill: number;
-}
-
-function refillBucket(b: TokenBucket, now: number): void {
-  const elapsed = (now - b.lastRefill) / 1000;
-  if (elapsed <= 0) return;
-  b.tokens = Math.min(b.capacity, b.tokens + elapsed * b.refillPerSec);
-  b.lastRefill = now;
-}
-
-function tryConsume(b: TokenBucket, cost = 1): boolean {
-  refillBucket(b, Date.now());
-  if (b.tokens >= cost) {
-    b.tokens -= cost;
-    return true;
-  }
-  return false;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -245,26 +243,27 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
   opts: HttpServerOpts<R>,
 ): HttpServerHandle {
   const maxBody = Math.max(1024, opts.maxBodyBytes ?? 1024 * 1024);
-  const sseResponses = new Set<ServerResponse>();
-  const wsConnections = new Set<WsConnection>();
   let server: Server | null = null;
   let port: number | null = null;
   let address: string | null = null;
   const keys = normalizeKeys(opts.apiKeys);
   const corsOrigins = opts.corsOrigins ?? [];
   const corsAllowAll = corsOrigins.includes("*");
-  // Per-key rate-limit buckets.
-  const buckets = new Map<string, TokenBucket>();
-  for (const k of keys) {
-    if (k.rate) {
-      buckets.set(k.key, {
-        tokens: k.rate.capacity,
-        capacity: k.rate.capacity,
-        refillPerSec: k.rate.refillPerSec,
-        lastRefill: Date.now(),
-      });
-    }
-  }
+  // Rate-limit store: defaults to in-process, seeded from key configs.
+  // Distributed callers (v0.3) inject their own impl for shared budgets.
+  const rateLimitConfigs: RateLimitConfig[] = keys
+    .filter((k): k is typeof k & { rate: NonNullable<typeof k.rate> } => k.rate !== null)
+    .map((k) => ({
+      api_key: k.key,
+      capacity: k.rate.capacity,
+      refill_per_sec: k.rate.refillPerSec,
+    }));
+  const rateLimitStore: RateLimitStore =
+    opts.rateLimitStore ?? new InProcessRateLimitStore(rateLimitConfigs);
+  // Connection registry: SSE + WS lifecycle. Default impl holds per-
+  // session Sets; v0.3 injection adds cross-worker pub/sub.
+  const connections: ConnectionRegistry =
+    opts.connectionRegistry ?? new InProcessConnectionRegistry();
   // Ownership store: session_id → key that created it. Populated on
   // POST /v1/task. Default impl is in-memory (legacy behavior — restart
   // forgets scope). Callers that need durable or multi-instance scope
@@ -315,8 +314,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
     }
 
     // Rate-limit gate (per-key, after auth).
-    const bucket = buckets.get(matched.key);
-    if (bucket && !tryConsume(bucket)) {
+    if (!rateLimitStore.try_consume(matched.key)) {
       res.setHeader("retry-after", "1");
       sendJson(res, 429, { error: "rate_limited" });
       return;
@@ -440,7 +438,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
           "cache-control": "no-cache, no-transform",
           connection: "keep-alive",
         });
-        sseResponses.add(res);
+        const unregister = connections.register_sse(id, res);
         // Replay buffered tail.
         for (const ev of opts.pool.bufferedEvents(id)) {
           res.write(`data: ${JSON.stringify(ev)}\n\n`);
@@ -454,7 +452,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
         });
         const cleanup = () => {
           unsub();
-          sseResponses.delete(res);
+          unregister();
         };
         res.on("close", cleanup);
         res.on("error", cleanup);
@@ -505,8 +503,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
 
     // Rate limit (consume 1 token per upgrade; the WS itself is a free
     // channel within the session).
-    const bucket = buckets.get(matched.key);
-    if (bucket && !tryConsume(bucket)) {
+    if (!rateLimitStore.try_consume(matched.key)) {
       rejectUpgrade(socket, 429, { error: "rate_limited" });
       return;
     }
@@ -543,7 +540,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
     }
 
     const conn = new WsConnection(socket);
-    wsConnections.add(conn);
+    const unregisterConn = connections.register_ws(id, conn);
 
     // Replay buffered tail before live subscribe so reconnecting clients
     // don't miss frames emitted between subscribe()s.
@@ -586,7 +583,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
 
     const cleanup = () => {
       unsub();
-      wsConnections.delete(conn);
+      unregisterConn();
     };
     conn.onClose(cleanup);
     conn.onError(cleanup);
@@ -632,21 +629,9 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
     },
     async stop() {
       if (!server) return;
-      // Send the shutdown frame + close SSE responses first.
-      for (const r of sseResponses) {
-        try {
-          r.write(`data: ${JSON.stringify({ type: "server_closing" })}\n\n`);
-          r.end();
-        } catch {
-          /* */
-        }
-      }
-      sseResponses.clear();
-      // Send a close frame to all attached WS connections (SC-5).
-      for (const c of wsConnections) {
-        try { c.close(1001, "server_closing"); } catch { /* */ }
-      }
-      wsConnections.clear();
+      // Drain SSE + WS connections via the registry. In-process impl
+      // sends the server_closing frame and closes each connection.
+      connections.close_all_sessions();
       const s = server;
       server = null;
       await new Promise<void>((resolve) => s.close(() => resolve()));
