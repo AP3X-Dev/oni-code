@@ -58,6 +58,11 @@ export type AgentRole = "root" | "subagent" | "coordinator";
  */
 export { wireRpcContext } from "./modes/rpc-wire.js";
 
+import {
+  listSubagents as listSubagentsOp,
+  pruneSubagent as pruneSubagentOp,
+} from "./subagent/subagent-ops.js";
+
 /**
  * Minimal shape of a compiled graph we need from outside the graph module.
  * Matches `compileCodingAgentGraph().compiled`.
@@ -2916,95 +2921,7 @@ export class AgentRuntime {
    * `subagent_end` / `subagent_aborted` entries.
    */
   listSubagents(args?: { scope?: "direct" | "lineage" }): import("./types.js").SubagentHandle[] {
-    const scope = args?.scope ?? "direct";
-    if (scope === "direct") {
-      const out: import("./types.js").SubagentHandle[] = [];
-      for (const h of this._subagents.values()) {
-        out.push({ ...h.meta });
-      }
-      return out.sort((a, b) => (a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : 0));
-    }
-    // Lineage: walk SessionStore from self.
-    if (!this.deps.sessionStore) {
-      return this.listSubagents({ scope: "direct" });
-    }
-    const lineageIds = this.deps.sessionStore.walkAgentLineage(this._agentId);
-    // Drop self; reconstruct handles for every descendant.
-    const descendants = lineageIds.slice(1);
-    if (descendants.length === 0) return [];
-    // Collect handle metas: prefer in-memory for direct children (fresher),
-    // then reconstruct from SessionStore entries for indirect descendants.
-    const byId = new Map<string, import("./types.js").SubagentHandle>();
-    for (const h of this._subagents.values()) {
-      byId.set(h.meta.subagent_id, { ...h.meta });
-    }
-    // For descendants not in _subagents (indirect), scan the parent's own
-    // thread entries for subagent_spawn / subagent_end / subagent_aborted.
-    // We also scan EACH subagent's thread entries (the sub's spawns live on
-    // the sub's thread, since they are persisted by the sub runtime).
-    const threadsToScan = new Set<string>();
-    threadsToScan.add(this.activeThreadId);
-    for (const h of this._subagents.values()) {
-      threadsToScan.add(h.meta.subagent_thread_id);
-    }
-    const needed = new Set(descendants.filter((id) => !byId.has(id)));
-    if (needed.size > 0) {
-      for (const tid of threadsToScan) {
-        if (needed.size === 0) break;
-        const entries = this.deps.sessionStore.entries(tid);
-        for (const e of entries) {
-          const payload = e.payload as Record<string, unknown>;
-          if (e.kind === "subagent_spawn") {
-            const sid = typeof payload.subagent_id === "string" ? payload.subagent_id : null;
-            if (sid && needed.has(sid)) {
-              const stid = typeof payload.subagent_thread_id === "string" ? payload.subagent_thread_id : "";
-              const pa = typeof payload.parent_agent_id === "string" ? payload.parent_agent_id : "";
-              const em = typeof payload.execution_mode === "string" ? payload.execution_mode : "sync";
-              byId.set(sid, {
-                subagent_id: sid,
-                subagent_thread_id: stid,
-                agent_role: "subagent",
-                parent_agent_id: pa,
-                parent_thread_id: tid,
-                execution_mode: em as import("./types.js").SubagentExecutionMode,
-                status: "running",
-                started_at: new Date(e.created_at ?? Date.now()).toISOString(),
-                metadata: (payload.metadata as Record<string, unknown> | undefined) ?? {},
-                needs_resume: true,
-              });
-              threadsToScan.add(stid);
-              needed.delete(sid);
-            }
-          }
-        }
-      }
-      // Second pass: scan for terminal entries to update status.
-      for (const tid of threadsToScan) {
-        const entries = this.deps.sessionStore.entries(tid);
-        for (const e of entries) {
-          if (e.kind !== "subagent_end" && e.kind !== "subagent_aborted") continue;
-          const payload = e.payload as Record<string, unknown>;
-          const sid = typeof payload.subagent_id === "string" ? payload.subagent_id : null;
-          if (!sid) continue;
-          const existing = byId.get(sid);
-          if (!existing) continue;
-          if (e.kind === "subagent_aborted") {
-            existing.status = "aborted";
-          } else {
-            const statusStr = typeof payload.status === "string" ? payload.status : "completed";
-            existing.status = statusStr as import("./types.js").SubagentStatus;
-          }
-          if (typeof payload.halt_reason === "string") existing.halt_reason = payload.halt_reason;
-          if (typeof payload.summary === "string") existing.summary = payload.summary;
-          existing.needs_resume = false;
-        }
-      }
-    }
-    // Return descendants in lineage order, filtered to those we found metas for.
-    return descendants
-      .map((id) => byId.get(id))
-      .filter((h): h is import("./types.js").SubagentHandle => h !== undefined)
-      .sort((a, b) => (a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : 0));
+    return listSubagentsOp(this, args);
   }
 
   /**
@@ -3017,47 +2934,7 @@ export class AgentRuntime {
     subagent_id: string;
     remove_worktree?: boolean;
   }): Promise<{ subagent_id: string; pruned: boolean; worktree_removed?: boolean }> {
-    const handle = this._subagents.get(args.subagent_id);
-    if (!handle) {
-      throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
-    }
-    if (
-      handle.meta.status !== "completed" &&
-      handle.meta.status !== "failed" &&
-      handle.meta.status !== "aborted"
-    ) {
-      throw new Error(
-        `ESUBAGENT_NON_TERMINAL: subagent ${args.subagent_id} is "${handle.meta.status}"; abort before pruning`,
-      );
-    }
-    let worktreeRemoved = false;
-    if (args.remove_worktree === true && handle.meta.worktree_path) {
-      const wt = await import("./subagent/worktree.js");
-      try {
-        await wt.removeWorktree(this.cwd, handle.meta.worktree_path);
-        worktreeRemoved = true;
-      } catch (e) {
-        // Re-throw as a stable runtime error — caller must see it.
-        if (e instanceof wt.WorktreeError) {
-          throw new Error(`${e.code}: ${e.message}`);
-        }
-        throw e;
-      }
-    }
-    this._subagents.delete(args.subagent_id);
-    this.deps.emit({
-      type: "subagent_pruned",
-      subagent_id: handle.meta.subagent_id,
-      subagent_thread_id: handle.meta.subagent_thread_id,
-      status: handle.meta.status,
-      ...(worktreeRemoved ? { worktree_removed: true } : {}),
-    });
-    const out: { subagent_id: string; pruned: boolean; worktree_removed?: boolean } = {
-      subagent_id: args.subagent_id,
-      pruned: true,
-    };
-    if (worktreeRemoved) out.worktree_removed = true;
-    return out;
+    return pruneSubagentOp(this, args);
   }
 
   /**

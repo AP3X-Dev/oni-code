@@ -23,6 +23,7 @@ import type { RpcEvent } from "./modes/rpc.js";
 import type { Settings, PermissionMode, SubagentExecutionMode } from "./types.js";
 import type { AgentRole } from "./runtime.js";
 import type { SubagentHandleRuntime } from "./subagent/handle.js";
+import type { SessionStore } from "./session-store.js";
 
 /**
  * Crash-recovery slot populated by the parent runtime's SessionStore
@@ -52,6 +53,7 @@ export interface RuntimeDepsView {
   readonly emit: (event: RpcEvent) => void;
   readonly settings?: Settings;
   readonly listParentTools?: () => readonly string[];
+  readonly sessionStore?: SessionStore;
 }
 
 /**
