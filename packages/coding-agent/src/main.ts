@@ -7,8 +7,7 @@ import { runSubcommand } from "./subcommands/index.js";
 import { SessionStore } from "./session-store.js";
 import { getConfig } from "./config.js";
 import { flattenRegistry, readModelsConfig, mergeProviderRegistries } from "./providers.js";
-import { ToolHost } from "./tool-host.js";
-import { registerBuiltinTools } from "./tools/index.js";
+import { buildAgentStack } from "./setup/agent-stack.js";
 import { createSubagentFactory } from "./subagent/factory.js";
 import { compileCodingAgentGraph } from "./graph.js";
 import { AgentRuntime, wireRpcContext } from "./runtime.js";
@@ -26,18 +25,9 @@ import { makeTimer } from "./timing.js";
 import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import { compact as runCompaction, estimateTokens } from "./compaction.js";
 import { createLoopDetector } from "./loop-detector.js";
-import { createRollbackLedger } from "./rollback-ledger.js";
-import { createBackgroundBashRegistry } from "./tools/background-bash-registry.js";
-import { createPermissionManager } from "./permissions/manager.js";
-import { createPermissionStorage } from "./permissions/storage.js";
-import { parseBashSafety } from "./tools/bash-safety.js";
-import { createHooksEngine, runShellCommand as runHookShell } from "./hooks/index.js";
-import { tmpdir as tmpdirImport } from "node:os";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import type { Settings, Skill } from "./types.js";
 import type { CodingAgentState } from "./state.js";
-import { createSkillRegistry, type SkillRegistry } from "./skills/registry.js";
-import { mergeHooksWithSkills } from "./skills/hooks-merge.js";
 
 /**
  * Load the merged provider registry: built-ins + user `models.json` overrides.
@@ -323,115 +313,22 @@ async function runPrintTurn(
   // activates when a dispatch driver is present.
   const dispatchDriver: { getDriver(m: string): LLMStreamDriver } | undefined =
     driver instanceof DispatchDriver ? driver : undefined;
-  const toolHost = new ToolHost();
-  // S02 — rollback ledger shared between the edit/write tools (which snapshot
-  // pre-images on every mutation) and the tool-executor (which replays on a
-  // failing test_command). Per-runtime; subagent runtimes will construct
-  // their own in S12.
-  const rollbackLedger = createRollbackLedger({
-    maxBytesPerFile: ctx.settings.edit?.max_ledger_bytes_per_file,
-  });
-  // S04 — background bash task registry. Created here so the `bash` tool
-  // handler (registered below) and the AgentRuntime share the same instance.
-  // `emit` is late-bound via a mutable holder so events fire through the
-  // runtime-level emit callback once AgentRuntime is constructed.
-  const bashEventEmitter: { emit: (event: string, payload: Record<string, unknown>) => void } = {
-    emit: () => {
-      /* no-op until runtime is wired */
-    },
-  };
-  const bashRegistry = createBackgroundBashRegistry({
-    maxOutputBytes: ctx.settings.bash?.max_output_bytes ?? 256 * 1024,
-    tempDir: tmpdirImport(),
-    finishedRetentionSec: ctx.settings.bash?.finished_task_retention_sec ?? 600,
-    preserveTempOnKill: ctx.settings.bash?.preserve_temp_on_kill ?? false,
-    killGraceMs: ctx.settings.bash?.kill_grace_ms ?? 2000,
-    emit: (event, payload) => bashEventEmitter.emit(event, payload),
-  });
-  // S07 — skill registry. Constructed before tool registration so the
-  // Skill tool can be registered alongside built-ins. Reloaded immediately
-  // to populate the first turn's active set.
-  const printSkillEmitHolder: { emit: (e: string, p: Record<string, unknown>) => void } = {
-    emit: () => {
-      /* late-bound to runtime emit */
-    },
-  };
-  const printSkillRegistry: SkillRegistry = createSkillRegistry({
-    configRoot,
-    cwd,
-    ...(ctx.settings.skill_settings?.bundled_dir
-      ? { bundledDir: ctx.settings.skill_settings.bundled_dir }
-      : {}),
-    emit: (event, payload) => printSkillEmitHolder.emit(event, payload),
-  });
-  await printSkillRegistry.reload(cwd);
-
-  // S05 — permissions. Per-runtime manager + storage; awaitPrompt + emit
-  // are late-bound to the runtime via closures.
-  const permissionStorage = createPermissionStorage(join(cwd, ".oni", "permissions.json"));
-  const initialLocalRules = await permissionStorage.load();
-  const permissionEventHolder: {
-    emit: (event: string, payload: Record<string, unknown>) => void;
-    awaitPrompt: (
-      id: string,
-      c: import("./types.js").EvaluationContext,
-      ms: number,
-    ) => Promise<import("./types.js").PermissionDecision>;
-  } = {
-    emit: () => {
-      /* late-bound */
-    },
-    awaitPrompt: async () => ({
-      effect: "deny",
-      reason: "runtime-not-ready",
-      source: "prompt",
-    }),
-  };
-  const permissionManager = createPermissionManager({
-    getSettings: () => ctx.settings,
-    writeLocalRule: (r) => permissionStorage.append(r),
-    removeLocalRule: (id) => permissionStorage.remove(id),
-    readLocalRules: () => initialLocalRules,
-    emit: (event, payload) => permissionEventHolder.emit(event, payload),
-    registerPendingPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
-    bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
-  });
-
-  // S06 + S07 + S10 — late-bound runtime reference. Declared before
-  // `registerBuiltinTools` so plan-mode tools (S10) can capture it at
-  // registration time.
-  const printRuntimeRef: { runtime: AgentRuntime | null } = { runtime: null };
-
-  const { bashController } = registerBuiltinTools(toolHost, {
-    cwd,
+  const {
+    toolHost,
     rollbackLedger,
     bashRegistry,
+    bashEventEmitter,
     skillRegistry: printSkillRegistry,
-    skillsGetSettings: () => ctx.settings,
-    skillsEmitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
-    // S10 — plan-mode tools (late-bound runtime accessor).
-    planModeRuntime: () => printRuntimeRef.runtime,
-    planModeGetSettings: () => ctx.settings,
-    // S11 — task-tracking tools reuse the same late-bound runtime accessor.
-    tasksRuntime: () => printRuntimeRef.runtime,
-    tasksGetSettings: () => ctx.settings,
-    // S12-minimal — SpawnSubagent + AbortSubagent tools (late-bound).
-    subagentRuntime: () => printRuntimeRef.runtime,
-    subagentGetSettings: () => ctx.settings,
-  });
-
-  // S06 + S07 — hooks engine. getSettings composes base settings with
-  // active-skill hook declarations so HooksEngine needs no change. The
-  // agent_role read at dispatch time comes from the runtime (late-bound).
-  const hooksEngine = createHooksEngine({
-    getSettings: () =>
-      mergeHooksWithSkills(ctx.settings, printSkillRegistry, {
-        cwd: printRuntimeRef.runtime?.cwd ?? cwd,
-        agent_role: printRuntimeRef.runtime?.agentRole ?? "root",
-      }),
-    emit: (event, payload) => permissionEventHolder.emit(event, payload),
-    emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
-    runShellCommand: runHookShell,
+    skillEmitHolder: printSkillEmitHolder,
+    permissionEventHolder,
+    permissionManager,
+    hooksEngine,
+    bashController,
+    runtimeRef: printRuntimeRef,
+  } = await buildAgentStack({
+    cwd,
+    configRoot,
+    getSettings: () => ctx.settings,
   });
 
   const dbPath = join(configRoot, "sessions.db");
@@ -603,107 +500,22 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
   const dispatchDriver: { getDriver(m: string): LLMStreamDriver } | undefined =
     driver instanceof DispatchDriver ? driver : undefined;
 
-  const toolHost = new ToolHost();
-  // S02 — rollback ledger shared between the edit/write tools (which snapshot
-  // pre-images on every mutation) and the tool-executor (which replays on a
-  // failing test_command). Per-runtime; subagent runtimes will construct
-  // their own in S12.
-  const rollbackLedger = createRollbackLedger({
-    maxBytesPerFile: sessionCtx.settings.edit?.max_ledger_bytes_per_file,
-  });
-  // S04 — background bash task registry; same pattern as print mode.
-  const rpcBashEventEmitter: { emit: (event: string, payload: Record<string, unknown>) => void } = {
-    emit: () => {
-      /* late-bound to ctx.emitEvent */
-    },
-  };
-  const bashRegistry = createBackgroundBashRegistry({
-    maxOutputBytes: sessionCtx.settings.bash?.max_output_bytes ?? 256 * 1024,
-    tempDir: tmpdirImport(),
-    finishedRetentionSec: sessionCtx.settings.bash?.finished_task_retention_sec ?? 600,
-    preserveTempOnKill: sessionCtx.settings.bash?.preserve_temp_on_kill ?? false,
-    killGraceMs: sessionCtx.settings.bash?.kill_grace_ms ?? 2000,
-    emit: (event, payload) => rpcBashEventEmitter.emit(event, payload),
-  });
-  // S07 — skill registry for RPC mode. Same construction pattern as print.
-  const rpcSkillEmitHolder: { emit: (e: string, p: Record<string, unknown>) => void } = {
-    emit: () => {
-      /* late-bound to ctx.emitEvent */
-    },
-  };
-  const rpcSkillRegistry: SkillRegistry = createSkillRegistry({
-    configRoot,
-    cwd,
-    ...(sessionCtx.settings.skill_settings?.bundled_dir
-      ? { bundledDir: sessionCtx.settings.skill_settings.bundled_dir }
-      : {}),
-    emit: (event, payload) => rpcSkillEmitHolder.emit(event, payload),
-  });
-  await rpcSkillRegistry.reload(cwd);
-
-  // S06 + S07 + S10 — late-bound runtime reference. Declared before
-  // `registerBuiltinTools` so plan-mode tools (S10) can capture it.
-  const rpcRuntimeRef: { runtime: AgentRuntime | null } = { runtime: null };
-
-  const { bashController } = registerBuiltinTools(toolHost, {
-    cwd,
+  const {
+    toolHost,
     rollbackLedger,
     bashRegistry,
+    bashEventEmitter: rpcBashEventEmitter,
     skillRegistry: rpcSkillRegistry,
-    skillsGetSettings: () => sessionCtx.settings,
-    skillsEmitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
-    // S10 — plan-mode tools.
-    planModeRuntime: () => rpcRuntimeRef.runtime,
-    planModeGetSettings: () => sessionCtx.settings,
-    // S11 — task tools.
-    tasksRuntime: () => rpcRuntimeRef.runtime,
-    tasksGetSettings: () => sessionCtx.settings,
-    // S12-minimal — SpawnSubagent + AbortSubagent tools.
-    subagentRuntime: () => rpcRuntimeRef.runtime,
-    subagentGetSettings: () => sessionCtx.settings,
-  });
-
-  // S05 — permissions. Same pattern as print mode.
-  const permissionStorage = createPermissionStorage(join(cwd, ".oni", "permissions.json"));
-  const initialLocalRules = await permissionStorage.load();
-  const permissionEventHolder: {
-    emit: (event: string, payload: Record<string, unknown>) => void;
-    awaitPrompt: (
-      id: string,
-      c: import("./types.js").EvaluationContext,
-      ms: number,
-    ) => Promise<import("./types.js").PermissionDecision>;
-  } = {
-    emit: () => {
-      /* late-bound */
-    },
-    awaitPrompt: async () => ({
-      effect: "deny",
-      reason: "runtime-not-ready",
-      source: "prompt",
-    }),
-  };
-  const permissionManager = createPermissionManager({
+    skillEmitHolder: rpcSkillEmitHolder,
+    permissionEventHolder,
+    permissionManager,
+    hooksEngine,
+    bashController,
+    runtimeRef: rpcRuntimeRef,
+  } = await buildAgentStack({
+    cwd,
+    configRoot,
     getSettings: () => sessionCtx.settings,
-    writeLocalRule: (r) => permissionStorage.append(r),
-    removeLocalRule: (id) => permissionStorage.remove(id),
-    readLocalRules: () => initialLocalRules,
-    emit: (event, payload) => permissionEventHolder.emit(event, payload),
-    registerPendingPrompt: (id, c, ms) => permissionEventHolder.awaitPrompt(id, c, ms),
-    bashSafety: (cmd, mode, custom) => parseBashSafety(cmd, mode, custom),
-  });
-
-  // S06 + S07 — hooks engine for RPC mode. Skill-aware getSettings thunk.
-  // (rpcRuntimeRef declared above for S10 plan-mode tool registration.)
-  const hooksEngine = createHooksEngine({
-    getSettings: () =>
-      mergeHooksWithSkills(sessionCtx.settings, rpcSkillRegistry, {
-        cwd: rpcRuntimeRef.runtime?.cwd ?? cwd,
-        agent_role: rpcRuntimeRef.runtime?.agentRole ?? "root",
-      }),
-    emit: (event, payload) => permissionEventHolder.emit(event, payload),
-    emitDirect: (event, payload) => permissionEventHolder.emit(event, payload),
-    runShellCommand: runHookShell,
   });
 
   const dbPath = join(configRoot, "sessions.db");
