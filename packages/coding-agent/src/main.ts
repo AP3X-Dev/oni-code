@@ -6,193 +6,26 @@ import { decideMode } from "./mode-dispatcher.js";
 import { runSubcommand } from "./subcommands/index.js";
 import { SessionStore } from "./session-store.js";
 import { getConfig } from "./config.js";
-import { flattenRegistry, readModelsConfig, mergeProviderRegistries } from "./providers.js";
-import { buildAgentStack } from "./setup/agent-stack.js";
+import { flattenRegistry } from "./providers.js";
 import { createSubagentFactory } from "./subagent/factory.js";
 import { compileCodingAgentGraph } from "./graph.js";
 import { AgentRuntime, wireRpcContext } from "./runtime.js";
 import { createRpcHandlers, runRpcServer, type RpcContext, type RpcEvent } from "./modes/rpc.js";
 import { OutputGuard } from "./output-guard.js";
-import { defaultSkillDirs, loadSkills } from "./skills.js";
-import { SettingsManager } from "./settings.js";
 import { withRetry, type RetryEvent, type RetryOptions } from "./retry.js";
-// driver-resolver.ts kept for its closed-union SupportedProvider type, still
-// used by the legacy `oni login` / auth subcommands. The live-turn path now
-// uses `resolveForStartup` directly (registry-aware).
-import { AuthStorage, defaultAuthPath } from "./auth-storage.js";
-import { DispatchDriver, makeDefaultKeyResolver } from "./drivers/dispatch.js";
-import { makeTimer } from "./timing.js";
-import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import { compact as runCompaction, estimateTokens } from "./compaction.js";
-import { createLoopDetector } from "./loop-detector.js";
-import type { LLMStreamDriver } from "./llm-driver.js";
-import type { Settings, Skill } from "./types.js";
+import {
+  bootstrapSession,
+  formatModelName,
+  loadMergedRegistry,
+  type ExitCode,
+  type MainIO,
+  type RunDeps,
+} from "./setup/bootstrap-session.js";
+import type { Settings } from "./types.js";
 import type { CodingAgentState } from "./state.js";
 
-/**
- * Load the merged provider registry: built-ins + user `models.json` overrides.
- * User entries win on key collision. ENOENT for `models.json` is silent.
- */
-async function loadMergedRegistry(configRoot: string) {
-  const userRegistry = await readModelsConfig(configRoot).catch(() => undefined);
-  return mergeProviderRegistries(userRegistry);
-}
-
-/**
- * Derive the initial model to seed a live turn. Precedence:
- *   1. CLI `--model` (may be "provider/id" or a bare alias)
- *   2. settings.default_provider + settings.default_model
- *   3. undefined (caller falls back to "mock" and a real driver will error)
- */
-function resolveInitialModel(
-  args: ReturnType<typeof parseArgs>,
-  settings: Settings,
-): { provider?: string; id: string } | undefined {
-  if (typeof args.model === "string" && args.model.length > 0) {
-    const slash = args.model.indexOf("/");
-    if (slash > 0) {
-      return { provider: args.model.slice(0, slash), id: args.model.slice(slash + 1) };
-    }
-    return { id: args.model };
-  }
-  if (settings.default_model) {
-    return {
-      ...(settings.default_provider ? { provider: settings.default_provider } : {}),
-      id: settings.default_model,
-    };
-  }
-  return undefined;
-}
-
-function formatModelName(m: { provider?: string; id: string } | undefined): string | undefined {
-  if (!m) return undefined;
-  return m.provider ? `${m.provider}/${m.id}` : m.id;
-}
-
-/**
- * Load the session context (settings + skills) for a live turn. Reads the
- * real SettingsManager (global + project merge) so system_prompt.override/
- * append, default_provider/default_model, retry, and compaction settings
- * all govern live behavior. Skills auto-discover from project + global dirs.
- */
-async function loadSessionContext(
-  cwd: string,
-  configRoot: string,
-  io: MainIO,
-): Promise<{ settings: Settings; skills: Skill[] }> {
-  const manager = new SettingsManager(cwd, configRoot);
-  const loadedSettings = await manager.load();
-  for (const e of loadedSettings.errors) io.stderr.write(`oni: settings: ${e}\n`);
-  const loaded = await loadSkills(defaultSkillDirs(cwd, configRoot));
-  for (const w of loaded.warnings) io.stderr.write(`oni: warning: ${w}\n`);
-  return { settings: loadedSettings.values, skills: loaded.skills };
-}
-
-/**
- * Extract a provider name from a `provider/model-id` flag value. Returns
- * undefined for bare model ids. Matches the dispatch driver's parsing
- * rule, so `--model openai/gpt-4o` and the dispatch layer agree on which
- * provider should be picked.
- */
-function parseProviderFromModelFlag(model: string | undefined): string | undefined {
-  if (!model) return undefined;
-  const slash = model.indexOf("/");
-  if (slash <= 0) return undefined;
-  return model.slice(0, slash);
-}
-
-/**
- * Resolve a `DispatchDriver` for the live turn. Settings + merged registry
- * must already be loaded. Provider fallback priority (highest first):
- *   1. `--model <provider>/<id>` prefix — user explicitly targets a provider
- *   2. `--provider <name>` flag
- *   3. `settings.default_provider`
- *   4. first built-in (`anthropic`)
- *
- * Validates the picked provider exists in the MERGED registry (not just
- * the three built-ins) so `models.json` providers work end-to-end. Keys
- * are resolved via the same cascade DispatchDriver uses lazily for other
- * providers: CLI flag > env > auth.json > registry `apiKey` field.
- *
- * Writes a one-line friendly error to stderr and returns undefined on
- * failure, so the caller exits 2.
- */
-async function resolveForStartup(
-  args: ReturnType<typeof parseArgs>,
-  configRoot: string,
-  settings: Settings,
-  mergedProviders: Record<string, import("./providers.js").ProviderRegistryEntry>,
-  io: MainIO,
-): Promise<
-  | { driver: LLMStreamDriver; defaultProvider: string }
-  | undefined
-> {
-  const cfg = getConfig();
-  const auth = new AuthStorage(defaultAuthPath(configRoot));
-
-  // Provider fallback chain (Item #2 v2).
-  const providerArg =
-    parseProviderFromModelFlag(args.model) ??
-    (typeof args.provider === "string" ? args.provider : undefined) ??
-    settings.default_provider ??
-    "anthropic";
-
-  const entry = mergedProviders[providerArg];
-  if (!entry) {
-    const known = Object.keys(mergedProviders).join(", ") || "none";
-    io.stderr.write(
-      `oni: unknown provider "${providerArg}". Known providers: ${known}.\n`,
-    );
-    return undefined;
-  }
-
-  // Key-lookup cascade shared between startup pre-flight and DispatchDriver
-  // lazy resolution. `preferredKeys` seeds CLI `--api-key` for the picked
-  // provider; env/auth/registry fallbacks apply uniformly to all providers.
-  const preferredKeys: Record<string, string | undefined> = {
-    ...(cfg.providerKeys as Record<string, string | undefined>),
-  };
-  if (typeof args.apiKey === "string" && args.apiKey.length > 0) {
-    preferredKeys[providerArg] = args.apiKey;
-  }
-
-  const baseResolver = makeDefaultKeyResolver({
-    providerKeys: cfg.providerKeys as Record<string, string | undefined>,
-    authFetcher: async (providerName) => {
-      const record = await auth.get(providerName).catch(() => undefined);
-      if (record && record.type === "api_key" && typeof record.key === "string") {
-        return record.key;
-      }
-      return undefined;
-    },
-  });
-
-  const dispatchKeyResolver: import("./drivers/dispatch.js").ProviderKeyResolver = async (
-    providerName,
-    entryForKey,
-  ) => {
-    const fromPreferred = preferredKeys[providerName];
-    if (typeof fromPreferred === "string" && fromPreferred.length > 0) return fromPreferred;
-    return baseResolver(providerName, entryForKey);
-  };
-
-  // Pre-flight: fail fast if the picked provider has no credentials.
-  const preflight = await dispatchKeyResolver(providerArg, entry);
-  if (!preflight) {
-    const envVarName = `${providerArg.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
-    io.stderr.write(
-      `oni: No API key configured for ${providerArg}. Run \`oni login ${providerArg}\` or set ${envVarName}.\n`,
-    );
-    return undefined;
-  }
-
-  const driver = new DispatchDriver({
-    providers: mergedProviders,
-    resolveKey: dispatchKeyResolver,
-    defaultProvider: providerArg,
-  });
-  return { driver, defaultProvider: providerArg };
-}
+export type { ExitCode, MainIO, RunDeps } from "./setup/bootstrap-session.js";
 
 /**
  * Build `withRetry` options from Settings.retry. The optional `getAutoRetry`
@@ -251,14 +84,6 @@ ${flags.map((f) => `  ${f}`).join("\n")}
 `;
 }
 
-export type ExitCode = 0 | 1 | 2;
-
-export type MainIO = {
-  stdout: NodeJS.WriteStream | { write: (s: string) => void };
-  stderr: NodeJS.WriteStream | { write: (s: string) => void };
-  stdoutIsTTY: boolean;
-};
-
 function defaultIO(): MainIO {
   return {
     stdout: process.stdout,
@@ -266,18 +91,6 @@ function defaultIO(): MainIO {
     stdoutIsTTY: Boolean(process.stdout.isTTY),
   };
 }
-
-export type RunDeps = {
-  /** Optional driver override (tests pass a MockDriver here; production resolves from auth). */
-  driver?: LLMStreamDriver;
-  /** Optional stdin stream for rpc mode (tests provide a mock async iterable). */
-  stdinLines?: AsyncIterable<string>;
-  /** Optional override for cwd + configRoot (tests set to tmp dirs). */
-  cwd?: string;
-  configRoot?: string;
-  /** Optional thread id for the turn; defaults to a random uuid. */
-  threadId?: string;
-};
 
 async function runPrintTurn(
   args: ReturnType<typeof parseArgs>,
@@ -290,29 +103,25 @@ async function runPrintTurn(
     io.stderr.write("oni: print mode requires a prompt (e.g. `oni -p \"hello\"`)\n");
     return 1;
   }
-  const cwd = deps.cwd ?? process.cwd();
-  const configRoot = deps.configRoot ?? getConfig().configRoot;
-
-  // Load settings + merged provider registry BEFORE driver resolution so
-  // settings.default_provider can drive the default, and models.json
-  // providers are reachable via DispatchDriver (Item #1 v3).
-  const ctx = await loadSessionContext(cwd, configRoot, io);
-  const mergedProviders = await loadMergedRegistry(configRoot);
-
-  let driver: LLMStreamDriver;
-  if (deps.driver) {
-    driver = deps.driver;
-  } else {
-    const resolved = await resolveForStartup(args, configRoot, ctx.settings, mergedProviders, io);
-    if (!resolved) return 2;
-    driver = resolved.driver;
-  }
-  // S08 — when the primary driver is a DispatchDriver, expose it as the
-  // compaction node's summary-routing shim. Other drivers (MockDriver, test
-  // stubs) skip this wiring — `settings.compaction.summary_model` only
-  // activates when a dispatch driver is present.
-  const dispatchDriver: { getDriver(m: string): LLMStreamDriver } | undefined =
-    driver instanceof DispatchDriver ? driver : undefined;
+  const boot = await bootstrapSession({ args, io, deps, firstUserMessage: prompt });
+  if ("exitCode" in boot) return boot.exitCode;
+  const {
+    cwd,
+    configRoot,
+    sessionCtx: ctx,
+    driver,
+    dispatchDriver,
+    stack,
+    store,
+    dbPath,
+    modelName,
+    initialThinking,
+    threadId,
+    signalRef,
+    timer,
+    systemPromptCache,
+    loopDetector,
+  } = boot;
   const {
     toolHost,
     rollbackLedger,
@@ -325,21 +134,9 @@ async function runPrintTurn(
     hooksEngine,
     bashController,
     runtimeRef: printRuntimeRef,
-  } = await buildAgentStack({
-    cwd,
-    configRoot,
-    getSettings: () => ctx.settings,
-  });
+  } = stack;
 
-  const dbPath = join(configRoot, "sessions.db");
-  const store = new SessionStore(dbPath);
   try {
-    const initialModel = resolveInitialModel(args, ctx.settings);
-    const modelName = formatModelName(initialModel) ?? "mock";
-
-    const session = store.create({ cwd, model: modelName, firstUserMessage: prompt });
-    const threadId = deps.threadId ?? session.id;
-
     // Wrap driver with retry middleware per settings.retry (Item #4b). In
     // text mode retry events go to stderr; in JSON mode they flow through
     // the OutputGuard installed below via a late-binding ref.
@@ -357,28 +154,13 @@ async function runPrintTurn(
       }),
     );
 
-    const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
-    // Timer (Item #8). Always instantiated; `enabled` reads ONI_TIMING via
-    // getConfig(), so no-op when the env var isn't set.
-    const timer = makeTimer({ sink: io.stderr });
-    // System-prompt cache (Item #9). Single-turn print mode won't benefit,
-    // but wiring is uniform; the cache just stays at 1 miss + 0 hits.
-    const systemPromptCache = makeSystemPromptCache();
-    // S01 — per-runtime divergence detector. Lives on the runtime (and is
-    // shared with the graph), so subagent runtimes (S12) get their own
-    // window and can't cross-contaminate the parent's.
-    const loopDetector = createLoopDetector({
-      windowSize: ctx.settings.loop.dedup_window,
-      repeatThreshold: 3,
-      readOnlyTools: new Set(ctx.settings.loop.read_only_tools),
-    });
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,
       cwd,
       configRoot,
       modelName,
-      thinkingLevel: args.thinking ?? ctx.settings.default_thinking_level ?? "off",
+      thinkingLevel: initialThinking,
       sessionStore: store,
       threadId,
       dbPath,
@@ -480,26 +262,28 @@ async function runPrintTurn(
 }
 
 async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: RunDeps): Promise<ExitCode> {
-  const cwd = deps.cwd ?? process.cwd();
-  const configRoot = deps.configRoot ?? getConfig().configRoot;
-
-  // Load settings + merged registry BEFORE driver resolution (Item #1 v3).
-  const sessionCtx = await loadSessionContext(cwd, configRoot, io);
-  const mergedProviders = await loadMergedRegistry(configRoot);
-
-  let driver: LLMStreamDriver;
-  if (deps.driver) {
-    driver = deps.driver;
-  } else {
-    const resolved = await resolveForStartup(args, configRoot, sessionCtx.settings, mergedProviders, io);
-    if (!resolved) return 2;
-    driver = resolved.driver;
-  }
-  // S08 — capture dispatch driver for summary_model routing (only applies
-  // when the primary driver is a real DispatchDriver; mock drivers skip).
-  const dispatchDriver: { getDriver(m: string): LLMStreamDriver } | undefined =
-    driver instanceof DispatchDriver ? driver : undefined;
-
+  const boot = await bootstrapSession({ args, io, deps });
+  if ("exitCode" in boot) return boot.exitCode;
+  const {
+    cwd,
+    configRoot,
+    sessionCtx,
+    mergedProviders,
+    flatRegistry: flat,
+    driver,
+    dispatchDriver,
+    stack,
+    store,
+    dbPath,
+    initialModel,
+    initialThinking,
+    session,
+    threadId,
+    signalRef,
+    timer,
+    systemPromptCache,
+    loopDetector,
+  } = boot;
   const {
     toolHost,
     rollbackLedger,
@@ -512,26 +296,9 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
     hooksEngine,
     bashController,
     runtimeRef: rpcRuntimeRef,
-  } = await buildAgentStack({
-    cwd,
-    configRoot,
-    getSettings: () => sessionCtx.settings,
-  });
+  } = stack;
 
-  const dbPath = join(configRoot, "sessions.db");
-  const store = new SessionStore(dbPath);
   try {
-    const initialModel = resolveInitialModel(args, sessionCtx.settings);
-    const initialThinking =
-      args.thinking ?? sessionCtx.settings.default_thinking_level ?? "off";
-
-    const session = store.create({
-      cwd,
-      model: formatModelName(initialModel) ?? "mock",
-    });
-    const threadId = deps.threadId ?? session.id;
-
-    const flat = flattenRegistry(mergedProviders);
     // Seed ctx.currentModel from settings if available so the FIRST prompt
     // hits a real model instead of "mock". Providers validate by matching
     // against the flattened registry; only seed when settings.default_model
@@ -567,9 +334,6 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       ),
     );
 
-    const signalRef: { signal: AbortSignal | undefined } = { signal: undefined };
-    const timer = makeTimer({ sink: io.stderr });
-    const systemPromptCache = makeSystemPromptCache();
     // Shared mutable holder for the active thread id. Both graph nodes
     // (via `getThreadId` dep) and the runtime (via `setThreadId`) read/
     // write it, so RPC `new_session` / `switch_session` / `fork` route
@@ -584,12 +348,6 @@ async function runRpcTurn(args: ReturnType<typeof parseArgs>, io: MainIO, deps: 
       const m = entry?.models.find((mm) => mm.id === ctx.currentModel?.id);
       return m?.contextWindow;
     };
-    // S01 — per-runtime divergence detector. See print-mode wiring above.
-    const loopDetector = createLoopDetector({
-      windowSize: sessionCtx.settings.loop.dedup_window,
-      repeatThreshold: 3,
-      readOnlyTools: new Set(sessionCtx.settings.loop.read_only_tools),
-    });
     const { compiled, checkpointer } = await compileCodingAgentGraph({
       toolHost,
       driver: wrappedDriver,

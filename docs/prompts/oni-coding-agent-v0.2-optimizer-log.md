@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 2 (session 1: Items #1 + #2, bundled with MaxListeners discovery fix)
+- **Completed:** 3 (session 1: Items #1 + #2 with MaxListeners discovery fix; session 2: Item #13)
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning under vitest load — fixed in session 1)
-- **Next item:** #13 — Bootstrap dedup beyond `buildAgentStack` (top structural item per external reviewer)
+- **Next item:** #17 — Background-task waiter API (retire 50 ms polling). #14 (AgentRuntime service extraction) is multi-session, deferred. #15 (SQLite async journal) is deep perf work, deferred. #16 (HTTP ring buffer) is a candidate for the next narrow session. Loop picks #17 as the tightest next win: localized fix, clear accept criteria, no multi-session risk.
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -35,7 +35,7 @@
 | 10 | 3 Docs | Add `packages/coding-agent/CLAUDE.md` | Low | Pending |
 | 11 | 3 Docs | Update ADRs against v0.2; add ADR 0006 for runtime-internals pattern | Low | Pending |
 | 12 | 4 Perf | End-to-end 10-subagent swarm reliability test | Medium (after #3–6) | Blocked on Block 1 |
-| 13 | 5 External | Bootstrap dedup beyond `buildAgentStack` (print/rpc duplication) | High | **Next** |
+| 13 | 5 External | Bootstrap dedup beyond `buildAgentStack` (print/rpc duplication) | High | DONE (session 2) |
 | 14 | 5 External | Extract AgentRuntime services — retire `_internals()` escape hatch | High (multi-session) | Pending |
 | 15 | 5 External | SQLite hot-path async journal + materialized active-state | High | Pending |
 | 16 | 5 External | HTTP transport — ring buffer + multi-worker readiness doc | Medium | Pending |
@@ -47,7 +47,8 @@
 | # | Item | Date | Session | Commit | Notes |
 |---|------|------|---------|--------|-------|
 | 1 | Clear `const self = this` lint error at runtime.ts:2503 | 2026-04-13 | 1 | _pending_ | Replaced `const self = this` alias with direct `this` in arrow functions inside `_internals()`. Zero shape change; ESLint `no-this-alias` satisfied. |
-| 2 | Clear 5 surviving lint warnings | 2026-04-13 | 1 | _pending_ | Removed unused `McpServerInfo` import from stdio-client.ts (line 41 re-export was independent). Deleted 4 stale `eslint-disable-next-line` directives in slice-12-extended / slice-12b / worktree / monitor-tool tests. Lint: 0 errors, 0 warnings. |
+| 2 | Clear 5 surviving lint warnings | 2026-04-13 | 1 | 0527062 | Removed unused `McpServerInfo` import from stdio-client.ts (line 41 re-export was independent). Deleted 4 stale `eslint-disable-next-line` directives in slice-12-extended / slice-12b / worktree / monitor-tool tests. Lint: 0 errors, 0 warnings. |
+| 13 | Bootstrap dedup beyond `buildAgentStack` | 2026-04-13 | 2 | _pending_ | Extracted `setup/bootstrap-session.ts` (prep commit 3763e4f) with `bootstrapSession()` + 5 helper re-exports. Wired into main.ts: runPrintTurn setup prefix collapsed from 85 lines to a single `bootstrapSession(...)` destructure; runRpcTurn setup prefix collapsed from 100 lines. main.ts: 910 → 668 LOC (-242, -27%). ExitCode/MainIO/RunDeps moved to bootstrap-session.ts and re-exported from main.ts for back-compat. All 1346 tests pass unchanged — behaviour identity preserved. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -70,6 +71,21 @@
   - The `_internals()` signature is unchanged. Binding stays via arrow-inherited `this` rather than explicit `self` alias.
   - MaxListeners fix is tested implicitly by the full suite — no warning emitted during the 1346-test run. A dedicated regression test would require a harness that spawns ≥11 AgentRuntimes in-process and asserts `process.listenerCount("beforeExit") <= 1`. Candidate for session 2 if considered load-bearing.
 - **Next session starts at:** #13 (bootstrap dedup). Reviewer's ordering said "extract the shared bootstrap/runtime services without changing behavior" as step 2 of their proposed top-2 plan. #13 is the narrower half; #14 is the deeper extraction.
+
+### Session 2 — 2026-04-13
+- **Commit:** _pending at session close_ `opt(2): dedup print/rpc bootstrap into setup/bootstrap-session.ts` (builds on prep commit 3763e4f).
+- **Backlog item:** #13 (Bootstrap dedup beyond `buildAgentStack`) — COMPLETED.
+- **Mode B discoveries:** 0. The refactor didn't surface adjacent issues; the existing `buildAgentStack` abstraction handled most of the stack-level duplication; the remaining setup prefix was a linear script of invariant steps that extracted cleanly.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1346 pass · 1 skip · 0 fail · typecheck clean · build clean · lint clean (0 errors, 0 warnings).
+- **Files touched:** `packages/coding-agent/src/main.ts` (session 2 landing), `packages/coding-agent/src/setup/bootstrap-session.ts` (session 2 prep at 3763e4f).
+- **Diff impact:** main.ts shrank from 910 → 668 LOC (−242, −27%). runPrintTurn setup prefix: 85 → 1 call. runRpcTurn setup prefix: 100 → 1 call. Behaviour identity verified by full test suite passing unchanged.
+- **Decision log:**
+  - Aliased `sessionCtx → ctx` in runPrintTurn's destructure to avoid renaming the 8 downstream `ctx.settings` / `ctx.skills` references. Trades a tiny rename against a larger diff churn — net zero risk, slightly better reviewability.
+  - Kept `SessionStore`, `getConfig`, `flattenRegistry` imports in main.ts because the non-turn paths (subcommand dispatch, `--list-models`, `--resume`/`--session`) still use them directly and don't route through bootstrapSession.
+  - Did NOT extract `buildRetryOpts` into bootstrap-session — the two callers (print/rpc) use different `onEvent` callback shapes and the rpc path additionally threads a live `shouldRetry` thunk that reads `ctx.autoRetry`. Extracting would have forced mode-specific detection into the helper for zero shared-logic win.
+- **Next session starts at:** Item #17 (Background-task waiter API). Picked over #14 (AgentRuntime services) because #14 is explicitly multi-session with invariant risks; #17 is a bounded fix (swap two 50ms poll loops for the existing registry event stream) and a clean accept criterion (no `setInterval(…, 50)` survives in background-tasks.ts + rpc-wire.ts). #15 (SQLite journal) and #16 (HTTP ring buffer) remain queued.
 
 ## Notes for the agent taking Session 1
 
