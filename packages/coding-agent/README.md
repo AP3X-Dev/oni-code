@@ -6,10 +6,12 @@ Coding-agent CLI (`oni`) built on `@oni.bot/core` StateGraph. Multi-provider (An
 
 Active development. Tracking toward swarm-native multi-agent parity with pi-mono and Claude Code as reference bars.
 
-- 1346 tests passing (vitest, forked worker pool)
+- 1353 tests passing (vitest, forked worker pool)
 - ~33k source lines across ~144 files
 - Strict TypeScript, ESM
 - Typecheck + lint clean
+
+For the full Settings field reference see [docs/SETTINGS.md](./docs/SETTINGS.md).
 
 ## Quick start
 
