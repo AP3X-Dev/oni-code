@@ -3349,6 +3349,53 @@ export class AgentRuntime {
       applied_entries: applied,
     };
   }
+
+  // ---------------------------------------------------------- ops-internal --
+  /**
+   * @internal — sanctioned read-only view of runtime state for ops
+   * modules (`src/subagent/*`, `src/modes/rpc-wire.ts`). Replaces the
+   * `(parent as unknown as { deps: ... })` cast pattern flagged in
+   * Apr-2026 review. Plan:
+   * `clean-room/parity/runtime-internals-refactor-prp.md`.
+   */
+  _internals(): import("./runtime-internals.js").RuntimeInternals {
+    return {
+      deps: this.deps,
+      subagents: this._subagents,
+      resumableSubagents: this._resumableSubagents,
+      isAborted: this._isAborted,
+      agentId: this._agentId,
+      activeThreadId: this.activeThreadId,
+      agentRole: this._agentRole,
+      parentAgentId: this._parentAgentId,
+    };
+  }
+
+  /**
+   * @internal — mutation facade for ops modules that need to
+   * insert/remove subagent handles or resumable slots. Kept separate
+   * from `_internals()` so the read view stays `readonly` all the way
+   * down.
+   */
+  _internalsMut(): import("./runtime-internals.js").RuntimeInternalsMut {
+    return {
+      registerSubagent: (handle) => {
+        this._subagents.set(handle.meta.subagent_id, handle);
+      },
+      dropSubagent: (id) => {
+        this._subagents.delete(id);
+      },
+      registerResumable: (slot) => {
+        this._resumableSubagents.set(slot.subagent_id, slot);
+      },
+      dropResumable: (id) => {
+        this._resumableSubagents.delete(id);
+      },
+      setCoordinatorBrief: (brief) => {
+        this._coordinatorBrief = brief;
+      },
+    };
+  }
 }
 
 /**
