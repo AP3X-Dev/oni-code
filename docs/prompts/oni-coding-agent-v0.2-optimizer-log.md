@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 3 (session 1: Items #1 + #2 with MaxListeners discovery fix; session 2: Item #13)
+- **Completed:** 4 (session 1: Items #1 + #2 with MaxListeners discovery fix; session 2: Item #13; session 3: Item #17)
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning under vitest load — fixed in session 1)
-- **Next item:** #17 — Background-task waiter API (retire 50 ms polling). #14 (AgentRuntime service extraction) is multi-session, deferred. #15 (SQLite async journal) is deep perf work, deferred. #16 (HTTP ring buffer) is a candidate for the next narrow session. Loop picks #17 as the tightest next win: localized fix, clear accept criteria, no multi-session risk.
+- **Next item:** #16 — HTTP ring buffer + multi-worker readiness doc (bounded localised fix; session-sized).
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -39,7 +39,7 @@
 | 14 | 5 External | Extract AgentRuntime services — retire `_internals()` escape hatch | High (multi-session) | Pending |
 | 15 | 5 External | SQLite hot-path async journal + materialized active-state | High | Pending |
 | 16 | 5 External | HTTP transport — ring buffer + multi-worker readiness doc | Medium | Pending |
-| 17 | 5 External | Background-task waiter API — retire 50 ms polling | Medium | Pending |
+| 17 | 5 External | Background-task waiter API — retire 50 ms polling | Medium | DONE (session 3) |
 | 18 | 5 External | Explicit + cached credential shell resolution | Medium | Pending |
 
 ## Completed Items
@@ -48,7 +48,8 @@
 |---|------|------|---------|--------|-------|
 | 1 | Clear `const self = this` lint error at runtime.ts:2503 | 2026-04-13 | 1 | _pending_ | Replaced `const self = this` alias with direct `this` in arrow functions inside `_internals()`. Zero shape change; ESLint `no-this-alias` satisfied. |
 | 2 | Clear 5 surviving lint warnings | 2026-04-13 | 1 | 0527062 | Removed unused `McpServerInfo` import from stdio-client.ts (line 41 re-export was independent). Deleted 4 stale `eslint-disable-next-line` directives in slice-12-extended / slice-12b / worktree / monitor-tool tests. Lint: 0 errors, 0 warnings. |
-| 13 | Bootstrap dedup beyond `buildAgentStack` | 2026-04-13 | 2 | _pending_ | Extracted `setup/bootstrap-session.ts` (prep commit 3763e4f) with `bootstrapSession()` + 5 helper re-exports. Wired into main.ts: runPrintTurn setup prefix collapsed from 85 lines to a single `bootstrapSession(...)` destructure; runRpcTurn setup prefix collapsed from 100 lines. main.ts: 910 → 668 LOC (-242, -27%). ExitCode/MainIO/RunDeps moved to bootstrap-session.ts and re-exported from main.ts for back-compat. All 1346 tests pass unchanged — behaviour identity preserved. |
+| 13 | Bootstrap dedup beyond `buildAgentStack` | 2026-04-13 | 2 | 8b9e261 | Extracted `setup/bootstrap-session.ts` (prep commit 3763e4f) with `bootstrapSession()` + 5 helper re-exports. Wired into main.ts: runPrintTurn setup prefix collapsed from 85 lines to a single `bootstrapSession(...)` destructure; runRpcTurn setup prefix collapsed from 100 lines. main.ts: 910 → 668 LOC (-242, -27%). ExitCode/MainIO/RunDeps moved to bootstrap-session.ts and re-exported from main.ts for back-compat. All 1346 tests pass unchanged — behaviour identity preserved. |
+| 17 | Background-task waiter API — retire 50 ms polling | 2026-04-13 | 3 | _pending_ | Added `waitFor(task_id, {sinceSeq?, timeout_ms?, signal?})` on BackgroundBashRegistry. Implementation: per-entry `wakers: Set<() => void>` invoked from onChunk + finalize after `task.output_seq`/`task.state` update; waitFor adds its own waker that self-resolves when `output_seq > sinceSeq` or state leaves `running`; timeout + AbortSignal both supported; cleanup removes the waker + timer + abort listener. Fast path returns `{reason:"immediate"}` when condition already met at call time. Swapped the two 50 ms poll loops in `src/tools/background-tasks.ts:164` and `src/modes/rpc-wire.ts:442` for `waitFor()` + one refresh read. No `setInterval`/`setTimeout(..., 50)` survives in either file. 12 registry tests + 8 monitor-tool tests + 4 slice-17 integration tests all pass unchanged — behaviour identity preserved; latency now bounded by the registry's event synchrony instead of the 50 ms poll cadence. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -86,6 +87,22 @@
   - Kept `SessionStore`, `getConfig`, `flattenRegistry` imports in main.ts because the non-turn paths (subcommand dispatch, `--list-models`, `--resume`/`--session`) still use them directly and don't route through bootstrapSession.
   - Did NOT extract `buildRetryOpts` into bootstrap-session — the two callers (print/rpc) use different `onEvent` callback shapes and the rpc path additionally threads a live `shouldRetry` thunk that reads `ctx.autoRetry`. Extracting would have forced mode-specific detection into the helper for zero shared-logic win.
 - **Next session starts at:** Item #17 (Background-task waiter API). Picked over #14 (AgentRuntime services) because #14 is explicitly multi-session with invariant risks; #17 is a bounded fix (swap two 50ms poll loops for the existing registry event stream) and a clean accept criterion (no `setInterval(…, 50)` survives in background-tasks.ts + rpc-wire.ts). #15 (SQLite journal) and #16 (HTTP ring buffer) remain queued.
+
+### Session 3 — 2026-04-13
+- **Commit:** _pending at session close_ `opt(3): background-task waiter API — retire 50ms polling`.
+- **Backlog item:** #17 (Background-task waiter API — retire 50 ms polling) — COMPLETED.
+- **Mode B discoveries:** 0.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1346 pass · 1 skip · 0 fail · typecheck clean · build clean · lint clean (0 errors, 0 warnings). All 12 background-bash-registry unit tests + 8 monitor-tool tests + 4 S17 live-path integration tests pass unchanged.
+- **Files touched:** `packages/coding-agent/src/tools/background-bash-registry.ts` (waitFor implementation + wakers plumbing), `packages/coding-agent/src/tools/background-tasks.ts` (monitor tool loop), `packages/coding-agent/src/modes/rpc-wire.ts` (monitor RPC handler).
+- **Design notes:**
+  - Used `Set<() => void>` per-entry rather than a central EventEmitter — keeps the waker lifetime tied to the InternalEntry, which is already the lifecycle-owning object. Retention timer eviction indirectly clears wakers via `entries.delete(...)` when a finished task's retention expires (no leaked timers because each waker owns its own setTimeout).
+  - Fast-path return with `reason: "immediate"` avoids a microtask round-trip when the condition is already met at call time (common case: task exited before the caller's first readTail returned).
+  - Timer uses `unref()` so an idle monitor wait doesn't keep the event loop alive.
+  - AbortSignal path resolves with `reason: "aborted"` + the current task state, matching the reason-union exhaustiveness shape so consumers can pattern-match.
+  - Did NOT add a regression test for the latency delta (e.g., "chunk arrives → waitFor returns within 5ms"). The S17 integration test already gates the end-to-end semantics; adding a wall-clock assertion would introduce a flake class under CI load. The behaviour proof is: waitFor is entirely event-driven (no setTimeout polling inside the resolver), so latency is bounded by the registry's event synchrony rather than the 50 ms poll cadence.
+- **Next session starts at:** Item #16 (HTTP ring buffer + multi-worker readiness doc). Picked over #14 (multi-session deep refactor) and #15 (SQLite async journal — deep perf work). #16 is bounded: replace `Array.splice()` overflow churn in `src/http/session-pool.ts:106` with a fixed ring buffer (same consumer API, constant-time eviction), plus a short `docs/ARCHITECTURE.md` note on the multi-worker boundary. Session-sized.
 
 ## Notes for the agent taking Session 1
 

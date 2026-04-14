@@ -161,18 +161,15 @@ export function makeMonitorTool(deps: BackgroundTasksToolDeps) {
       return toolError("Monitor", new Error(`ETASK_NOT_FOUND: ${task_id}`));
     }
 
+    // Opt-8 Item #17 — event-driven wait replaces the former 50 ms poll.
+    // Resolves on first chunk past `tail.seq`, on task exit, or at deadline.
     if (follow && tail.task_state === "running" && tail.next_cursor === cursor) {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        const sleep = Math.min(50, Math.max(0, deadline - Date.now()));
-        await new Promise((r) => setTimeout(r, sleep));
-        const t = await readOnce();
-        if (!t) break;
-        if (t.next_cursor > cursor || t.task_state !== "running") {
-          tail = t;
-          break;
-        }
-      }
+      await runtime.bashRegistry.waitFor(task_id, {
+        sinceSeq: tail.seq,
+        timeout_ms: timeoutMs,
+      });
+      const t = await readOnce();
+      if (t) tail = t;
     }
 
     const task = runtime.bashRegistry.get(task_id);

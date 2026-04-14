@@ -85,6 +85,32 @@ export interface ReadTailOptions {
   max_bytes?: number;
 }
 
+/**
+ * Opt-8 Item #17 — event-driven waiter, replaces the 50 ms follow-loop
+ * in the monitor paths. Resolves as soon as a new chunk arrives past
+ * `sinceSeq`, or the task leaves the `running` state, or the deadline
+ * hits, or the signal aborts. Returns `undefined` for unknown task.
+ */
+export interface WaitForOptions {
+  /**
+   * Resolve only when a chunk with `task.output_seq > sinceSeq` arrives
+   * (i.e. the caller has already seen up through `sinceSeq`). If
+   * omitted, defaults to the task's current `output_seq`, so the waiter
+   * returns on the NEXT chunk.
+   */
+  sinceSeq?: number;
+  /** Milliseconds; if >0, cap the wait. */
+  timeout_ms?: number;
+  /** Optional abort — fires the waiter with `reason: "aborted"`. */
+  signal?: AbortSignal;
+}
+
+export interface WaitForResult {
+  reason: "chunk" | "finished" | "timeout" | "aborted" | "immediate";
+  task_state: BackgroundTaskState;
+  seq: number;
+}
+
 export interface BackgroundBashRegistry {
   register(args: RegisterArgs): BackgroundTask;
   get(task_id: string): BackgroundTask | undefined;
@@ -98,6 +124,8 @@ export interface BackgroundBashRegistry {
    * for unknown `task_id`.
    */
   readTail(task_id: string, cursor: number, opts?: ReadTailOptions): Promise<ReadTailResult | undefined>;
+  /** Opt-8 Item #17 — wait for next chunk/finish; event-driven, no polling. */
+  waitFor(task_id: string, opts?: WaitForOptions): Promise<WaitForResult | undefined>;
   size(): number;
   shutdown(): Promise<void>;
 }
@@ -110,6 +138,12 @@ interface InternalEntry {
   killed: boolean;
   /** Resolve when the child has reported exit (or we killed it). */
   exited: Promise<void>;
+  /**
+   * Opt-8 Item #17 — invoked after every chunk and every finalize
+   * transition. Each waker is responsible for checking its own
+   * condition and removing itself when done.
+   */
+  wakers: Set<() => void>;
 }
 
 const IS_WINDOWS = process.platform === "win32";
@@ -236,6 +270,13 @@ export function createBackgroundBashRegistry(
       } catch {
         /* never let an emit error kill the child handler */
       }
+      // Opt-8 Item #17 — wake any pending waitFor() callers. A snapshot
+      // iteration guards against waker callbacks mutating the set.
+      if (entry.wakers.size > 0) {
+        for (const w of [...entry.wakers]) {
+          try { w(); } catch { /* never let a waker throw kill the chunk path */ }
+        }
+      }
     };
 
     child.stdout?.on("data", (b: Buffer) => onChunk("stdout", b));
@@ -276,6 +317,13 @@ export function createBackgroundBashRegistry(
           });
         } catch {
           /* */
+        }
+
+        // Opt-8 Item #17 — wake any waitFor() callers before retention.
+        if (entry.wakers.size > 0) {
+          for (const w of [...entry.wakers]) {
+            try { w(); } catch { /* never let a waker throw kill finalize */ }
+          }
         }
 
         scheduleRetentionExpiry(entry);
@@ -331,6 +379,7 @@ export function createBackgroundBashRegistry(
       retentionTimer: null,
       killed: false,
       exited: Promise.resolve(),
+      wakers: new Set(),
     };
     entry.exited = attachListeners(entry);
     entries.set(args.task_id, entry);
@@ -465,6 +514,95 @@ export function createBackgroundBashRegistry(
     };
   }
 
+  async function waitFor(
+    task_id: string,
+    waitOpts: WaitForOptions = {},
+  ): Promise<WaitForResult | undefined> {
+    const entry = entries.get(task_id);
+    if (!entry) return undefined;
+    const sinceSeq = waitOpts.sinceSeq ?? entry.task.output_seq;
+    // Fast path — condition already satisfied at call time.
+    if (entry.task.state !== "running") {
+      return { reason: "immediate", task_state: entry.task.state, seq: entry.task.output_seq };
+    }
+    if (entry.task.output_seq > sinceSeq) {
+      return { reason: "immediate", task_state: entry.task.state, seq: entry.task.output_seq };
+    }
+    const signal = waitOpts.signal;
+    if (signal?.aborted) {
+      return { reason: "aborted", task_state: entry.task.state, seq: entry.task.output_seq };
+    }
+    return new Promise<WaitForResult>((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let onAbort: (() => void) | null = null;
+      const cleanup = (): void => {
+        entry.wakers.delete(tick);
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (signal && onAbort) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      };
+      const tick = (): void => {
+        if (done) return;
+        if (entry.task.state !== "running") {
+          done = true;
+          cleanup();
+          resolve({
+            reason: "finished",
+            task_state: entry.task.state,
+            seq: entry.task.output_seq,
+          });
+          return;
+        }
+        if (entry.task.output_seq > sinceSeq) {
+          done = true;
+          cleanup();
+          resolve({
+            reason: "chunk",
+            task_state: entry.task.state,
+            seq: entry.task.output_seq,
+          });
+        }
+      };
+      entry.wakers.add(tick);
+      if (
+        waitOpts.timeout_ms !== undefined &&
+        Number.isFinite(waitOpts.timeout_ms) &&
+        waitOpts.timeout_ms > 0
+      ) {
+        timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          cleanup();
+          resolve({
+            reason: "timeout",
+            task_state: entry.task.state,
+            seq: entry.task.output_seq,
+          });
+        }, waitOpts.timeout_ms);
+        // Don't keep the process alive just for a monitor wait.
+        timer.unref?.();
+      }
+      if (signal) {
+        onAbort = () => {
+          if (done) return;
+          done = true;
+          cleanup();
+          resolve({
+            reason: "aborted",
+            task_state: entry.task.state,
+            seq: entry.task.output_seq,
+          });
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  }
+
   async function shutdown(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -498,5 +636,5 @@ export function createBackgroundBashRegistry(
     }
   }
 
-  return { register, get, list, kill, killByAgent, readTail, size, shutdown };
+  return { register, get, list, kill, killByAgent, readTail, waitFor, size, shutdown };
 }

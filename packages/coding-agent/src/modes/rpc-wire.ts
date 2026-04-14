@@ -439,20 +439,17 @@ export function wireRpcContext(
     let tail = await readOnce();
     if (!tail) throw new Error(`ETASK_NOT_FOUND: ${task_id}`);
 
-    // Follow loop: wait until new bytes arrive OR the task exits the running
-    // state OR the timeout elapses. Poll on 50 ms; temp-file writes are buffered
-    // but the registry forwards chunks synchronously, so latency is minimal.
+    // Opt-8 Item #17 — event-driven wait replaces the former 50 ms poll.
+    // waitFor resolves on the first new chunk past `tail.seq`, on task
+    // exit, or at the monitor deadline — then we read once to refresh
+    // cursor/output.
     if (follow && tail.task_state === "running" && tail.next_cursor === cursor) {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, Math.min(50, Math.max(0, deadline - Date.now()))));
-        const t = await readOnce();
-        if (!t) break;
-        if (t.next_cursor > cursor || t.task_state !== "running") {
-          tail = t;
-          break;
-        }
-      }
+      await runtime.bashRegistry.waitFor(task_id, {
+        sinceSeq: tail.seq,
+        timeout_ms: timeoutMs,
+      });
+      const t = await readOnce();
+      if (t) tail = t;
     }
 
     const task = runtime.bashRegistry.get(task_id);
