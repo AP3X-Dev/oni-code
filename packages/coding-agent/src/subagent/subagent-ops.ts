@@ -17,6 +17,193 @@ import type {
 } from "../types.js";
 
 /**
+ * S12-extended — enqueue a user-level follow-up message into a
+ * running subagent's S09 queue. When `wait: true` blocks the parent
+ * until the subagent's next `turn_end` (capped by `timeout_ms` or
+ * `settings.subagent.send_message_wait_ms`).
+ *
+ * Errors: ESUBAGENT_NOT_FOUND (unknown id), ESUBAGENT_TERMINAL
+ * (already terminal), ESUBAGENT_WAIT_TIMEOUT (wait timed out).
+ */
+export async function sendMessageToSubagent(
+  runtime: AgentRuntime,
+  args: {
+    subagent_id: string;
+    message: string;
+    wait?: boolean;
+    timeout_ms?: number;
+  },
+): Promise<{
+  subagent_id: string;
+  enqueued_item_id?: string;
+  waited: boolean;
+  timed_out: boolean;
+}> {
+  const internals = runtime._internals();
+  const handle = internals.subagents.get(args.subagent_id);
+  if (!handle) {
+    throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
+  }
+  if (
+    handle.meta.status === "completed" ||
+    handle.meta.status === "failed" ||
+    handle.meta.status === "aborted"
+  ) {
+    throw new Error(
+      `ESUBAGENT_TERMINAL: subagent ${args.subagent_id} is in terminal state "${handle.meta.status}"`,
+    );
+  }
+  // Snapshot the subagent's follow_up queue BEFORE enqueue so we can find
+  // the new item id for the response payload.
+  const before = new Set(handle.runtime.queueSnapshot.follow_up.map((x) => x.id));
+  try {
+    handle.runtime.followUpMsg(args.message);
+  } catch (e) {
+    throw new Error(`ESUBAGENT_ENQUEUE_FAILED: ${(e as Error).message ?? "unknown"}`);
+  }
+  const after = handle.runtime.queueSnapshot.follow_up;
+  const newItem = after.find((x) => !before.has(x.id));
+  // Persist a subagent_message entry on the subagent's thread, direction
+  // parent_to_sub, so lineage reconstructors can replay the message.
+  const sessionStore = internals.deps.sessionStore;
+  if (sessionStore) {
+    try {
+      sessionStore.appendEntry({
+        thread_id: handle.meta.subagent_thread_id,
+        parent_id: sessionStore.getLeaf(handle.meta.subagent_thread_id),
+        kind: "subagent_message",
+        payload: {
+          subagent_id: handle.meta.subagent_id,
+          parent_agent_id: internals.agentId,
+          direction: "parent_to_sub",
+          message: args.message,
+          item_id: newItem?.id,
+          sent_at: Date.now(),
+        },
+      });
+    } catch {
+      /* best-effort */
+    }
+  }
+  internals.deps.emit({
+    type: "subagent_message_sent",
+    subagent_id: handle.meta.subagent_id,
+    subagent_thread_id: handle.meta.subagent_thread_id,
+    direction: "parent_to_sub",
+    message: args.message,
+    item_id: newItem?.id,
+  });
+
+  if (!args.wait) {
+    const out: {
+      subagent_id: string;
+      enqueued_item_id?: string;
+      waited: boolean;
+      timed_out: boolean;
+    } = {
+      subagent_id: handle.meta.subagent_id,
+      waited: false,
+      timed_out: false,
+    };
+    if (newItem?.id) out.enqueued_item_id = newItem.id;
+    return out;
+  }
+  // Wait path: block until next turn_end OR terminal OR timeout.
+  const capMs = internals.deps.settings?.subagent?.send_message_wait_ms ?? 120_000;
+  const timeoutMs = Math.min(args.timeout_ms ?? capMs, capMs);
+  let timedOut = false;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    handle.turnEndWaiters.push(settle);
+    void handle.terminalPromise?.then(() => settle());
+    setTimeout(() => {
+      if (!settled) {
+        timedOut = true;
+        const idx = handle.turnEndWaiters.indexOf(settle);
+        if (idx !== -1) handle.turnEndWaiters.splice(idx, 1);
+        settle();
+      }
+    }, timeoutMs);
+  });
+  const out: {
+    subagent_id: string;
+    enqueued_item_id?: string;
+    waited: boolean;
+    timed_out: boolean;
+  } = {
+    subagent_id: handle.meta.subagent_id,
+    waited: true,
+    timed_out: timedOut,
+  };
+  if (newItem?.id) out.enqueued_item_id = newItem.id;
+  return out;
+}
+
+/**
+ * S12-extended — block until the subagent reaches a terminal state
+ * or the timeout fires. Returns the final handle metadata.
+ *
+ * Errors: ESUBAGENT_NOT_FOUND, ESUBAGENT_WAIT_TIMEOUT.
+ */
+export async function waitSubagent(
+  runtime: AgentRuntime,
+  args: { subagent_id: string; timeout_ms?: number },
+): Promise<{
+  handle: SubagentHandle;
+  status: SubagentStatus;
+  halt_reason?: string;
+}> {
+  const handle = runtime._internals().subagents.get(args.subagent_id);
+  if (!handle) {
+    throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
+  }
+  if (
+    handle.meta.status === "completed" ||
+    handle.meta.status === "failed" ||
+    handle.meta.status === "aborted"
+  ) {
+    const out: {
+      handle: SubagentHandle;
+      status: SubagentStatus;
+      halt_reason?: string;
+    } = {
+      handle: { ...handle.meta },
+      status: handle.meta.status,
+    };
+    if (handle.meta.halt_reason !== undefined) out.halt_reason = handle.meta.halt_reason;
+    return out;
+  }
+  const timeoutMs = args.timeout_ms ?? 120_000;
+  const timeout = new Promise<"timeout">((resolve) =>
+    setTimeout(() => resolve("timeout"), timeoutMs),
+  );
+  const raceResult = await Promise.race([
+    handle.terminalPromise?.then((r) => r) ?? new Promise(() => {}),
+    timeout,
+  ]);
+  if (raceResult === "timeout") {
+    throw new Error(
+      `ESUBAGENT_WAIT_TIMEOUT: waitSubagent ${args.subagent_id} timed out after ${timeoutMs}ms`,
+    );
+  }
+  const out: {
+    handle: SubagentHandle;
+    status: SubagentStatus;
+    halt_reason?: string;
+  } = {
+    handle: { ...handle.meta },
+    status: handle.meta.status,
+  };
+  if (handle.meta.halt_reason !== undefined) out.halt_reason = handle.meta.halt_reason;
+  return out;
+}
+
+/**
  * S12-extended — return handles for spawned subagents.
  * Scope:
  *   - "direct" (default): just this runtime's `_subagents` map.
