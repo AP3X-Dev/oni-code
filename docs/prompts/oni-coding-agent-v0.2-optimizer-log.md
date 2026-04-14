@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 10 items + 3 structural sub-steps on #7 (sessions 9–11). rpc.ts 1539 → 1195 LOC.
+- **Completed:** 10 items + 4 structural sub-steps on #7 (sessions 9–12). rpc.ts 1539 → 1106 LOC.
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning under vitest load — fixed in session 1)
-- **Next item:** #7 continuation — remaining rpc.ts groups: plan-mode (5 handlers), session-index/mutation/model/toggles (≈16 handlers), graph-turn (prompt/steer/follow_up/abort/abort_bash/compact/rollback_turn/get_compaction_status — ~8 handlers, some with complex bodies), hooks/skills (3 handlers), bash-tasks (3 handlers), tool_search, monitor_bash_task, resume / queue (4 handlers). Continuing one or two groups per session.
+- **Next item:** #7 continuation — remaining rpc.ts groups: plan-mode (5 handlers), graph-turn (prompt/steer/follow_up/abort/abort_bash/compact/rollback_turn/get_compaction_status — ~8 handlers, complex bodies), hooks/skills/list_skills/invoke_skill (3 handlers), bash-tasks (3 handlers), tool_search, monitor_bash_task, resume + queue (4 handlers). Graph-turn is the highest-risk remaining group because several handlers have meaningful logic (compact calls the store + checkpoint; rollback_turn has fallback paths). Save for later; pick plan-mode or hooks+skills next.
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -29,7 +29,7 @@
 | 4 | 1 Verify | [verify] Unbounded `_subagents` / `_resumableSubagents` growth | High | Pending |
 | 5 | 1 Verify | [verify] MCP bridge `view().close()` cleanup cascade | Medium | Pending |
 | 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | Pending |
-| 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | PARTIAL (s9 task+subagent → 1416; s10 mcp+permission → 1325; s11 lsp+web+swarm → 1195) |
+| 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | PARTIAL (s9 task+subagent → 1416; s10 mcp+permission → 1325; s11 lsp+web+swarm → 1195; s12 session+model+toggle → 1106) |
 | 8 | 2 Flake | Stabilize MCP stdio-client `fail-init` under full-suite load | Medium | Pending |
 | 9 | 3 Docs | Create `docs/SETTINGS.md` — 82+ field reference + hardening guard | Medium | DONE (session 7) |
 | 10 | 3 Docs | Add `packages/coding-agent/CLAUDE.md` | Low | DONE (session 8) |
@@ -57,7 +57,8 @@
 | 10 | Add `packages/coding-agent/CLAUDE.md` | 2026-04-13 | 8 | 1e67a9b | Created short (~120 LOC) package-scoped CLAUDE.md: entity map (14 entries for AgentRuntime / GraphCompiler / SessionStore / ToolHost / PermissionManager / HooksEngine / SubagentFactory / McpBridge / bootstrapSession / buildAgentStack / modes/rpc / modes/rpc-wire / runtime-internals / subagent-ops + coordinator/swarm), conventions pointer (vertical-slice discipline, live-path TDD, swarm-native invariants, D-constraints, no Co-Authored-By), quality-gates recipe, pattern callouts (runtime-internals boundary → ADR-0006, permission lineage scoping, swarm topologies as scheduling, MCP `view()`, shutdown registry, ring buffer), cross-references (README / SETTINGS.md / ARCHITECTURE.md / ADRs / optimizer loop / clean-room PRPs), reference-repo list (Downloads oni-code, firewalled pi-mono, claude-code-main). Deliberately does NOT duplicate the README capability matrix or the SETTINGS field tables — links instead. Pure docs; no code or test changes. |
 | 7 (partial) | Extract rpc.ts handlers — task + subagent groups | 2026-04-13 | 9 | 5ce7efb | Extracted the 5 task handlers (task_create / task_update / task_list / task_get / task_stop) into `src/modes/rpc-handlers/task.ts` and the 8 S12 subagent handlers (spawn / abort / send_message / wait / list / prune / get / resume) into `src/modes/rpc-handlers/subagent.ts`. Exported `requireGraphHook` from `rpc.ts` so siblings can share the hook-presence assertion. Replaced 13 inline handler bodies with one-line `taskHandlers.taskCreate` / `subagentHandlers.spawnSubagent` delegations. `modes/rpc.ts`: 1539 → 1416 LOC (−123, −8%). New handler files: 115 + 107 LOC. Behaviour identity preserved — all 1355 tests pass unchanged. |
 | 7 (partial) | Extract rpc.ts handlers — MCP + permission groups | 2026-04-13 | 10 | 96d0b7c | Extracted the 7 MCP handlers (mcp_list_servers, mcp_list_tools, mcp_list_resources, mcp_read_resource, mcp_list_prompts, mcp_get_prompt, mcp_elicitation_resolve) into `src/modes/rpc-handlers/mcp.ts` and the 5 permission handlers (set_permission_mode, set_permission_rule, delete_permission_rule, list_permission_rules, permission_decide) into `src/modes/rpc-handlers/permission.ts`. `modes/rpc.ts`: 1416 → 1325 LOC (−91). New files: 94 (mcp) + 88 (permission). Permission module made the `"local"` scope collapse explicit with a comment (previously `args.scope === "local" ? "local" : "local"` was confusing — only `local` is RPC-writable). All 1355 tests pass unchanged. |
-| 7 (partial) | Extract rpc.ts handlers — LSP + web + swarm groups | 2026-04-13 | 11 | _pending_ | Extracted 6 LSP handlers → `src/modes/rpc-handlers/lsp.ts` (89 LOC), 2 web handlers → `src/modes/rpc-handlers/web.ts` (42 LOC), 7 swarm/coordinator/scratchpad handlers → `src/modes/rpc-handlers/swarm.ts` (106 LOC). Replaced 15 inline handler bodies with dispatch-table delegations. `modes/rpc.ts`: 1325 → 1195 LOC (−130). Cumulative since session 8 baseline: 1539 → 1195 (−344, −22%). Behaviour identity preserved; 1355 tests pass. First-run flaked 2 tests (slice-17-monitor, bash-persistent) — known rule-8 Windows concurrency class, passed in isolation + passed on full-suite re-run. |
+| 7 (partial) | Extract rpc.ts handlers — LSP + web + swarm groups | 2026-04-13 | 11 | f4f56b0 | Extracted 6 LSP handlers → `src/modes/rpc-handlers/lsp.ts` (89 LOC), 2 web handlers → `src/modes/rpc-handlers/web.ts` (42 LOC), 7 swarm/coordinator/scratchpad handlers → `src/modes/rpc-handlers/swarm.ts` (106 LOC). Replaced 15 inline handler bodies with dispatch-table delegations. `modes/rpc.ts`: 1325 → 1195 LOC (−130). Cumulative since session 8 baseline: 1539 → 1195 (−344, −22%). Behaviour identity preserved; 1355 tests pass. First-run flaked 2 tests (slice-17-monitor, bash-persistent) — known rule-8 Windows concurrency class, passed in isolation + passed on full-suite re-run. |
+| 7 (partial) | Extract rpc.ts handlers — session-scope + model + toggle groups | 2026-04-13 | 12 | _pending_ | Extracted 15 handlers → `src/modes/rpc-handlers/session.ts` (184 LOC): session-index queries (list_sessions, get_state, get_messages, get_session_stats, get_fork_entries), session mutation (new_session, switch_session, set_session_name), model/thinking (get_available_models, set_model, set_thinking_level), toggles (set_auto_compaction, set_auto_retry), tree ops (fork). Unlike earlier groups these read/mutate RpcContext fields directly (`currentSessionId`/`currentModel`/`currentThinking`/`autoCompaction`/`autoRetry`) and emit `state_change` events — the coupling is intentional; these values are RPC-owned state. `get_commands` stays in rpc.ts because it iterates the full handler map. Replaced with dispatch-table delegations. `modes/rpc.ts`: 1195 → 1106 LOC (−89). Cumulative since session 8 baseline: 1539 → 1106 (−433, −28%). 1355 tests pass. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -232,6 +233,28 @@
   - Did not split LSP from web despite being different slices (S15 vs S16). Still kept them in separate files because the surfaces don't share anything — decomposition by slice is cleaner than by session.
 - **Path status:** rpc.ts 1539 (session-8 baseline) → 1416 (s9) → 1325 (s10) → 1195 (s11). −344 total, −22%. Target ≤ 500 LOC is ~5–6 more sessions at this pace, or 3–4 if later groups bundle aggressively.
 - **Next session starts at:** Item #7 continuation. Best candidate: session-index + model/toggle handlers (list_sessions, get_state, get_messages, get_session_stats, get_fork_entries, new_session, switch_session, set_session_name, fork, get_available_models, set_model, set_thinking_level, set_auto_compaction, set_auto_retry, get_commands — 15 handlers). Larger but very coherent. These touch `ctx.sessionStore` and mutate `ctx.currentSessionId` / `ctx.currentModel` / `ctx.autoCompaction` / `ctx.autoRetry` — slightly different coupling than the pure-delegate groups. Watch for ctx.onSessionChange callback threading.
+
+### Session 12 — 2026-04-13
+- **Commit:** _pending at session close_ `opt(12): extract rpc.ts session + model + toggle handlers`.
+- **Backlog item:** #7 (partial — step 4). Session-scope + model + toggle groups extracted.
+- **Mode B discoveries:** 0.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1355 pass · 1 skip · 0 fail · typecheck/build/lint clean on first full-suite run (no rule-8 flakes triggered this time).
+- **Files touched:** `packages/coding-agent/src/modes/rpc.ts` (refactored), `packages/coding-agent/src/modes/rpc-handlers/session.ts` (new, 184 LOC).
+- **Design notes:**
+  - Left `get_commands` in rpc.ts. It recursively calls `createRpcHandlers()` to enumerate the dispatch map; moving it out would force passing the factory or the map through as a closure arg, which is marginal cleanup for real readability loss.
+  - Collapsed the `THINKING_LEVELS` list to a module-level constant (mirrors the `PERMISSION_MODES` pattern from session 10). Avoids reallocating the 6-element array on every `set_thinking_level` call.
+  - Accepted 184 LOC for session.ts (above the nominal 150 LOC/file target) because the 15 handlers form a single coherent surface — splitting session-index from session-mutation from model/thinking/toggle would scatter the RPC-owned-state pattern across 4-5 files and make future consolidation harder if we ever collapse these into a service.
+- **Path status:** rpc.ts 1539 (s8) → 1416 (s9) → 1325 (s10) → 1195 (s11) → 1106 (s12). −433 total, −28%. Target ≤ 500. At ~100-130 LOC/session pace, ~5 more sessions reach target.
+- **Next session starts at:** Item #7 continuation. Remaining groups by ascending complexity:
+    1. Plan-mode (5 handlers — enter/exit/rollback/list/get). Pure delegates; ~85 LOC. Quick win.
+    2. Hooks + skills (3 handlers — list_hooks, list_skills, invoke_skill). `invoke_skill` has substituteArguments logic; moderate.
+    3. Bash-tasks (3 handlers — bash_task_list, bash_task_get, bash_task_kill). Pure delegates.
+    4. Resume + queue (4 handlers — resume, list_interrupted_turns, list_queue, clear_queue). `resume` has strategy validation.
+    5. Tool search + monitor_bash_task (2 handlers). Monitor has the waitFor integration.
+    6. Graph-turn (~8 handlers — prompt, steer, follow_up, abort, abort_bash, compact, rollback_turn, get_compaction_status). Highest complexity; compact has store + checkpoint + runCompaction + SessionEntry append. Save for last.
+  - Pick plan-mode + hooks+skills + bash-tasks (11 handlers across 3 files) next. Aggressive but doable — each group is ≤100 LOC and all are delegates.
 
 ## Notes for the agent taking Session 1
 

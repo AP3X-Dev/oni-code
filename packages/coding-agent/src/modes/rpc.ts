@@ -25,6 +25,7 @@ import * as permissionHandlers from "./rpc-handlers/permission.js";
 import * as lspHandlers from "./rpc-handlers/lsp.js";
 import * as webHandlers from "./rpc-handlers/web.js";
 import * as swarmHandlers from "./rpc-handlers/swarm.js";
+import * as sessionHandlers from "./rpc-handlers/session.js";
 
 export type RpcCommandEnvelope = {
   id?: string;
@@ -566,117 +567,27 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       return Object.keys(createRpcHandlers()).sort();
     },
 
-    // ---- session index queries ----
-    async list_sessions(_args, ctx) {
-      return ctx.sessionStore.list();
-    },
-    async get_state(_args, ctx) {
-      if (!ctx.currentSessionId) return null;
-      return ctx.sessionStore.get(ctx.currentSessionId);
-    },
-    async get_messages(_args, ctx) {
-      if (!ctx.currentSessionId) return [];
-      return ctx.sessionStore.entries(ctx.currentSessionId);
-    },
-    async get_session_stats(_args, ctx) {
-      if (!ctx.currentSessionId) return null;
-      const meta = ctx.sessionStore.get(ctx.currentSessionId);
-      if (!meta) return null;
-      const entries = ctx.sessionStore.entries(ctx.currentSessionId);
-      return {
-        id: meta.id,
-        name: meta.name,
-        message_count: meta.message_count,
-        entry_count: entries.length,
-        created_at: meta.created_at,
-        updated_at: meta.updated_at,
-        model: meta.model,
-      };
-    },
-    async get_fork_entries(_args, ctx) {
-      if (!ctx.currentSessionId) return [];
-      // Forkable entries = every message/compaction entry on the current thread.
-      return ctx.sessionStore
-        .entries(ctx.currentSessionId)
-        .filter((e) => e.kind === "message" || e.kind === "compaction" || e.kind === "label");
-    },
-
-    // ---- session mutation ----
-    async new_session(args, ctx) {
-      const cwd = typeof args.cwd === "string" ? args.cwd : process.cwd();
-      const model = ctx.currentModel ? `${ctx.currentModel.provider}/${ctx.currentModel.id}` : "unset";
-      const firstUserMessage = typeof args.firstUserMessage === "string" ? args.firstUserMessage : undefined;
-      const meta = ctx.sessionStore.create({
-        cwd,
-        model,
-        ...(firstUserMessage !== undefined ? { firstUserMessage } : {}),
-      });
-      ctx.currentSessionId = meta.id;
-      ctx.onSessionChange?.(meta.id);
-      return meta;
-    },
-    async switch_session(args, ctx) {
-      const id = String(args.session_id ?? "");
-      const meta = ctx.sessionStore.get(id);
-      if (!meta) throw new Error(`session "${id}" not found`);
-      ctx.currentSessionId = id;
-      ctx.onSessionChange?.(id);
-      return meta;
-    },
-    async set_session_name(args, ctx) {
-      if (!ctx.currentSessionId) throw new Error("no active session");
-      const name = String(args.name ?? "").trim();
-      if (!name) throw new Error('"name" is required');
-      return ctx.sessionStore.update(ctx.currentSessionId, { name });
-    },
+    // ---- session index + mutation ----
+    list_sessions: sessionHandlers.listSessions,
+    get_state: sessionHandlers.getState,
+    get_messages: sessionHandlers.getMessages,
+    get_session_stats: sessionHandlers.getSessionStats,
+    get_fork_entries: sessionHandlers.getForkEntries,
+    new_session: sessionHandlers.newSession,
+    switch_session: sessionHandlers.switchSession,
+    set_session_name: sessionHandlers.setSessionName,
 
     // ---- model / thinking ----
-    async get_available_models(_args, ctx) {
-      return ctx.modelRegistry;
-    },
-    async set_model(args, ctx) {
-      const provider = typeof args.provider === "string" ? args.provider : undefined;
-      const modelId = typeof args.model_id === "string" ? args.model_id : undefined;
-      if (!provider || !modelId) throw new Error('"provider" and "model_id" are required');
-      const match = ctx.modelRegistry.find((m) => m.provider === provider && m.id === modelId);
-      if (!match) throw new Error(`unknown model: ${provider}/${modelId}`);
-      ctx.currentModel = { provider, id: modelId };
-      ctx.emitEvent?.({ type: "state_change", field: "model", value: `${provider}/${modelId}` });
-      return { provider, id: modelId };
-    },
-    async set_thinking_level(args, ctx) {
-      const level = args.level;
-      const allowed: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
-      if (typeof level !== "string" || !(allowed as string[]).includes(level)) {
-        throw new Error(`invalid thinking level: ${String(level)}`);
-      }
-      ctx.currentThinking = level as ThinkingLevel;
-      ctx.emitEvent?.({ type: "state_change", field: "thinking_level", value: level });
-      return level;
-    },
+    get_available_models: sessionHandlers.getAvailableModels,
+    set_model: sessionHandlers.setModel,
+    set_thinking_level: sessionHandlers.setThinkingLevel,
 
     // ---- toggles ----
-    async set_auto_compaction(args, ctx) {
-      ctx.autoCompaction = Boolean(args.enabled);
-      ctx.emitEvent?.({ type: "state_change", field: "auto_compaction", value: ctx.autoCompaction });
-      return ctx.autoCompaction;
-    },
-    async set_auto_retry(args, ctx) {
-      ctx.autoRetry = Boolean(args.enabled);
-      ctx.emitEvent?.({ type: "state_change", field: "auto_retry", value: ctx.autoRetry });
-      return ctx.autoRetry;
-    },
+    set_auto_compaction: sessionHandlers.setAutoCompaction,
+    set_auto_retry: sessionHandlers.setAutoRetry,
 
     // ---- tree ops ----
-    async fork(args, ctx) {
-      const sessionId = String(args.session_id ?? ctx.currentSessionId ?? "");
-      const entryId = String(args.entry_id ?? "");
-      if (!sessionId || !entryId) throw new Error('"session_id" and "entry_id" required');
-      const result = ctx.sessionStore.branch(sessionId, entryId);
-      ctx.currentSessionId = result.new_thread_id;
-      ctx.onSessionChange?.(result.new_thread_id);
-      return { new_thread_id: result.new_thread_id };
-    },
+    fork: sessionHandlers.fork,
 
     // ---- graph-turn commands (require caller-supplied hooks) ----
     async prompt(args, ctx) {
