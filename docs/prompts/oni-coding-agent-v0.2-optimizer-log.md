@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 11 items (session 1 #1+#2; s2 #13; s3 #17; s4 #16; s5 #18; s6 #11; s7 #9; s8 #10; s9–s15 #7 across 7 sub-sessions). rpc.ts 1539 → 252 LOC.
+- **Completed:** 12 items. Sessions 1–15 (prior loop) + session 16 (autonomous-advisor, #4 [verify] → fix).
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning, fixed session 1)
-- **Next item:** HALT — per session-15 loop-prompt guidance. Remaining backlog is investigation-heavy or multi-session: #3–#6 ([verify] items — need investigation before any fix), #8 (MCP stdio fail-init flake — bounded), #14 (AgentRuntime service extraction — explicitly multi-session; may need user direction on service boundaries), #15 (SQLite async journal — deep perf with behaviour implications), #12 (10-subagent swarm reliability test — blocked on [verify] block). Surface summary + halt; user decides direction.
+- **Next item:** TBD by autonomous advisor. Autonomous mode active (user invoked `autonomous-advisor` skill 2026-04-13); advisor selected #4 for session 16 and will pick session 17 target from remaining 6 items: #3 / #5 / #6 ([verify] items) + #8 (MCP flake) + #14 (service extraction, multi-session) + #15 (SQLite journal, deep perf). #12 (swarm test) previously blocked on #4 — now unblocked.
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -26,7 +26,7 @@
 | 1 | 0 Regression | Clear `const self = this` lint error at runtime.ts:2503 | **Critical (CI red)** | DONE (session 1) |
 | 2 | 0 Regression | Clear 5 surviving lint warnings (1 unused import + 4 stale directives) | High | DONE (session 1) |
 | 3 | 1 Verify | [verify] `getToolCallByUseId()` full-scan cost on wide threads | Medium | Pending |
-| 4 | 1 Verify | [verify] Unbounded `_subagents` / `_resumableSubagents` growth | High | Pending |
+| 4 | 1 Verify | [verify] Unbounded `_subagents` / `_resumableSubagents` growth | High | DONE (session 16 — leak confirmed, fix landed: `destroy()` clears Maps + module-level beforeExit registers `destroy()`) |
 | 5 | 1 Verify | [verify] MCP bridge `view().close()` cleanup cascade | Medium | Pending |
 | 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | Pending |
 | 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | **DONE** (s9–s15; 65 handlers extracted into 13 handler files + rpc-types.ts; rpc.ts 1539 → 252 LOC, −84%) |
@@ -295,7 +295,25 @@
 - **What rpc.ts retains:** the RpcHandler type alias, requireGraphHook, NOT_IMPLEMENTED set, createRpcHandlers dispatch map (~85 LOC), handleRpcLine (~60 LOC), runRpcServer (~40 LOC), plus imports and re-exports. Nothing extractable remains without turning the dispatch file into a registry factory — diminishing returns.
 - **Acceptance check:** rpc.ts ≤ 500 LOC → **252 LOC** ✓. No handler file > 400 LOC (largest: session.ts at 184 LOC, rpc-types.ts at 524 but that's pure types) ✓. Every existing RPC integration test passes unchanged ✓.
 
-## Status after session 15
+### Session 16 — 2026-04-13 — **Autonomous advisor #1**
+- **Commit:** _pending at session close_ `opt(16): #4 [verify] subagent handle retention — fix (destroy() clears Maps)`.
+- **Backlog item:** #4 (verify → fix).
+- **Advisor decision:** SELECTION. Autonomous advisor picked #4 over other remaining items because #4 is the highest-priority bounded [verify] item AND it gates #12 (swarm reliability test). Advisor output logged inline below.
+- **Decision log entry:**
+    - Skill: autonomous-advisor (dispatched from session-15 halt state)
+    - Question: pick next item from remaining 7
+    - Advisor decided: item #4
+    - Rationale: bounded single-session; highest Priority in the [verify] block; unblocks #12 per PRP.
+- **Mode A:** Investigated every state transition in subagent-ops.ts that could end without pruning. **Leak confirmed.** `markTerminalFn` sets `h.meta.status` to terminal but never calls `dropSubagent` — the comment at `runtime.ts:1976` ("on terminal transition via `_pruneSubagentOnTerminal`") refers to a method that **does not exist**. The only explicit `dropSubagent` call is inside the `prune_subagent` RPC handler at subagent-ops.ts:944. In a long-running HTTP server, subagent handles accumulate within a single runtime's lifetime until explicit prune.
+- **Fix shipped:** extended `runtime.ts::destroy()` to (a) cascade-abort every live subagent runtime + run their cleanup callbacks, (b) clear `_subagents`, `_resumableSubagents`, `_scratchpads`, `_coordinators`, and `_abortListeners`. Updated the module-level `_registerShutdown` wiring at `runtime.ts:373` to register `destroy()` itself (not just `_bashRegistry.shutdown()`) for self-owned runtimes, so process-exit also clears handle Maps.
+- **Mode B discoveries:** 1 — the **"drop handles on terminal transition"** concern is orthogonal to the shutdown leak. Within a single long-running runtime, handles still accumulate between calls to `destroy()`. Adding a new backlog item **#19** — "drop subagent handle on terminal transition (preserve list_subagents / get_subagent semantics via a retention window or status-filtered read)". Not tackled this session; scope would require changes to the list/get handler contract.
+- **Discovery fixes:** 0.
+- **New backlog items:** 1 (#19, see above).
+- **Test results:** 1359 pass (+4 regression tests in new `test/subagent/runtime-destroy-cleanup.test.ts`) · 1 skip · 0 fail · typecheck/build/lint clean on first run.
+- **Files touched:** `packages/coding-agent/src/runtime.ts` (destroy() + shutdown registration), `packages/coding-agent/test/subagent/runtime-destroy-cleanup.test.ts` (new).
+- **Acceptance check (per PRP):** either archive with proof OR fix + regression test. Chose fix (leak real) + regression test covering (a) completed subagent cleared on destroy, (b) still-running subagent cleared on destroy, (c) idempotent destroy, (d) locks in the current post-terminal retention contract until #19 addresses it ✓.
+
+## Status after session 16
 
 **Optimizer pass complete for the v0.2 structural + hardening backlog.** 11 of 18 items done (#1, #2, #7, #9, #10, #11, #13, #16, #17, #18 + MaxListeners discovery fix). Remaining 7 items are intentionally deferred per the session-15 loop-prompt:
 
@@ -305,9 +323,9 @@
 - **#15** (SQLite async journal + materialized active-state) — deep perf with behaviour implications; benchmark harness required.
 - **#12** (10-subagent swarm reliability test) — blocked on #3–#6 outcomes ([verify] items determine whether handle leak fixes are needed first).
 
-**Branch:** `opt/coding-agent-v0.2-hardening` at `<session-15 commit>` off `feat/coding-agent-parity-v0.2@e1d33e6`. 15 commits. Not pushed.
-**Suite:** 1355 pass · 1 conditional skip · 0 fail · typecheck / build / lint clean.
-**Loop halted.** User decides next direction: push / start #14 / start [verify] block / different target.
+**Branch:** `opt/coding-agent-v0.2-hardening` at `<session-16 commit>` off `feat/coding-agent-parity-v0.2@e1d33e6`. 18 commits. Not pushed.
+**Suite:** 1359 pass · 1 conditional skip · 0 fail · typecheck / build / lint clean.
+**Autonomous mode active.** User invoked `autonomous-advisor` skill. Advisor now makes SELECTION decisions for next-session target; orchestrator executes in-main-session.
 
 ### Session 14 — 2026-04-13
 - **Commit:** _pending at session close_ `opt(14): extract rpc.ts monitor + resume + queue handlers`.

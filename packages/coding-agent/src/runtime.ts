@@ -368,9 +368,12 @@ export class AgentRuntime {
     // Best-effort cleanup on process exit (NFR-2 belt-and-suspenders). Route
     // through the module-level registry so we install exactly one
     // `beforeExit` handler per process regardless of how many self-owned
-    // runtimes a test suite instantiates.
+    // runtimes a test suite instantiates. Opt-8 Item #4 — register
+    // `destroy()` itself so handle Maps clear on exit too, not just the
+    // bash registry. Callers that supply their own bashRegistry are
+    // assumed to own the full lifecycle and skip this wiring.
     if (deps.bashRegistry === undefined) {
-      _registerShutdown(() => this._bashRegistry.shutdown());
+      _registerShutdown(() => this.destroy());
     }
     // S06 — fire SessionStart (observational; fire-and-forget so subprocess
     // spawn latency never blocks runtime construction). Any hook block is
@@ -1208,6 +1211,28 @@ export class AgentRuntime {
         /* best-effort */
       }
     }
+    // Opt-8 Item #4 — cascade abort into live subagents before clearing the
+    // handle Maps. Otherwise the background runtimes keep running with no
+    // parent reference, which blocks GC + leaks bridge connections.
+    for (const handle of this._subagents.values()) {
+      try {
+        handle.runtime.abort();
+      } catch {
+        /* best-effort; subagent shutdown must not throw on destroy */
+      }
+      for (const fn of handle.cleanup) {
+        try { await fn(); } catch { /* */ }
+      }
+    }
+    // Opt-8 Item #4 — clear all runtime-owned handle + coordination Maps.
+    // Prevents handle retention past the runtime's useful lifetime
+    // (HTTP `SessionPool.release()` path). Process-exit cleanup is belt-
+    // and-suspenders via the module-level shutdown registry.
+    this._subagents.clear();
+    this._resumableSubagents.clear();
+    this._scratchpads.clear();
+    this._coordinators.clear();
+    this._abortListeners.clear();
     await this._bashRegistry.shutdown();
   }
 
