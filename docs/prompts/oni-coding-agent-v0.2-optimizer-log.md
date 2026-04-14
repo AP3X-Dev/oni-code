@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 12 items. Sessions 1–15 (prior loop) + session 16 (autonomous-advisor, #4 [verify] → fix).
+- **Completed:** 13 items. Sessions 1–15 (prior loop) + s16 (#4 [verify] → fix) + s17 (#5 [verify] → archived with proof).
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning, fixed session 1)
-- **Next item:** TBD by autonomous advisor. Autonomous mode active (user invoked `autonomous-advisor` skill 2026-04-13); advisor selected #4 for session 16 and will pick session 17 target from remaining 6 items: #3 / #5 / #6 ([verify] items) + #8 (MCP flake) + #14 (service extraction, multi-session) + #15 (SQLite journal, deep perf). #12 (swarm test) previously blocked on #4 — now unblocked.
+- **Next item:** TBD by autonomous advisor. Remaining: #3 / #6 ([verify] items) + #8 (MCP flake) + #12 (swarm test) + #14 (service extraction, multi-session — HALT candidate) + #15 (SQLite journal, deep perf — HALT candidate) + #19 (drop on terminal — discovered session 16).
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -27,7 +27,7 @@
 | 2 | 0 Regression | Clear 5 surviving lint warnings (1 unused import + 4 stale directives) | High | DONE (session 1) |
 | 3 | 1 Verify | [verify] `getToolCallByUseId()` full-scan cost on wide threads | Medium | Pending |
 | 4 | 1 Verify | [verify] Unbounded `_subagents` / `_resumableSubagents` growth | High | DONE (session 16 — leak confirmed, fix landed: `destroy()` clears Maps + module-level beforeExit registers `destroy()`) |
-| 5 | 1 Verify | [verify] MCP bridge `view().close()` cleanup cascade | Medium | Pending |
+| 5 | 1 Verify | [verify] MCP bridge `view().close()` cleanup cascade | Medium | DONE (session 17 — **ARCHIVED with proof**: cleanup cascade is correct; existing test `test/mcp/bridge-view.test.ts:142` locks in the invariant, factory's `cleanup` at factory.ts:183-199 calls `childMcpBridge.close()` in both terminal-transition and destroy paths) |
 | 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | Pending |
 | 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | **DONE** (s9–s15; 65 handlers extracted into 13 handler files + rpc-types.ts; rpc.ts 1539 → 252 LOC, −84%) |
 | 8 | 2 Flake | Stabilize MCP stdio-client `fail-init` under full-suite load | Medium | Pending |
@@ -313,7 +313,31 @@
 - **Files touched:** `packages/coding-agent/src/runtime.ts` (destroy() + shutdown registration), `packages/coding-agent/test/subagent/runtime-destroy-cleanup.test.ts` (new).
 - **Acceptance check (per PRP):** either archive with proof OR fix + regression test. Chose fix (leak real) + regression test covering (a) completed subagent cleared on destroy, (b) still-running subagent cleared on destroy, (c) idempotent destroy, (d) locks in the current post-terminal retention contract until #19 addresses it ✓.
 
-## Status after session 16
+### Session 17 — 2026-04-13 — **Autonomous advisor #2**
+- **Commit:** _pending at session close_ `opt(17): #5 [verify] MCP view().close() cleanup cascade — archive with proof`.
+- **Backlog item:** #5 (verify → archive).
+- **Advisor decision:** SELECTION. Picked #5 over other bounded items because thematically coherent with session 16's #4 (both are subagent-teardown cleanup-cascade audits) and gates #12's handle-leak contract. Advisor falsely cited "git status shows uncommitted changes on bridge.ts" — incorrect; the tree was clean. That didn't change the substantive pick, but logging for future prompt correctness.
+- **Decision log entry:**
+    - Skill: autonomous-advisor
+    - Question: pick next item from remaining 6 + new #19
+    - Advisor decided: item #5
+    - Rationale: bounded, thematic coherence with s16, keeps #12 unblocking on track
+    - Advisor-error note: cited spurious git-status signal as tie-breaker; real state was clean tree. Decision still sound on substance.
+- **Mode A:** Investigated the MCP view cleanup cascade. **Verdict: correct; archive.**
+    1. `test/mcp/bridge-view.test.ts:142` already locks the invariant: `view.close() clears all child entries without touching parent` — asserts `view.ownedToolCount() === 0`, `child.has(...) === false`, `parentReg.has(...) === true`.
+    2. `src/subagent/factory.ts:183-199` — the factory's `cleanup` fn calls `await childMcpBridge.close()` after `childRuntime.destroy()`. Parent subprocesses intentionally untouched.
+    3. `src/subagent/subagent-ops.ts:97-152 / 408+` — `markTerminalFn` iterates `h.cleanup` on terminal transition, firing the factory's cleanup including view.close().
+    4. Session 16's destroy() fix also iterates `handle.cleanup` on parent teardown, ensuring cascade even if the subagent hasn't reached terminal.
+    5. Abort path (`subagent-ops.ts:515` "parent_abort") likewise routes through `markTerminalFn`, firing cleanup.
+    Result: view entries can only leak if BOTH (a) subagent never reaches terminal AND (b) parent runtime never calls destroy(). Session 16 closed (b) via module-level shutdown registry. Combined with existing terminal-transition cleanup, the leak window is closed.
+- **Mode B discoveries:** 0.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1359 pass · 1 skip · 0 fail · typecheck/build/lint clean. No code changes — docs-only session (log update).
+- **Files touched:** `docs/prompts/oni-coding-agent-v0.2-optimizer-log.md` (archive entry + advisor log).
+- **Acceptance check:** archive path per PRP requires "documented proof in the log" ✓ — evidence above cites the existing test + the two cleanup-cascade entry points.
+
+## Status after session 17
 
 **Optimizer pass complete for the v0.2 structural + hardening backlog.** 11 of 18 items done (#1, #2, #7, #9, #10, #11, #13, #16, #17, #18 + MaxListeners discovery fix). Remaining 7 items are intentionally deferred per the session-15 loop-prompt:
 
