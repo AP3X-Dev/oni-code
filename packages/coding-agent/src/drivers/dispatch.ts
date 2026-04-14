@@ -195,6 +195,15 @@ export async function buildDriverForEntry(
 export function makeDefaultKeyResolver(opts: {
   providerKeys: Record<string, string | undefined>;
   authFetcher?: (providerName: string) => Promise<string | undefined>;
+  /**
+   * Opt-8 Item #18 — gate for shell-backed credentials in registry
+   * `apiKey` fields (e.g. `!pass show openai/key`). Defaults to
+   * `false`; when false, encountering a `!cmd` value throws
+   * `ShellCredentialDisabledError` with code
+   * `EPROVIDERS_SHELL_DISABLED`. Callers reading from trusted project
+   * settings can opt in via `settings.providers.allow_shell_credentials`.
+   */
+  allowShellCredentials?: boolean;
 }): ProviderKeyResolver {
   return async (providerName, entry) => {
     const fromConfig = opts.providerKeys[providerName];
@@ -204,7 +213,9 @@ export function makeDefaultKeyResolver(opts: {
       if (typeof fromAuth === "string" && fromAuth.length > 0) return fromAuth;
     }
     if (entry.apiKey) {
-      const resolved = resolveConfigValue(entry.apiKey);
+      const resolved = resolveConfigValue(entry.apiKey, undefined, {
+        allowShell: opts.allowShellCredentials === true,
+      });
       if (resolved.length > 0) return resolved;
     }
     return undefined;

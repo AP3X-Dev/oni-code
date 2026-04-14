@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 5 (session 1: Items #1 + #2 with MaxListeners discovery fix; session 2: Item #13; session 3: Item #17; session 4: Item #16)
+- **Completed:** 6 (session 1: #1 + #2 + MaxListeners fix; session 2: #13; session 3: #17; session 4: #16; session 5: #18)
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning under vitest load — fixed in session 1)
-- **Next item:** #18 — Explicit + cached credential shell resolution (`!shell-cmd` at `providers.ts:69`, resolver at `drivers/dispatch.ts:195`). Session-sized hardening fix.
+- **Next item:** #11 — ADR drift pass + add ADR 0006 for runtime-internals pattern. Bounded docs work; good tempo item after a run of heavy structural/perf commits. The [verify] block (#3–#6) and the deep refactors (#14/#15) remain queued; #9/#10 (SETTINGS.md, package CLAUDE.md) are similar docs work that can batch.
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -40,7 +40,7 @@
 | 15 | 5 External | SQLite hot-path async journal + materialized active-state | High | Pending |
 | 16 | 5 External | HTTP transport — ring buffer + multi-worker readiness doc | Medium | DONE (session 4) |
 | 17 | 5 External | Background-task waiter API — retire 50 ms polling | Medium | DONE (session 3) |
-| 18 | 5 External | Explicit + cached credential shell resolution | Medium | Pending |
+| 18 | 5 External | Explicit + cached credential shell resolution | Medium | DONE (session 5) |
 
 ## Completed Items
 
@@ -50,7 +50,8 @@
 | 2 | Clear 5 surviving lint warnings | 2026-04-13 | 1 | 0527062 | Removed unused `McpServerInfo` import from stdio-client.ts (line 41 re-export was independent). Deleted 4 stale `eslint-disable-next-line` directives in slice-12-extended / slice-12b / worktree / monitor-tool tests. Lint: 0 errors, 0 warnings. |
 | 13 | Bootstrap dedup beyond `buildAgentStack` | 2026-04-13 | 2 | 8b9e261 | Extracted `setup/bootstrap-session.ts` (prep commit 3763e4f) with `bootstrapSession()` + 5 helper re-exports. Wired into main.ts: runPrintTurn setup prefix collapsed from 85 lines to a single `bootstrapSession(...)` destructure; runRpcTurn setup prefix collapsed from 100 lines. main.ts: 910 → 668 LOC (-242, -27%). ExitCode/MainIO/RunDeps moved to bootstrap-session.ts and re-exported from main.ts for back-compat. All 1346 tests pass unchanged — behaviour identity preserved. |
 | 17 | Background-task waiter API — retire 50 ms polling | 2026-04-13 | 3 | 18d486e | Added `waitFor(task_id, {sinceSeq?, timeout_ms?, signal?})` on BackgroundBashRegistry. Implementation: per-entry `wakers: Set<() => void>` invoked from onChunk + finalize after `task.output_seq`/`task.state` update; waitFor adds its own waker that self-resolves when `output_seq > sinceSeq` or state leaves `running`; timeout + AbortSignal both supported; cleanup removes the waker + timer + abort listener. Fast path returns `{reason:"immediate"}` when condition already met at call time. Swapped the two 50 ms poll loops in `src/tools/background-tasks.ts:164` and `src/modes/rpc-wire.ts:442` for `waitFor()` + one refresh read. No `setInterval`/`setTimeout(..., 50)` survives in either file. 12 registry tests + 8 monitor-tool tests + 4 slice-17 integration tests all pass unchanged — behaviour identity preserved; latency now bounded by the registry's event synchrony instead of the 50 ms poll cadence. |
-| 16 | HTTP transport — ring buffer + multi-worker readiness doc | 2026-04-13 | 4 | _pending_ | Replaced `Array.splice(0, length - bufferSize)` overflow churn in `src/http/session-pool.ts:106` with a fixed-capacity ring buffer (`ring` array + `ringHead` wrap index + `ringCount` filled-slot counter). Append is constant-time regardless of buffer state; `bufferedEvents()` walks the ring in FIFO order. Consumer API unchanged — every existing session-pool caller continues to see chronological event order. Added 4 ring-buffer tests (FIFO across wraps, partial-fill tail semantics, snapshot independence, 10k-overflow constant-time guard). Added `docs/ARCHITECTURE.md` at repo root: documents HTTP single-process ownership model, lists the multi-worker migration boundary (session ownership, rate limits, event fan-out, replay buffer, API keys), marks that layer as v0.3 candidate. Test count 1346 → 1350. |
+| 16 | HTTP transport — ring buffer + multi-worker readiness doc | 2026-04-13 | 4 | 5d0b3ff | Replaced `Array.splice(0, length - bufferSize)` overflow churn in `src/http/session-pool.ts:106` with a fixed-capacity ring buffer (`ring` array + `ringHead` wrap index + `ringCount` filled-slot counter). Append is constant-time regardless of buffer state; `bufferedEvents()` walks the ring in FIFO order. Consumer API unchanged — every existing session-pool caller continues to see chronological event order. Added 4 ring-buffer tests (FIFO across wraps, partial-fill tail semantics, snapshot independence, 10k-overflow constant-time guard). Added `docs/ARCHITECTURE.md` at repo root: documents HTTP single-process ownership model, lists the multi-worker migration boundary (session ownership, rate limits, event fan-out, replay buffer, API keys), marks that layer as v0.3 candidate. Test count 1346 → 1350. |
+| 18 | Explicit + cached credential shell resolution | 2026-04-13 | 5 | _pending_ | New `src/providers/shell-credential.ts` with `resolveShellCredential(cmd, {allowShell, timeoutMs?, execFn?})` + module-level cache + `ShellCredentialDisabledError` (code `EPROVIDERS_SHELL_DISABLED`). Refactored `resolveConfigValue` in `src/providers.ts` to take an `options.allowShell` (default false) and delegate `!cmd` values to the new helper. Updated `makeDefaultKeyResolver` in `src/drivers/dispatch.ts` to accept `allowShellCredentials?` and thread into `resolveConfigValue`. Added `Settings.providers?.allow_shell_credentials?` (default undefined = false). `bootstrap-session.ts::resolveForStartup` reads the flag and passes through. Behaviour change: previously every driver resolution that touched a `!cmd` apiKey did an inline `execSync`; now (a) disallowed by default with a stable error code, (b) when enabled, cached per-process so repeated resolutions don't re-exec. Existing shell test updated to pass `allowShell: true`; added 3 new tests (disabled default throws, error code carries, cache runs execFn once). Test count 1350 → 1353. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -119,6 +120,23 @@
   - Chose `(PooledEvent | undefined)[]` over a sparser typed array because the buffer frequently starts partially filled and TS's stricter checks wouldn't catch a mis-index any better than a type assertion does. The `as PooledEvent` cast in the read path is load-bearing and safe because `ringCount` tracks filled slots precisely.
   - Did NOT build the shared-store layer (session ownership/rate-limits/fan-out/replay). That was explicitly scope-contained. `docs/ARCHITECTURE.md` documents the boundary so the v0.3 planner doesn't have to spelunk.
 - **Next session starts at:** Item #18 (Explicit + cached credential shell resolution). Bounded hardening fix at `src/providers.ts:69` + `src/drivers/dispatch.ts:195`: add a named helper + per-process cache + opt-in settings flag + `EPROVIDERS_SHELL_DISABLED` error class. Picked over #14/#15 (multi-session), the [verify] block (#3–#6 — each needs investigation first and accepts of fix risk + measurement), and #9/#10/#11 (docs — lower impact, better batched).
+
+### Session 5 — 2026-04-13
+- **Commit:** _pending at session close_ `opt(5): explicit + cached credential shell resolution`.
+- **Backlog item:** #18 (Explicit + cached credential shell resolution) — COMPLETED.
+- **Mode B discoveries:** 0.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1353 pass (+3 from baseline 1350) · 1 skip · 0 fail · typecheck/build/lint clean.
+- **Files touched:** `packages/coding-agent/src/providers/shell-credential.ts` (new), `packages/coding-agent/src/providers.ts` (refactored), `packages/coding-agent/src/drivers/dispatch.ts` (factory signature), `packages/coding-agent/src/types.ts` (`Settings.providers?`), `packages/coding-agent/src/setup/bootstrap-session.ts` (thread flag), `packages/coding-agent/test/providers.test.ts` (+3 tests, updated existing shell test).
+- **Design notes:**
+  - Shell-off-by-default is the key hardening move. Legacy `apiKey: "!pass show ..."` configurations will start getting `EPROVIDERS_SHELL_DISABLED` at driver-pick time until the operator flips `settings.providers.allow_shell_credentials = true`. That's the intended shape: the footgun is now visible.
+  - Cache is module-level (per process) rather than threaded through callers. Simpler call sites; no state-passing explosion. `clearShellCredentialCache()` is exported as a test-only seam.
+  - `execFn` injection seam on `resolveShellCredential` lets the cache-behaviour test prove "runs execFn exactly once across repeated calls" without depending on real `execSync`. Production callers never pass `execFn`.
+  - `resolveConfigValue`'s shell-throw path (when allowShell is false) intentionally throws synchronously rather than returning an empty string. Returning empty would silently degrade to "no credential" and the user would see a generic auth failure 5 layers down; throwing surfaces the reason at the configuration boundary.
+  - Kept `ShellCredentialDisabledError` re-exported from `providers.ts` so callers get a single import surface. New code can import from either module.
+  - Did NOT add mtime-based invalidation of the cache (the original session-5 prompt mentioned it as a possibility). Spec-string keying is sufficient for the hardening goal: if the user edits their credential command, the new string misses cache and re-executes. mtime would add a stat per resolution for a benefit that materializes only in an edit-while-running edge case, and that user would typically restart the agent anyway.
+- **Next session starts at:** Item #11 (ADR drift pass + add ADR 0006 for runtime-internals pattern). Bounded docs work. Read the 5 existing ADRs at `docs/adr/`, mark status (active / superseded) against v0.2 reality, and add ADR 0006 documenting the `_internals()`/`_internalsMut()` typed-view pattern from the Apr-2026 refactor. Good tempo switch after five structural/perf sessions.
 
 ## Notes for the agent taking Session 1
 

@@ -5,12 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BUILTIN_PROVIDERS,
+  ShellCredentialDisabledError,
   flattenRegistry,
   mergeProviderRegistries,
   pickApiKey,
   readModelsConfig,
   resolveConfigValue,
 } from "../src/providers.js";
+import {
+  clearShellCredentialCache,
+  resolveShellCredential,
+  shellCredentialCacheSize,
+} from "../src/providers/shell-credential.js";
 
 async function tree(): Promise<{ root: string; clean: () => Promise<void> }> {
   const root = await mkdtemp(join(tmpdir(), "oni-providers-"));
@@ -30,9 +36,45 @@ describe("resolveConfigValue", () => {
     expect(resolveConfigValue("sk-live-abc123", {})).toBe("sk-live-abc123");
   });
 
-  it("shells out with ! prefix (uses a trivial command)", () => {
-    const out = resolveConfigValue(process.platform === "win32" ? "!echo hi" : "!echo hi", {});
+  it("shells out with ! prefix when allowShell: true", () => {
+    clearShellCredentialCache();
+    const out = resolveConfigValue("!echo hi", {}, { allowShell: true });
     expect(out).toMatch(/hi/);
+  });
+
+  it("throws ShellCredentialDisabledError when allowShell omitted (default)", () => {
+    clearShellCredentialCache();
+    expect(() => resolveConfigValue("!echo hi", {})).toThrow(ShellCredentialDisabledError);
+  });
+
+  it("ShellCredentialDisabledError carries EPROVIDERS_SHELL_DISABLED code", () => {
+    clearShellCredentialCache();
+    try {
+      resolveConfigValue("!echo hi", {}, { allowShell: false });
+      expect.fail("should have thrown");
+    } catch (e) {
+      expect(e).toBeInstanceOf(ShellCredentialDisabledError);
+      expect((e as ShellCredentialDisabledError).code).toBe("EPROVIDERS_SHELL_DISABLED");
+    }
+  });
+
+  it("caches shell resolution: same command runs execFn once", () => {
+    clearShellCredentialCache();
+    // Use resolveShellCredential directly (not via resolveConfigValue)
+    // so we can inject a synthetic execFn and verify caching semantics.
+    let calls = 0;
+    const first = resolveShellCredential("my-cmd", {
+      allowShell: true,
+      execFn: () => { calls++; return "cached-value\n"; },
+    });
+    const second = resolveShellCredential("my-cmd", {
+      allowShell: true,
+      execFn: () => { calls++; return "new-value\n"; }, // should NOT be called
+    });
+    expect(first).toBe("cached-value");
+    expect(second).toBe("cached-value");
+    expect(calls).toBe(1);
+    expect(shellCredentialCacheSize()).toBeGreaterThanOrEqual(1);
   });
 
   it("empty string pass-through", () => {

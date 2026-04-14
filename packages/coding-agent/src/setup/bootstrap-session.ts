@@ -168,6 +168,8 @@ export async function resolveForStartup(
       }
       return undefined;
     },
+    // Opt-8 Item #18 — gate shell-backed credentials on explicit opt-in.
+    allowShellCredentials: settings.providers?.allow_shell_credentials === true,
   });
 
   const dispatchKeyResolver: import("../drivers/dispatch.js").ProviderKeyResolver = async (

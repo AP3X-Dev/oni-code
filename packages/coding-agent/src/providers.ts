@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
-import { execSync } from "node:child_process";
+import { resolveShellCredential } from "./providers/shell-credential.js";
+export { ShellCredentialDisabledError } from "./providers/shell-credential.js";
 import { join } from "node:path";
 import { getProcessEnvSnapshot } from "./config.js";
 import type { ModelRecord } from "./model-resolver.js";
@@ -59,24 +60,29 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderRegistryEntry> = {
 
 /**
  * Resolve a config value through three forms:
- *   - `!command args...`  → run shell and trim stdout
+ *   - `!command args...`  → run shell and trim stdout (gated — see below)
  *   - `ENV_VAR`           → look up env var (returns "" if unset)
  *   - literal             → return as-is
  *
  * A literal that happens to look like an env-var name (`FOO_BAR`) will be
  * treated as a literal; we only consult the env map when it's passed in.
+ *
+ * Opt-8 Item #18 — shell-backed resolution (`!cmd`) is OFF by default.
+ * Pass `options.allowShell: true` to opt in. When shell is disabled and
+ * the caller passes a `!cmd` value, `ShellCredentialDisabledError` is
+ * thrown (code `EPROVIDERS_SHELL_DISABLED`). When enabled, results are
+ * cached per-process so repeated resolutions don't re-exec the shell.
  */
 export function resolveConfigValue(
   raw: string,
   env: NodeJS.ProcessEnv = getProcessEnvSnapshot(),
+  options?: { allowShell?: boolean },
 ): string {
   if (!raw) return raw;
   if (raw.startsWith("!")) {
-    try {
-      return execSync(raw.slice(1).trim(), { encoding: "utf8", timeout: 5_000 }).trim();
-    } catch {
-      return "";
-    }
+    return resolveShellCredential(raw.slice(1).trim(), {
+      allowShell: options?.allowShell === true,
+    });
   }
   // Recognized env-var pattern: letters/digits/underscores only.
   if (/^[A-Z][A-Z0-9_]*$/.test(raw)) {

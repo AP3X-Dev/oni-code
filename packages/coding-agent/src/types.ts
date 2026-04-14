@@ -176,6 +176,17 @@ export type Settings = {
   thinking_budgets?: Record<string, number>;
   hide_thinking_block: boolean;
 
+  /**
+   * Opt-8 Item #18 — provider credential hardening. When omitted (or
+   * `allow_shell_credentials` is `false`), `!shell-cmd` values in
+   * provider-registry `apiKey` fields are refused with
+   * `EPROVIDERS_SHELL_DISABLED`. Opt in explicitly for the password-
+   * manager-backed-key workflow (`!pass show ...`, `!1password ...`).
+   */
+  providers?: {
+    allow_shell_credentials?: boolean;
+  };
+
   // UI & display
   theme: string;
   quiet_startup: boolean;
