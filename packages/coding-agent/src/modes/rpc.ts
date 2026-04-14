@@ -7,7 +7,6 @@ import type {
   RuleSource,
   ResumeStrategy,
   ResumeResult,
-  InterruptedTurnReport,
   PlanRollbackResult,
   TaskCounts,
   TaskRecord,
@@ -26,6 +25,8 @@ import * as sessionHandlers from "./rpc-handlers/session.js";
 import * as planModeHandlers from "./rpc-handlers/plan-mode.js";
 import * as skillsHandlers from "./rpc-handlers/skills.js";
 import * as bashTaskHandlers from "./rpc-handlers/bash-tasks.js";
+import * as monitorHandlers from "./rpc-handlers/monitor.js";
+import * as resumeHandlers from "./rpc-handlers/resume.js";
 
 export type RpcCommandEnvelope = {
   id?: string;
@@ -702,40 +703,9 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
     mcp_get_prompt: mcpHandlers.mcpGetPrompt,
     mcp_elicitation_resolve: mcpHandlers.mcpElicitationResolve,
     // S18 — tool-search RPC (routes to deferred-tool registry).
-    async tool_search(args, ctx) {
-      requireGraphHook(ctx.onToolSearch, "tool_search");
-      const query = typeof args.query === "string" ? args.query : "";
-      if (!query) throw new Error('"query" is required');
-      const payload: { query: string; max_results?: number } = { query };
-      if (typeof args.max_results === "number" && Number.isFinite(args.max_results)) {
-        payload.max_results = Math.max(1, Math.min(25, Math.floor(args.max_results)));
-      }
-      return ctx.onToolSearch(payload);
-    },
-    // S17 — cursor-based tail of a background bash task.
-    async monitor_bash_task(args, ctx) {
-      requireGraphHook(ctx.onMonitorBashTask, "monitor_bash_task");
-      const task_id = typeof args.task_id === "string" ? args.task_id : "";
-      if (!task_id) throw new Error('"task_id" is required');
-      const payload: {
-        task_id: string;
-        cursor?: number;
-        follow?: boolean;
-        timeout_ms?: number;
-        max_bytes?: number;
-      } = { task_id };
-      if (typeof args.cursor === "number" && Number.isFinite(args.cursor)) {
-        payload.cursor = Math.max(0, Math.floor(args.cursor));
-      }
-      if (typeof args.follow === "boolean") payload.follow = args.follow;
-      if (typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms)) {
-        payload.timeout_ms = Math.max(0, Math.min(30_000, Math.floor(args.timeout_ms)));
-      }
-      if (typeof args.max_bytes === "number" && Number.isFinite(args.max_bytes)) {
-        payload.max_bytes = Math.max(1, Math.floor(args.max_bytes));
-      }
-      return ctx.onMonitorBashTask(payload);
-    },
+    // S17 + S18 — monitor + tool-search
+    tool_search: monitorHandlers.toolSearch,
+    monitor_bash_task: monitorHandlers.monitorBashTask,
 
     // ---------------------------------------------------- S05 — permissions
     set_permission_mode: permissionHandlers.setPermissionMode,
@@ -747,44 +717,11 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
     list_skills: skillsHandlers.listSkills,
     invoke_skill: skillsHandlers.invokeSkill,
 
-    // ----------------------------------------------------------- S09 resume
-    async resume(args, ctx) {
-      requireGraphHook(ctx.onResume, "resume");
-      const strategy = args.strategy;
-      if (strategy !== "retry_tool" && strategy !== "abandon_tool" && strategy !== "inspect") {
-        throw new Error(`invalid resume strategy: ${String(strategy)}`);
-      }
-      const payload: { thread_id?: string; strategy: ResumeStrategy } = { strategy };
-      if (typeof args.thread_id === "string") payload.thread_id = args.thread_id;
-      return ctx.onResume(payload);
-    },
-    async list_interrupted_turns(_args, ctx) {
-      const reports: InterruptedTurnReport[] = ctx.sessionStore.detectInterruptedTurns({});
-      return { reports };
-    },
-    async list_queue(args, ctx) {
-      const threadId = typeof args.thread_id === "string" ? args.thread_id : ctx.currentSessionId;
-      if (!threadId) return { steering: [], follow_up: [] };
-      const which = args.queue === "steering" || args.queue === "follow_up" || args.queue === "both"
-        ? args.queue
-        : "both";
-      const out: { steering?: unknown; follow_up?: unknown } = {};
-      if (which === "steering" || which === "both") {
-        out.steering = ctx.sessionStore.getActiveQueue(threadId, "steering");
-      }
-      if (which === "follow_up" || which === "both") {
-        out.follow_up = ctx.sessionStore.getActiveQueue(threadId, "follow_up");
-      }
-      return out;
-    },
-    async clear_queue(args, ctx) {
-      requireGraphHook(ctx.onClearQueue, "clear_queue");
-      const queue = args.queue;
-      if (queue !== "steering" && queue !== "follow_up") {
-        throw new Error('"queue" must be "steering" or "follow_up"');
-      }
-      return ctx.onClearQueue({ queue });
-    },
+    // ----------------------------------------------------------- S09 resume + queue
+    resume: resumeHandlers.resume,
+    list_interrupted_turns: resumeHandlers.listInterruptedTurns,
+    list_queue: resumeHandlers.listQueue,
+    clear_queue: resumeHandlers.clearQueue,
 
     // ---------------------------------------------------------- S10 plan mode
     enter_plan_mode: planModeHandlers.enterPlanMode,
