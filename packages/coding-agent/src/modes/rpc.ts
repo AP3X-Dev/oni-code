@@ -22,6 +22,9 @@ import * as taskHandlers from "./rpc-handlers/task.js";
 import * as subagentHandlers from "./rpc-handlers/subagent.js";
 import * as mcpHandlers from "./rpc-handlers/mcp.js";
 import * as permissionHandlers from "./rpc-handlers/permission.js";
+import * as lspHandlers from "./rpc-handlers/lsp.js";
+import * as webHandlers from "./rpc-handlers/web.js";
+import * as swarmHandlers from "./rpc-handlers/swarm.js";
 
 export type RpcCommandEnvelope = {
   id?: string;
@@ -1084,159 +1087,26 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
     get_subagent: subagentHandlers.getSubagent,
     resume_subagent: subagentHandlers.resumeSubagent,
 
-    // ----------------------------------------------------------- S13 swarm
-    async run_swarm(args, ctx) {
-      requireGraphHook(ctx.onRunSwarm, "run_swarm");
-      // Light envelope normalization. The runtime owns full validation.
-      const topology = args.topology;
-      if (
-        topology !== "fan_out" &&
-        topology !== "sequential" &&
-        topology !== "race" &&
-        topology !== "debate"
-      ) {
-        throw new Error(`invalid topology: ${String(topology)}`);
-      }
-      if (!Array.isArray(args.tasks)) {
-        throw new Error('"tasks" must be an array');
-      }
-      return ctx.onRunSwarm(args as unknown as import("../types.js").SwarmArgs);
-    },
+    // ------------------------------------------- S13 swarm + S14 coordinator
+    run_swarm: swarmHandlers.runSwarm,
+    start_coordinator: swarmHandlers.startCoordinator,
+    scratchpad_read: swarmHandlers.scratchpadRead,
+    scratchpad_write: swarmHandlers.scratchpadWrite,
+    scratchpad_append: swarmHandlers.scratchpadAppend,
+    scratchpad_delete: swarmHandlers.scratchpadDelete,
+    list_coordinator_workers: swarmHandlers.listCoordinatorWorkers,
 
-    // ----------------------------------------------------------- S14 coordinator
-    async start_coordinator(args, ctx) {
-      requireGraphHook(ctx.onStartCoordinator, "start_coordinator");
-      if (typeof args.brief !== "string" || args.brief.length === 0) {
-        throw new Error('"brief" is required');
-      }
-      if (!Array.isArray(args.workers) || args.workers.length === 0) {
-        throw new Error('"workers" must be a non-empty array');
-      }
-      return ctx.onStartCoordinator(args as unknown as import("../types.js").CoordinatorArgs);
-    },
-    async scratchpad_read(args, ctx) {
-      requireGraphHook(ctx.onScratchpadRead, "scratchpad_read");
-      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
-      if (!coordinator_id) throw new Error('"coordinator_id" is required');
-      const payload: { coordinator_id: string; key?: string } = { coordinator_id };
-      if (typeof args.key === "string") payload.key = args.key;
-      return ctx.onScratchpadRead(payload);
-    },
-    async scratchpad_write(args, ctx) {
-      requireGraphHook(ctx.onScratchpadWrite, "scratchpad_write");
-      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
-      const key = typeof args.key === "string" ? args.key : "";
-      const value = typeof args.value === "string" ? args.value : "";
-      if (!coordinator_id) throw new Error('"coordinator_id" is required');
-      if (!key) throw new Error('"key" is required');
-      return ctx.onScratchpadWrite({ coordinator_id, key, value });
-    },
-    async scratchpad_append(args, ctx) {
-      requireGraphHook(ctx.onScratchpadAppend, "scratchpad_append");
-      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
-      const key = typeof args.key === "string" ? args.key : "";
-      const value = typeof args.value === "string" ? args.value : "";
-      if (!coordinator_id) throw new Error('"coordinator_id" is required');
-      if (!key) throw new Error('"key" is required');
-      return ctx.onScratchpadAppend({ coordinator_id, key, value });
-    },
-    async scratchpad_delete(args, ctx) {
-      requireGraphHook(ctx.onScratchpadDelete, "scratchpad_delete");
-      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
-      const key = typeof args.key === "string" ? args.key : "";
-      if (!coordinator_id) throw new Error('"coordinator_id" is required');
-      if (!key) throw new Error('"key" is required');
-      return ctx.onScratchpadDelete({ coordinator_id, key });
-    },
-    async list_coordinator_workers(args, ctx) {
-      requireGraphHook(ctx.onListCoordinatorWorkers, "list_coordinator_workers");
-      const coordinator_id = typeof args.coordinator_id === "string" ? args.coordinator_id : "";
-      if (!coordinator_id) throw new Error('"coordinator_id" is required');
-      return ctx.onListCoordinatorWorkers({ coordinator_id });
-    },
+    // -------------------------------------------------------------- S15 LSP
+    lsp_goto_definition: lspHandlers.lspGotoDefinition,
+    lsp_find_references: lspHandlers.lspFindReferences,
+    lsp_hover: lspHandlers.lspHover,
+    lsp_workspace_symbols: lspHandlers.lspWorkspaceSymbols,
+    lsp_list_servers: lspHandlers.lspListServers,
+    lsp_shutdown_server: lspHandlers.lspShutdownServer,
 
-    async lsp_goto_definition(args, ctx) {
-      requireGraphHook(ctx.onLspGotoDefinition, "lsp_goto_definition");
-      const file = typeof args.file === "string" ? args.file : "";
-      const line = typeof args.line === "number" ? args.line : NaN;
-      const column = typeof args.column === "number" ? args.column : NaN;
-      if (!file || !Number.isFinite(line) || !Number.isFinite(column)) {
-        throw new Error('"file", "line", and "column" are required');
-      }
-      return ctx.onLspGotoDefinition({ file, line, column });
-    },
-    async lsp_find_references(args, ctx) {
-      requireGraphHook(ctx.onLspFindReferences, "lsp_find_references");
-      const file = typeof args.file === "string" ? args.file : "";
-      const line = typeof args.line === "number" ? args.line : NaN;
-      const column = typeof args.column === "number" ? args.column : NaN;
-      if (!file || !Number.isFinite(line) || !Number.isFinite(column)) {
-        throw new Error('"file", "line", and "column" are required');
-      }
-      const payload: {
-        file: string;
-        line: number;
-        column: number;
-        include_declaration?: boolean;
-      } = { file, line, column };
-      if (typeof args.include_declaration === "boolean") {
-        payload.include_declaration = args.include_declaration;
-      }
-      return ctx.onLspFindReferences(payload);
-    },
-    async lsp_hover(args, ctx) {
-      requireGraphHook(ctx.onLspHover, "lsp_hover");
-      const file = typeof args.file === "string" ? args.file : "";
-      const line = typeof args.line === "number" ? args.line : NaN;
-      const column = typeof args.column === "number" ? args.column : NaN;
-      if (!file || !Number.isFinite(line) || !Number.isFinite(column)) {
-        throw new Error('"file", "line", and "column" are required');
-      }
-      return ctx.onLspHover({ file, line, column });
-    },
-    async lsp_workspace_symbols(args, ctx) {
-      requireGraphHook(ctx.onLspWorkspaceSymbols, "lsp_workspace_symbols");
-      const query = typeof args.query === "string" ? args.query : "";
-      if (!query) throw new Error('"query" is required');
-      const payload: { query: string; limit?: number } = { query };
-      if (typeof args.limit === "number") payload.limit = args.limit;
-      return ctx.onLspWorkspaceSymbols(payload);
-    },
-    async lsp_list_servers(_args, ctx) {
-      requireGraphHook(ctx.onLspListServers, "lsp_list_servers");
-      return ctx.onLspListServers();
-    },
-    async lsp_shutdown_server(args, ctx) {
-      requireGraphHook(ctx.onLspShutdownServer, "lsp_shutdown_server");
-      const name = typeof args.name === "string" ? args.name : "";
-      if (!name) throw new Error('"name" is required');
-      return ctx.onLspShutdownServer({ name });
-    },
-
-    async web_fetch(args, ctx) {
-      requireGraphHook(ctx.onWebFetch, "web_fetch");
-      const url = typeof args.url === "string" ? args.url : "";
-      if (!url) throw new Error('"url" is required');
-      const payload: { url: string; max_bytes?: number; timeout_ms?: number } = { url };
-      if (typeof args.max_bytes === "number") payload.max_bytes = args.max_bytes;
-      if (typeof args.timeout_ms === "number") payload.timeout_ms = args.timeout_ms;
-      return ctx.onWebFetch(payload);
-    },
-    async web_search(args, ctx) {
-      requireGraphHook(ctx.onWebSearch, "web_search");
-      const query = typeof args.query === "string" ? args.query : "";
-      if (!query) throw new Error('"query" is required');
-      const payload: {
-        query: string;
-        limit?: number;
-        country?: string;
-        language?: string;
-      } = { query };
-      if (typeof args.limit === "number") payload.limit = args.limit;
-      if (typeof args.country === "string") payload.country = args.country;
-      if (typeof args.language === "string") payload.language = args.language;
-      return ctx.onWebSearch(payload);
-    },
+    // -------------------------------------------------------------- S16 web
+    web_fetch: webHandlers.webFetch,
+    web_search: webHandlers.webSearch,
 
     permission_decide: permissionHandlers.permissionDecide,
   };
