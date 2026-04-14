@@ -8,7 +8,6 @@ import type {
   ResumeStrategy,
   ResumeResult,
   InterruptedTurnReport,
-  PlanSummary,
   PlanRollbackResult,
   TaskCounts,
   TaskRecord,
@@ -16,8 +15,6 @@ import type {
 } from "../types.js";
 import type { ModelRecord } from "../model-resolver.js";
 import type { SkillRegistry } from "../skills/registry.js";
-import type { SkillSource, SkillSummary } from "../skills/types.js";
-import { substituteArguments } from "../skills/substitute.js";
 import * as taskHandlers from "./rpc-handlers/task.js";
 import * as subagentHandlers from "./rpc-handlers/subagent.js";
 import * as mcpHandlers from "./rpc-handlers/mcp.js";
@@ -26,6 +23,9 @@ import * as lspHandlers from "./rpc-handlers/lsp.js";
 import * as webHandlers from "./rpc-handlers/web.js";
 import * as swarmHandlers from "./rpc-handlers/swarm.js";
 import * as sessionHandlers from "./rpc-handlers/session.js";
+import * as planModeHandlers from "./rpc-handlers/plan-mode.js";
+import * as skillsHandlers from "./rpc-handlers/skills.js";
+import * as bashTaskHandlers from "./rpc-handlers/bash-tasks.js";
 
 export type RpcCommandEnvelope = {
   id?: string;
@@ -690,27 +690,9 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       return ctx.onRollbackTurn(payload);
     },
     // S04 — background bash task introspection.
-    async bash_task_list(args, ctx) {
-      requireGraphHook(ctx.onBashTaskList, "bash_task_list");
-      const payload: { agent_id?: string; state?: "running" | "finished" } = {};
-      if (typeof args.agent_id === "string") payload.agent_id = args.agent_id;
-      if (args.state === "running" || args.state === "finished") payload.state = args.state;
-      return ctx.onBashTaskList(payload);
-    },
-    async bash_task_get(args, ctx) {
-      requireGraphHook(ctx.onBashTaskGet, "bash_task_get");
-      const task_id = typeof args.task_id === "string" ? args.task_id : "";
-      if (!task_id) throw new Error('"task_id" is required');
-      return ctx.onBashTaskGet({ task_id });
-    },
-    async bash_task_kill(args, ctx) {
-      requireGraphHook(ctx.onBashTaskKill, "bash_task_kill");
-      const task_id = typeof args.task_id === "string" ? args.task_id : "";
-      if (!task_id) throw new Error('"task_id" is required');
-      const payload: { task_id: string; signal?: "SIGTERM" | "SIGKILL" } = { task_id };
-      if (args.signal === "SIGTERM" || args.signal === "SIGKILL") payload.signal = args.signal;
-      return ctx.onBashTaskKill(payload);
-    },
+    bash_task_list: bashTaskHandlers.bashTaskList,
+    bash_task_get: bashTaskHandlers.bashTaskGet,
+    bash_task_kill: bashTaskHandlers.bashTaskKill,
     // S19-minimal — MCP bridge introspection.
     mcp_list_servers: mcpHandlers.mcpListServers,
     mcp_list_tools: mcpHandlers.mcpListTools,
@@ -760,78 +742,10 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
     set_permission_rule: permissionHandlers.setPermissionRule,
     delete_permission_rule: permissionHandlers.deletePermissionRule,
     list_permission_rules: permissionHandlers.listPermissionRules,
-    // ----------------------------------------------------------- S06 hooks
-    async list_hooks(args, ctx) {
-      // Unwired → empty list. Lets UIs probe for hooks without requiring
-      // the runtime to always construct a hooks engine.
-      if (typeof ctx.onListHooks !== "function") return { hooks: [] };
-      const event = typeof args.event === "string" ? args.event : undefined;
-      return ctx.onListHooks(event !== undefined ? { event } : {});
-    },
-
-    // ----------------------------------------------------------- S07 skills
-    async list_skills(args, ctx) {
-      if (!ctx.skillRegistry) return { skills: [] };
-      const scopeArg = args.scope;
-      const scope =
-        scopeArg === "bundled" ||
-        scopeArg === "user" ||
-        scopeArg === "project" ||
-        scopeArg === "all"
-          ? (scopeArg as SkillSource | "all")
-          : "all";
-      const includeInactive = args.include_inactive === true;
-      const cwd = typeof args.cwd === "string" ? args.cwd : ctx.runtimeCwd ?? process.cwd();
-      const role = ctx.agentRole ?? "root";
-      const all = ctx.skillRegistry.listAll();
-      const activeSet = new Set(
-        ctx.skillRegistry.activeFor({ cwd, agent_role: role }).map((s) => s.name),
-      );
-      const mapped: SkillSummary[] = all
-        .filter((s) => scope === "all" || s.source === scope)
-        .map((s) => {
-          const active = activeSet.has(s.name);
-          const summary: SkillSummary = {
-            name: s.name,
-            description: s.frontmatter.description,
-            source: s.source,
-            active,
-          };
-          if (s.frontmatter.whenToUse !== undefined) summary.whenToUse = s.frontmatter.whenToUse;
-          if (s.frontmatter.paths !== undefined) summary.paths = [...s.frontmatter.paths];
-          if (s.frontmatter.allowedRoles !== undefined) summary.allowedRoles = [...s.frontmatter.allowedRoles];
-          if (s.frontmatter.arguments !== undefined) summary.arguments = s.frontmatter.arguments.map((a) => ({ ...a }));
-          if (s.frontmatter.swarmTopology !== undefined) summary.swarmTopology = { ...s.frontmatter.swarmTopology };
-          return summary;
-        })
-        .filter((s) => includeInactive || s.active);
-      return { skills: mapped };
-    },
-
-    async invoke_skill(args, ctx) {
-      if (!ctx.skillRegistry) throw new Error("skill registry not configured");
-      const name = typeof args.name === "string" ? args.name : "";
-      if (!name) throw new Error('"name" is required');
-      const skill = ctx.skillRegistry.get(name);
-      if (!skill) throw new Error(`skill not found: ${name}`);
-      const role = ctx.agentRole ?? "root";
-      const roles = skill.frontmatter.allowedRoles;
-      if (roles && roles.length > 0 && !roles.includes(role)) {
-        throw new Error(`skill "${name}" not available for role ${role}`);
-      }
-      const provided: Record<string, string> = {};
-      if (args.args && typeof args.args === "object") {
-        for (const [k, v] of Object.entries(args.args as Record<string, unknown>)) {
-          if (typeof v === "string") provided[k] = v;
-          else provided[k] = String(v);
-        }
-      }
-      const sub = substituteArguments(skill.body_markdown, skill.frontmatter.arguments, provided);
-      if (sub.missing_required.length > 0) {
-        throw new Error(`missing required args: ${sub.missing_required.join(", ")}`);
-      }
-      return { content: sub.substituted };
-    },
+    // ----------------------------------------- S06 hooks + S07 skills
+    list_hooks: skillsHandlers.listHooks,
+    list_skills: skillsHandlers.listSkills,
+    invoke_skill: skillsHandlers.invokeSkill,
 
     // ----------------------------------------------------------- S09 resume
     async resume(args, ctx) {
@@ -873,113 +787,11 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
     },
 
     // ---------------------------------------------------------- S10 plan mode
-    async enter_plan_mode(args, ctx) {
-      requireGraphHook(ctx.onEnterPlanMode, "enter_plan_mode");
-      const payload: { plan_description?: string } = {};
-      if (typeof args.plan_description === "string") {
-        payload.plan_description = args.plan_description;
-      }
-      return ctx.onEnterPlanMode(payload);
-    },
-    async exit_plan_mode(args, ctx) {
-      requireGraphHook(ctx.onExitPlanMode, "exit_plan_mode");
-      const approved = args.approved === true;
-      const payload: { approved: boolean; plan_summary?: string } = { approved };
-      if (typeof args.plan_summary === "string") {
-        payload.plan_summary = args.plan_summary;
-      }
-      return ctx.onExitPlanMode(payload);
-    },
-    async rollback_plan(args, ctx) {
-      requireGraphHook(ctx.onRollbackPlan, "rollback_plan");
-      const payload: { plan_id?: string; reason?: string } = {};
-      if (typeof args.plan_id === "string") payload.plan_id = args.plan_id;
-      if (typeof args.reason === "string") payload.reason = args.reason;
-      return ctx.onRollbackPlan(payload);
-    },
-    async list_plans(args, ctx) {
-      const threadId = typeof args.thread_id === "string" ? args.thread_id : ctx.currentSessionId;
-      if (!threadId) return { plans: [] };
-      const statusFilter =
-        typeof args.status === "string" ? (args.status as string) : undefined;
-      const entries = ctx.sessionStore.entries(threadId);
-      // Build plan snapshots keyed by plan_id from plan_mode_start entries;
-      // walk subsequent entries for status transitions.
-      const plans = new Map<string, PlanSummary>();
-      for (const e of entries) {
-        if (e.kind === "plan_mode_start") {
-          const p = e.payload as Record<string, unknown>;
-          const plan_id = typeof p.plan_id === "string" ? p.plan_id : "";
-          if (!plan_id) continue;
-          plans.set(plan_id, {
-            plan_id,
-            status: "drafting",
-            agent_id: typeof p.agent_id === "string" ? p.agent_id : "",
-            created_at: e.created_at,
-            ...(typeof p.plan_file_path === "string"
-              ? { plan_file_path: p.plan_file_path }
-              : {}),
-          });
-        } else if (e.kind === "plan_mode_end") {
-          const p = e.payload as Record<string, unknown>;
-          const plan_id = typeof p.plan_id === "string" ? p.plan_id : "";
-          const target = plans.get(plan_id);
-          if (!target) continue;
-          const approved = p.approved === true;
-          target.status = approved ? "approved" : "aborted";
-          if (approved) target.approved_at = e.created_at;
-        } else if (e.kind === "plan_rollback") {
-          const p = e.payload as Record<string, unknown>;
-          const plan_id = typeof p.plan_id === "string" ? p.plan_id : "";
-          const target = plans.get(plan_id);
-          if (!target) continue;
-          target.status = "rolled_back";
-          target.rolled_back_at = e.created_at;
-        }
-      }
-      const out = Array.from(plans.values());
-      return {
-        plans: statusFilter ? out.filter((p) => p.status === statusFilter) : out,
-      };
-    },
-    async get_plan(args, ctx) {
-      const plan_id = typeof args.plan_id === "string" ? args.plan_id : "";
-      if (!plan_id) throw new Error('"plan_id" is required');
-      const threadId = typeof args.thread_id === "string" ? args.thread_id : ctx.currentSessionId;
-      if (!threadId) throw new Error("no active session");
-      const entries = ctx.sessionStore.entries(threadId);
-      const start = entries.find(
-        (e) =>
-          e.kind === "plan_mode_start" &&
-          (e.payload as Record<string, unknown>).plan_id === plan_id,
-      );
-      if (!start) {
-        return { plan_id, metadata: null, body: null, found: false };
-      }
-      const startPayload = start.payload as Record<string, unknown>;
-      const planPath =
-        typeof startPayload.plan_file_path === "string"
-          ? startPayload.plan_file_path
-          : null;
-      let body: string | null = null;
-      let metadata: Record<string, unknown> | null = null;
-      if (planPath) {
-        const { readPlanFile } = await import("../plan-mode/plan-file.js");
-        const parsed = await readPlanFile(planPath);
-        if (parsed) {
-          body = parsed.body;
-          metadata = parsed.metadata as unknown as Record<string, unknown>;
-        }
-      }
-      return {
-        plan_id,
-        metadata,
-        body,
-        plan_file_path: planPath,
-        start_entry: start,
-        found: true,
-      };
-    },
+    enter_plan_mode: planModeHandlers.enterPlanMode,
+    exit_plan_mode: planModeHandlers.exitPlanMode,
+    rollback_plan: planModeHandlers.rollbackPlan,
+    list_plans: planModeHandlers.listPlans,
+    get_plan: planModeHandlers.getPlan,
 
     // ------------------------------------------------------------ S11 tasks
     task_create: taskHandlers.taskCreate,
