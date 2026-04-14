@@ -30,6 +30,14 @@ export interface SessionPoolOpts {
   capacity?: number;
   /** Per-session ring-buffer size. Default 256. */
   bufferSize?: number;
+  /**
+   * Called whenever a session is removed from the pool — explicit
+   * `release()` and LRU-eviction paths both route through here. The
+   * HTTP server uses this to drain SSE/WS connections attached to the
+   * evicted session so clients don't stay half-alive against a
+   * destroyed runtime.
+   */
+  onRelease?: (session_id: string) => void;
 }
 
 /**
@@ -64,12 +72,23 @@ export class SessionPool<R extends PoolRuntimeLike> {
   private readonly entries = new Map<string, PoolEntry<R>>();
   private readonly capacity: number;
   private readonly bufferSize: number;
+  private readonly onRelease?: (session_id: string) => void;
   private tick = 0;
   private closed = false;
 
   constructor(opts: SessionPoolOpts = {}) {
     this.capacity = Math.max(1, opts.capacity ?? 16);
     this.bufferSize = Math.max(1, opts.bufferSize ?? 256);
+    this.onRelease = opts.onRelease;
+  }
+
+  /**
+   * Install or replace the release callback after construction. Used
+   * by `createHttpServer` which needs a reference to the pool before
+   * the connection registry is built.
+   */
+  setOnRelease(cb: (session_id: string) => void): void {
+    (this as unknown as { onRelease?: (session_id: string) => void }).onRelease = cb;
   }
 
   size(): number {
@@ -170,6 +189,10 @@ export class SessionPool<R extends PoolRuntimeLike> {
     if (!e) return false;
     this.entries.delete(id);
     e.subscribers.clear();
+    // Notify BEFORE destroy so the connection registry can send the
+    // server_closing frame on an intact socket. Swallow failures — a
+    // bad callback must not prevent the destroy.
+    try { this.onRelease?.(id); } catch { /* */ }
     await e.runtime.destroy();
     return true;
   }

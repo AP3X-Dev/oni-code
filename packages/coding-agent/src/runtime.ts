@@ -1018,7 +1018,7 @@ export class AgentRuntime {
       this.deps.storageHealth?.record_failure(
         "session_store.queue_enqueue",
         err as Error,
-        { agent_id: this._agentId },
+        { session_id: this.activeThreadId, agent_id: this._agentId },
       );
       /* best-effort — in-memory queue still accurate */
     }

@@ -264,18 +264,32 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
   // session Sets; v0.3 injection adds cross-worker pub/sub.
   const connections: ConnectionRegistry =
     opts.connectionRegistry ?? new InProcessConnectionRegistry();
+
+  // Pool release (explicit + LRU eviction) must drain attached SSE/WS
+  // connections. Otherwise an idle session can be evicted while a
+  // client is still attached — the socket stays open but subscribed
+  // to a runtime that no longer exists.
+  opts.pool.setOnRelease((sid) => { connections.close_all(sid); });
   // Ownership store: session_id → key that created it. Populated on
   // POST /v1/task. Default impl is in-memory (legacy behavior — restart
   // forgets scope). Callers that need durable or multi-instance scope
   // pass a SqliteOwnershipStore or v0.3 distributed impl.
   const ownershipStore: SessionOwnershipStore = opts.ownershipStore ?? new InMemoryOwnershipStore();
 
-  // Fan storage-health events out to every active session so subscribers
-  // on any SSE/WS stream see degradation. These events aren't scoped to
-  // a session_id, so we broadcast to all pool entries.
+  // Fan storage-health events out. Session-scoped failures go only to
+  // that session's SSE/WS subscribers (multi-tenant isolation). A
+  // session-less failure (boot-time, background maintenance) broadcasts
+  // to every active session with `agent_id` stripped so global events
+  // can't leak per-tenant metadata across scope boundaries.
   const storageHealthUnsub = opts.storageHealth?.subscribe((event) => {
+    if (event.session_id) {
+      opts.pool.emit(event.session_id, event);
+      return;
+    }
+    const { agent_id: _stripped, ...safe } = event;
+    void _stripped;
     for (const sid of opts.pool.listIds()) {
-      opts.pool.emit(sid, event);
+      opts.pool.emit(sid, safe);
     }
   });
 
@@ -345,12 +359,13 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       const session_id = callerProvidedId ?? `sess-${randomUUID()}`;
       const cwd = typeof parsed.cwd === "string" ? parsed.cwd : undefined;
 
-      // Scope gate: a caller-provided session_id that belongs to a different
-      // "own"-scoped owner is forbidden. Ownership is consulted for all
-      // scopes so "global" claims still persist (audit lineage); only
-      // "own" promotes a foreign owner to a 403.
-      const existingOwner = ownershipStore.get(session_id);
-      if (matched.scope === "own" && existingOwner && existingOwner !== matched.key) {
+      // Claim ownership FIRST, before the runtime factory runs, so a
+      // losing-side race on the ownership store never constructs an idle
+      // runtime that then leaks into the pool. `claim()` is atomic and
+      // idempotent for the same key; a foreign-key claim on an "own"
+      // scope is a 403 with zero side-effects.
+      const claim = ownershipStore.claim(session_id, matched.key);
+      if (claim === "owned_by_other" && matched.scope === "own") {
         sendJson(res, 403, { error: "forbidden", reason: "session_scope" });
         return;
       }
@@ -363,17 +378,6 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
             onEvent: (event) => opts.pool.emit(session_id, event),
           }),
         );
-        // Record ownership. `claim()` is idempotent for the same key; a
-        // foreign-key claim would return "owned_by_other" but we already
-        // filtered that above for "own" scope. For "all" scope we keep
-        // the original creator as owner (first-writer-wins).
-        const result = ownershipStore.claim(session_id, matched.key);
-        if (result === "owned_by_other" && matched.scope === "own") {
-          // Defensive: a race between the get() above and acquire() could
-          // theoretically land here for "own" scope. Treat as 403.
-          sendJson(res, 403, { error: "forbidden", reason: "session_scope" });
-          return;
-        }
         // Fire and forget — errors surface as events on the stream.
         void runtime.prompt({ text: parsed.text }).catch((e) => {
           opts.pool.emit(session_id, {

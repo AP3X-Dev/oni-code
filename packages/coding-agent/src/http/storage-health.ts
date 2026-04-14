@@ -32,6 +32,17 @@ import type {
 export type StorageHealthEvent = StorageDegradedEvent | StorageRecoveredEvent;
 
 export interface StorageHealthContext {
+  /**
+   * Session this failure is scoped to. When set, the HTTP fan-out routes
+   * the event to that session's SSE/WS subscribers only. Omit for
+   * non-session-scoped failures (e.g. a boot-time write); those will be
+   * broadcast with `agent_id` stripped.
+   */
+  session_id?: string;
+  /**
+   * Agent id inside the session. Only flows to subscribers when
+   * `session_id` is also set; broadcast events strip it.
+   */
   agent_id?: string;
 }
 
@@ -70,6 +81,7 @@ export class DefaultStorageHealth implements StorageHealth {
       source,
       error_message: error.message,
       at: now,
+      ...(context.session_id !== undefined ? { session_id: context.session_id } : {}),
       ...(context.agent_id !== undefined ? { agent_id: context.agent_id } : {}),
     };
     this.emit(event);
@@ -84,6 +96,7 @@ export class DefaultStorageHealth implements StorageHealth {
       type: "storage_recovered",
       source,
       at: now,
+      ...(context.session_id !== undefined ? { session_id: context.session_id } : {}),
       ...(context.agent_id !== undefined ? { agent_id: context.agent_id } : {}),
     };
     this.emit(event);

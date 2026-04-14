@@ -292,6 +292,17 @@ export interface StorageDegradedEvent {
   type: "storage_degraded";
   source: string;
   error_message?: string;
+  /**
+   * Only present when the failure originated from a session-scoped
+   * runtime. Consumed by the HTTP server to route the event to that
+   * session's subscribers only — multi-tenant isolation.
+   */
+  session_id?: string;
+  /**
+   * Only emitted on session-scoped events so same-tenant subscribers
+   * can discriminate subagent lineage. Global (session-less) events
+   * strip this field to avoid cross-tenant metadata leaks.
+   */
   agent_id?: string;
   at: number;
 }
@@ -299,6 +310,7 @@ export interface StorageDegradedEvent {
 export interface StorageRecoveredEvent {
   type: "storage_recovered";
   source: string;
+  session_id?: string;
   agent_id?: string;
   at: number;
 }
