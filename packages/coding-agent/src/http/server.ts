@@ -23,6 +23,10 @@ import {
   type PooledEvent,
 } from "./session-pool.js";
 import { computeAcceptKey, WsConnection } from "./websocket.js";
+import {
+  InMemoryOwnershipStore,
+  type SessionOwnershipStore,
+} from "./ownership-store.js";
 
 export interface HttpServerPromptingRuntime extends PoolRuntimeLike {
   prompt(args: { text: string }): Promise<unknown>;
@@ -80,6 +84,13 @@ export interface HttpServerOpts<R extends HttpServerPromptingRuntime> {
     cert: string | Buffer;
     ca?: string | Buffer | Array<string | Buffer>;
   };
+  /**
+   * Where session-scope ownership is recorded. Defaults to an in-memory
+   * store (legacy behavior — restart forgets scope). Pass a
+   * `SqliteOwnershipStore` (e.g. via `SessionStore.ownershipStore()`) for
+   * durable scope, or a v0.3 distributed impl for multi-host deploys.
+   */
+  ownershipStore?: SessionOwnershipStore;
 }
 
 export interface HttpServerHandle {
@@ -184,6 +195,14 @@ const SESSION_RE = /^\/v1\/session\/([A-Za-z0-9_-]+)\/(message|abort|events)\/?$
 const WS_RE = /^\/v1\/session\/([A-Za-z0-9_-]+)\/ws\/?$/;
 
 /**
+ * Matches the shape `SESSION_RE` + `WS_RE` enforce on the path segment,
+ * plus a 128-char upper bound to defang pathological caller-minted ids
+ * (DoS vector on the ownership table). Server-minted `sess-<uuid>` always
+ * satisfies this.
+ */
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
  * Reject a WS upgrade with a minimal HTTP error response on the raw
  * socket. The upgrade path bypasses the high-level ServerResponse, so
  * we synthesize the wire bytes directly. Always closes the socket.
@@ -237,8 +256,11 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       });
     }
   }
-  // Ownership map: session_id → key that created it. Populated on POST /v1/task.
-  const sessionOwner = new Map<string, string>();
+  // Ownership store: session_id → key that created it. Populated on
+  // POST /v1/task. Default impl is in-memory (legacy behavior — restart
+  // forgets scope). Callers that need durable or multi-instance scope
+  // pass a SqliteOwnershipStore or v0.3 distributed impl.
+  const ownershipStore: SessionOwnershipStore = opts.ownershipStore ?? new InMemoryOwnershipStore();
 
   function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
     if (corsOrigins.length === 0) return;
@@ -296,20 +318,25 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
         sendJson(res, 400, { error: "invalid_body", hint: "text required" });
         return;
       }
-      const session_id =
+      const callerProvidedId =
         typeof parsed.session_id === "string" && parsed.session_id.length > 0
           ? parsed.session_id
-          : `sess-${randomUUID()}`;
+          : null;
+      if (callerProvidedId !== null && !SESSION_ID_RE.test(callerProvidedId)) {
+        sendJson(res, 400, { error: "invalid_session_id" });
+        return;
+      }
+      const session_id = callerProvidedId ?? `sess-${randomUUID()}`;
       const cwd = typeof parsed.cwd === "string" ? parsed.cwd : undefined;
 
       // Scope gate: a caller-provided session_id that belongs to a different
-      // "own"-scoped owner is forbidden.
-      if (matched.scope === "own") {
-        const existing = sessionOwner.get(session_id);
-        if (existing && existing !== matched.key) {
-          sendJson(res, 403, { error: "forbidden", reason: "session_scope" });
-          return;
-        }
+      // "own"-scoped owner is forbidden. Ownership is consulted for all
+      // scopes so "global" claims still persist (audit lineage); only
+      // "own" promotes a foreign owner to a 403.
+      const existingOwner = ownershipStore.get(session_id);
+      if (matched.scope === "own" && existingOwner && existingOwner !== matched.key) {
+        sendJson(res, 403, { error: "forbidden", reason: "session_scope" });
+        return;
       }
 
       try {
@@ -320,8 +347,17 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
             onEvent: (event) => opts.pool.emit(session_id, event),
           }),
         );
-        // Record ownership for scope enforcement across future calls.
-        if (!sessionOwner.has(session_id)) sessionOwner.set(session_id, matched.key);
+        // Record ownership. `claim()` is idempotent for the same key; a
+        // foreign-key claim would return "owned_by_other" but we already
+        // filtered that above for "own" scope. For "all" scope we keep
+        // the original creator as owner (first-writer-wins).
+        const result = ownershipStore.claim(session_id, matched.key);
+        if (result === "owned_by_other" && matched.scope === "own") {
+          // Defensive: a race between the get() above and acquire() could
+          // theoretically land here for "own" scope. Treat as 403.
+          sendJson(res, 403, { error: "forbidden", reason: "session_scope" });
+          return;
+        }
         // Fire and forget — errors surface as events on the stream.
         void runtime.prompt({ text: parsed.text }).catch((e) => {
           opts.pool.emit(session_id, {
@@ -351,7 +387,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       }
       // Scope gate: "own" keys may only touch sessions they created.
       if (matched.scope === "own") {
-        const owner = sessionOwner.get(id);
+        const owner = ownershipStore.get(id);
         if (owner !== matched.key) {
           sendJson(res, 403, { error: "forbidden", reason: "session_scope" });
           return;
@@ -467,7 +503,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
 
     // Scope gate — "own" keys may only attach to sessions they created.
     if (matched.scope === "own") {
-      const owner = sessionOwner.get(id);
+      const owner = ownershipStore.get(id);
       if (owner !== matched.key) {
         rejectUpgrade(socket, 403, { error: "forbidden", reason: "session_scope" });
         return;
@@ -597,7 +633,9 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       server = null;
       await new Promise<void>((resolve) => s.close(() => resolve()));
       await opts.pool.close();
-      sessionOwner.clear();
+      // Ownership store is not cleared on stop() — the whole point of a
+      // durable store is that ownership survives process lifetime. The
+      // in-memory default is GC'd when the handle drops out of scope.
     },
   };
 }

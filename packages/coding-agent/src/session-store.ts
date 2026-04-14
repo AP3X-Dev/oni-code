@@ -9,6 +9,10 @@ import type {
   SessionEntryKind,
   SessionMeta,
 } from "./types.js";
+import {
+  SqliteOwnershipStore,
+  type SessionOwnershipStore,
+} from "./http/ownership-store.js";
 
 export type SessionCreateInput = {
   id?: string;
@@ -134,11 +138,27 @@ export class SessionStore {
         ON session_entries(parent_id);
       CREATE INDEX IF NOT EXISTS sessions_updated_at
         ON sessions(updated_at);
+
+      CREATE TABLE IF NOT EXISTS http_session_ownership (
+        session_id TEXT PRIMARY KEY,
+        api_key TEXT NOT NULL,
+        claimed_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS http_session_ownership_key
+        ON http_session_ownership(api_key);
     `);
   }
 
   close(): void {
     this.db.close();
+  }
+
+  /**
+   * Produce a `SessionOwnershipStore` backed by this store's SQLite handle.
+   * Wiring hint: construct once per process and pass to `createHttpServer`.
+   */
+  ownershipStore(): SessionOwnershipStore {
+    return new SqliteOwnershipStore(this.db);
   }
 
   // ------------------------------------------------------------- sessions --
