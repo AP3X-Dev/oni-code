@@ -31,7 +31,7 @@
 | 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | Pending |
 | 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | Pending |
 | 8 | 2 Flake | Stabilize MCP stdio-client `fail-init` under full-suite load | Medium | Pending |
-| 9 | 3 Docs | Create `docs/SETTINGS.md` — 82+ field reference + hardening guard | Medium | Pending |
+| 9 | 3 Docs | Create `docs/SETTINGS.md` — 82+ field reference + hardening guard | Medium | DONE (session 7) |
 | 10 | 3 Docs | Add `packages/coding-agent/CLAUDE.md` | Low | Pending |
 | 11 | 3 Docs | Update ADRs against v0.2; add ADR 0006 for runtime-internals pattern | Low | DONE (session 6) |
 | 12 | 4 Perf | End-to-end 10-subagent swarm reliability test | Medium (after #3–6) | Blocked on Block 1 |
