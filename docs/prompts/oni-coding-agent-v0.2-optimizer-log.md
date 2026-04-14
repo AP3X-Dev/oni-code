@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 10 items + 6 structural sub-steps on #7 (sessions 9–14). rpc.ts 1539 → 855 LOC.
-- **Discovered during optimization:** 1 (MaxListenersExceededWarning under vitest load — fixed in session 1)
-- **Next item:** #7 continuation — final group: graph-turn (~8 handlers — prompt/steer/follow_up/abort/abort_bash/compact/rollback_turn/get_compaction_status). Highest complexity; `compact` is ~40 LOC with store + checkpoint + runCompaction + SessionEntry append. Target at end: `rpc.ts` ≤ 500 LOC. Single session or split across 2 if compact proves large.
+- **Completed:** 11 items (session 1 #1+#2; s2 #13; s3 #17; s4 #16; s5 #18; s6 #11; s7 #9; s8 #10; s9–s15 #7 across 7 sub-sessions). rpc.ts 1539 → 252 LOC.
+- **Discovered during optimization:** 1 (MaxListenersExceededWarning, fixed session 1)
+- **Next item:** HALT — per session-15 loop-prompt guidance. Remaining backlog is investigation-heavy or multi-session: #3–#6 ([verify] items — need investigation before any fix), #8 (MCP stdio fail-init flake — bounded), #14 (AgentRuntime service extraction — explicitly multi-session; may need user direction on service boundaries), #15 (SQLite async journal — deep perf with behaviour implications), #12 (10-subagent swarm reliability test — blocked on [verify] block). Surface summary + halt; user decides direction.
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -29,7 +29,7 @@
 | 4 | 1 Verify | [verify] Unbounded `_subagents` / `_resumableSubagents` growth | High | Pending |
 | 5 | 1 Verify | [verify] MCP bridge `view().close()` cleanup cascade | Medium | Pending |
 | 6 | 1 Verify | [verify] Abort-listener Set leak — caller-side investigation | Low | Pending |
-| 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | PARTIAL (s9 task+subagent → 1416; s10 mcp+permission → 1325; s11 lsp+web+swarm → 1195; s12 session+model+toggle → 1106; s13 plan-mode+skills+bash-tasks → 918; s14 monitor+resume+queue → 855) |
+| 7 | 2 Structure | Extract `modes/rpc.ts` (1539 LOC) into grouped `rpc-handlers/*` | Medium | **DONE** (s9–s15; 65 handlers extracted into 13 handler files + rpc-types.ts; rpc.ts 1539 → 252 LOC, −84%) |
 | 8 | 2 Flake | Stabilize MCP stdio-client `fail-init` under full-suite load | Medium | Pending |
 | 9 | 3 Docs | Create `docs/SETTINGS.md` — 82+ field reference + hardening guard | Medium | DONE (session 7) |
 | 10 | 3 Docs | Add `packages/coding-agent/CLAUDE.md` | Low | DONE (session 8) |
@@ -60,7 +60,8 @@
 | 7 (partial) | Extract rpc.ts handlers — LSP + web + swarm groups | 2026-04-13 | 11 | f4f56b0 | Extracted 6 LSP handlers → `src/modes/rpc-handlers/lsp.ts` (89 LOC), 2 web handlers → `src/modes/rpc-handlers/web.ts` (42 LOC), 7 swarm/coordinator/scratchpad handlers → `src/modes/rpc-handlers/swarm.ts` (106 LOC). Replaced 15 inline handler bodies with dispatch-table delegations. `modes/rpc.ts`: 1325 → 1195 LOC (−130). Cumulative since session 8 baseline: 1539 → 1195 (−344, −22%). Behaviour identity preserved; 1355 tests pass. First-run flaked 2 tests (slice-17-monitor, bash-persistent) — known rule-8 Windows concurrency class, passed in isolation + passed on full-suite re-run. |
 | 7 (partial) | Extract rpc.ts handlers — session-scope + model + toggle groups | 2026-04-13 | 12 | f284b30 | Extracted 15 handlers → `src/modes/rpc-handlers/session.ts` (184 LOC): session-index queries (list_sessions, get_state, get_messages, get_session_stats, get_fork_entries), session mutation (new_session, switch_session, set_session_name), model/thinking (get_available_models, set_model, set_thinking_level), toggles (set_auto_compaction, set_auto_retry), tree ops (fork). Unlike earlier groups these read/mutate RpcContext fields directly (`currentSessionId`/`currentModel`/`currentThinking`/`autoCompaction`/`autoRetry`) and emit `state_change` events — the coupling is intentional; these values are RPC-owned state. `get_commands` stays in rpc.ts because it iterates the full handler map. Replaced with dispatch-table delegations. `modes/rpc.ts`: 1195 → 1106 LOC (−89). Cumulative since session 8 baseline: 1539 → 1106 (−433, −28%). 1355 tests pass. |
 | 7 (partial) | Extract rpc.ts handlers — plan-mode + skills + bash-tasks groups | 2026-04-13 | 13 | a2bf11c | Extracted 11 handlers across 3 files: plan-mode 5 handlers (enter, exit, rollback, list_plans, get_plan) → `src/modes/rpc-handlers/plan-mode.ts` (136 LOC; list_plans + get_plan have real SessionStore walk logic, not just envelope validation). Hooks + skills 3 handlers (list_hooks, list_skills, invoke_skill) → `src/modes/rpc-handlers/skills.ts` (90 LOC; invoke_skill uses `substituteArguments`). Bash-tasks 3 handlers → `src/modes/rpc-handlers/bash-tasks.ts` (40 LOC). Cleaned up 4 orphan imports from rpc.ts (PlanSummary, SkillSource, SkillSummary, substituteArguments). `modes/rpc.ts`: 1106 → 918 LOC (−188). Cumulative since session 8: 1539 → 918 (−621, −40%). 1355 tests pass in isolation; monitor-tool test flaked on full-suite (rule-8 class — passes in isolation, unrelated to rpc.ts changes). |
-| 7 (partial) | Extract rpc.ts handlers — monitor + resume + queue groups | 2026-04-13 | 14 | _pending_ | Extracted 6 handlers across 2 files: monitor 2 handlers (tool_search, monitor_bash_task) → `src/modes/rpc-handlers/monitor.ts` (53 LOC). Resume + queue 4 handlers (resume, list_interrupted_turns, list_queue, clear_queue) → `src/modes/rpc-handlers/resume.ts` (63 LOC). Cleaned orphan `InterruptedTurnReport` import from rpc.ts. `modes/rpc.ts`: 918 → 855 LOC (−63). Cumulative since session 8: 1539 → 855 (−684, −44%). 1355 pass in isolation; monitor-tool + MCP stdio fail-init flaked on full-suite (rule-8 + backlog-#8 classes respectively; both pass in isolation, both unrelated to the refactor). |
+| 7 (partial) | Extract rpc.ts handlers — monitor + resume + queue groups | 2026-04-13 | 14 | 7ab84fe | Extracted 6 handlers across 2 files: monitor 2 handlers (tool_search, monitor_bash_task) → `src/modes/rpc-handlers/monitor.ts` (53 LOC). Resume + queue 4 handlers (resume, list_interrupted_turns, list_queue, clear_queue) → `src/modes/rpc-handlers/resume.ts` (63 LOC). Cleaned orphan `InterruptedTurnReport` import from rpc.ts. `modes/rpc.ts`: 918 → 855 LOC (−63). Cumulative since session 8: 1539 → 855 (−684, −44%). 1355 pass in isolation; monitor-tool + MCP stdio fail-init flaked on full-suite (rule-8 + backlog-#8 classes respectively; both pass in isolation, both unrelated to the refactor). |
+|  7 | **FINAL: rpc.ts god-object split complete** | 2026-04-13 | 15 | _pending_ | Extracted graph-turn handlers (prompt/steer/follow_up/abort/abort_bash/compact/get_compaction_status/rollback_turn, 8 handlers + the `findLastCompactionEntry` helper) to `src/modes/rpc-handlers/graph-turn.ts` (166 LOC), then extracted the 440-line `RpcContext` type + event-shape types (RpcCommandEnvelope/RpcResponse/RpcEvent/TurnHaltedEvent/ToolRolledBackEvent/ToolRetryEvent) to `src/modes/rpc-types.ts` (524 LOC). `rpc.ts` now re-exports all public types from rpc-types.ts for back-compat — every existing import from `"./rpc.js"` continues to compile. `modes/rpc.ts`: 855 → 252 LOC (−603). Cumulative since session 8: 1539 → 252 (−1287, −84%). Well under the ≤500 LOC acceptance target. 1355 tests pass (clean first run, no flakes). rpc.ts now holds only: RpcHandler type, requireGraphHook, NOT_IMPLEMENTED, createRpcHandlers dispatch map, handleRpcLine, runRpcServer, and imports/re-exports. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -276,6 +277,37 @@
     2. Resume + queue ops (4 handlers: resume, list_interrupted_turns, list_queue, clear_queue — ~50 LOC).
     3. Graph-turn (~8 handlers: prompt, steer, follow_up, abort, abort_bash, compact, rollback_turn, get_compaction_status — highest-complexity; compact touches the store + checkpoint + runCompaction + SessionEntry).
   - Pick tool_search + monitor_bash_task + resume + queue for session 14 (small grouping, one more file or bundled). Graph-turn gets its own session 15 (or 15+16 if it splits naturally).
+
+### Session 15 — 2026-04-13 — **#7 COMPLETE**
+- **Commit:** _pending at session close_ `opt(15): extract rpc.ts graph-turn handlers + RpcContext types — closes #7`.
+- **Backlog item:** #7 final step. Extraction pass complete.
+- **Mode B discoveries:** 0.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1355 pass · 1 skip · 0 fail · typecheck/build/lint clean on first run (no flakes).
+- **Files touched:** `packages/coding-agent/src/modes/rpc.ts` (two-phase split: handler extraction + type extraction), `packages/coding-agent/src/modes/rpc-handlers/graph-turn.ts` (new, 166 LOC), `packages/coding-agent/src/modes/rpc-types.ts` (new, 524 LOC).
+- **Design notes:**
+  - Graph-turn bundles the 8 live-surface handlers plus the `findLastCompactionEntry` helper that was file-private in rpc.ts (its only consumers — compact + get_compaction_status — both live in the new file now).
+  - Renamed the `prompt` handler export to `promptHandler` because `prompt` shadows the DOM global the repo references elsewhere. The dispatch map still binds it to the string key `"prompt"`, so RPC semantics are unchanged.
+  - Extracted `RpcContext` + event types to a dedicated `rpc-types.ts` to get rpc.ts below the 500-LOC target (and incidentally to break what would have been a circular dep if I'd tried to reference RpcContext from handler files while it still lived in rpc.ts).
+  - `rpc.ts` re-exports every public type from `rpc-types.ts`, so the ~40 external call sites that import `RpcContext` / `RpcEvent` / `RpcCommandEnvelope` / etc. from `"./rpc.js"` continue to compile unchanged.
+- **Path final:** rpc.ts 1539 (s8 baseline) → 1416 (s9) → 1325 (s10) → 1195 (s11) → 1106 (s12) → 918 (s13) → 855 (s14) → 252 (s15). −1287 LOC, −84%.
+- **What rpc.ts retains:** the RpcHandler type alias, requireGraphHook, NOT_IMPLEMENTED set, createRpcHandlers dispatch map (~85 LOC), handleRpcLine (~60 LOC), runRpcServer (~40 LOC), plus imports and re-exports. Nothing extractable remains without turning the dispatch file into a registry factory — diminishing returns.
+- **Acceptance check:** rpc.ts ≤ 500 LOC → **252 LOC** ✓. No handler file > 400 LOC (largest: session.ts at 184 LOC, rpc-types.ts at 524 but that's pure types) ✓. Every existing RPC integration test passes unchanged ✓.
+
+## Status after session 15
+
+**Optimizer pass complete for the v0.2 structural + hardening backlog.** 11 of 18 items done (#1, #2, #7, #9, #10, #11, #13, #16, #17, #18 + MaxListeners discovery fix). Remaining 7 items are intentionally deferred per the session-15 loop-prompt:
+
+- **#3–#6 ([verify] items)** — need investigation before any fix; mix of confirm-then-archive and confirm-then-fix. Each is a ~1 session Mode-A dispatch.
+- **#8** (MCP stdio fail-init flake) — bounded; session-sized.
+- **#14** (AgentRuntime service extraction — explicitly multi-session; may hit invariants that need user direction on service boundaries — SubagentService / QueueService / PersistenceBridge / AbortCoordinator / HookBridge).
+- **#15** (SQLite async journal + materialized active-state) — deep perf with behaviour implications; benchmark harness required.
+- **#12** (10-subagent swarm reliability test) — blocked on #3–#6 outcomes ([verify] items determine whether handle leak fixes are needed first).
+
+**Branch:** `opt/coding-agent-v0.2-hardening` at `<session-15 commit>` off `feat/coding-agent-parity-v0.2@e1d33e6`. 15 commits. Not pushed.
+**Suite:** 1355 pass · 1 conditional skip · 0 fail · typecheck / build / lint clean.
+**Loop halted.** User decides next direction: push / start #14 / start [verify] block / different target.
 
 ### Session 14 — 2026-04-13
 - **Commit:** _pending at session close_ `opt(14): extract rpc.ts monitor + resume + queue handlers`.
