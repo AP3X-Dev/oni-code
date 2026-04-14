@@ -20,6 +20,8 @@ import type { SkillSource, SkillSummary } from "../skills/types.js";
 import { substituteArguments } from "../skills/substitute.js";
 import * as taskHandlers from "./rpc-handlers/task.js";
 import * as subagentHandlers from "./rpc-handlers/subagent.js";
+import * as mcpHandlers from "./rpc-handlers/mcp.js";
+import * as permissionHandlers from "./rpc-handlers/permission.js";
 
 export type RpcCommandEnvelope = {
   id?: string;
@@ -796,60 +798,13 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       return ctx.onBashTaskKill(payload);
     },
     // S19-minimal — MCP bridge introspection.
-    async mcp_list_servers(_args, ctx) {
-      requireGraphHook(ctx.onMcpListServers, "mcp_list_servers");
-      return ctx.onMcpListServers();
-    },
-    async mcp_list_tools(args, ctx) {
-      requireGraphHook(ctx.onMcpListTools, "mcp_list_tools");
-      const server = typeof args.server === "string" ? args.server : "";
-      if (!server) throw new Error('"server" is required');
-      return ctx.onMcpListTools({ server });
-    },
-    async mcp_list_resources(args, ctx) {
-      requireGraphHook(ctx.onMcpListResources, "mcp_list_resources");
-      const server = typeof args.server === "string" ? args.server : "";
-      if (!server) throw new Error('"server" is required');
-      return ctx.onMcpListResources({ server });
-    },
-    async mcp_read_resource(args, ctx) {
-      requireGraphHook(ctx.onMcpReadResource, "mcp_read_resource");
-      const server = typeof args.server === "string" ? args.server : "";
-      const uri = typeof args.uri === "string" ? args.uri : "";
-      if (!server) throw new Error('"server" is required');
-      if (!uri) throw new Error('"uri" is required');
-      return ctx.onMcpReadResource({ server, uri });
-    },
-    async mcp_list_prompts(args, ctx) {
-      requireGraphHook(ctx.onMcpListPrompts, "mcp_list_prompts");
-      const server = typeof args.server === "string" ? args.server : "";
-      if (!server) throw new Error('"server" is required');
-      return ctx.onMcpListPrompts({ server });
-    },
-    async mcp_get_prompt(args, ctx) {
-      requireGraphHook(ctx.onMcpGetPrompt, "mcp_get_prompt");
-      const server = typeof args.server === "string" ? args.server : "";
-      const name = typeof args.name === "string" ? args.name : "";
-      if (!server) throw new Error('"server" is required');
-      if (!name) throw new Error('"name" is required');
-      const payload: { server: string; name: string; arguments?: Record<string, unknown> } = {
-        server,
-        name,
-      };
-      if (args.arguments && typeof args.arguments === "object") {
-        payload.arguments = args.arguments as Record<string, unknown>;
-      }
-      return ctx.onMcpGetPrompt(payload);
-    },
-    // Slice D — resolve a previously emitted elicitation prompt.
-    async mcp_elicitation_resolve(args, ctx) {
-      requireGraphHook(ctx.onMcpElicitationResolve, "mcp_elicitation_resolve");
-      const prompt_id = typeof args.prompt_id === "string" ? args.prompt_id : "";
-      if (!prompt_id) throw new Error('"prompt_id" is required');
-      // `response` is forwarded verbatim to the server. Callers may pass any
-      // JSON-serializable value (object, array, string, number, null).
-      return ctx.onMcpElicitationResolve({ prompt_id, response: args.response });
-    },
+    mcp_list_servers: mcpHandlers.mcpListServers,
+    mcp_list_tools: mcpHandlers.mcpListTools,
+    mcp_list_resources: mcpHandlers.mcpListResources,
+    mcp_read_resource: mcpHandlers.mcpReadResource,
+    mcp_list_prompts: mcpHandlers.mcpListPrompts,
+    mcp_get_prompt: mcpHandlers.mcpGetPrompt,
+    mcp_elicitation_resolve: mcpHandlers.mcpElicitationResolve,
     // S18 — tool-search RPC (routes to deferred-tool registry).
     async tool_search(args, ctx) {
       requireGraphHook(ctx.onToolSearch, "tool_search");
@@ -887,42 +842,10 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
     },
 
     // ---------------------------------------------------- S05 — permissions
-    async set_permission_mode(args, ctx) {
-      requireGraphHook(ctx.onSetPermissionMode, "set_permission_mode");
-      const mode = args.mode;
-      const allowed: PermissionMode[] = ["auto", "interactive", "plan", "deny", "allow"];
-      if (typeof mode !== "string" || !(allowed as string[]).includes(mode)) {
-        throw new Error(`invalid permission mode: ${String(mode)}`);
-      }
-      return ctx.onSetPermissionMode({ mode: mode as PermissionMode });
-    },
-    async set_permission_rule(args, ctx) {
-      requireGraphHook(ctx.onSetPermissionRule, "set_permission_rule");
-      if (typeof args.rule !== "object" || args.rule === null) {
-        throw new Error('"rule" is required (object)');
-      }
-      const scope = args.scope === "local" ? "local" : "local";
-      return ctx.onSetPermissionRule({
-        rule: args.rule as Omit<Rule, "id" | "source"> & { id?: string },
-        scope,
-      });
-    },
-    async delete_permission_rule(args, ctx) {
-      requireGraphHook(ctx.onDeletePermissionRule, "delete_permission_rule");
-      const rule_id = typeof args.rule_id === "string" ? args.rule_id : "";
-      if (!rule_id) throw new Error('"rule_id" is required');
-      const scope = args.scope === "local" ? "local" : "local";
-      return ctx.onDeletePermissionRule({ rule_id, scope });
-    },
-    async list_permission_rules(args, ctx) {
-      requireGraphHook(ctx.onListPermissionRules, "list_permission_rules");
-      const scope =
-        args.scope === "cli" || args.scope === "local" || args.scope === "project" ||
-        args.scope === "user" || args.scope === "managed" || args.scope === "builtin"
-          ? (args.scope as RuleSource)
-          : undefined;
-      return ctx.onListPermissionRules(scope !== undefined ? { scope } : {});
-    },
+    set_permission_mode: permissionHandlers.setPermissionMode,
+    set_permission_rule: permissionHandlers.setPermissionRule,
+    delete_permission_rule: permissionHandlers.deletePermissionRule,
+    list_permission_rules: permissionHandlers.listPermissionRules,
     // ----------------------------------------------------------- S06 hooks
     async list_hooks(args, ctx) {
       // Unwired → empty list. Lets UIs probe for hooks without requiring
@@ -1315,21 +1238,7 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
       return ctx.onWebSearch(payload);
     },
 
-    async permission_decide(args, ctx) {
-      requireGraphHook(ctx.onPermissionDecide, "permission_decide");
-      const prompt_id = typeof args.prompt_id === "string" ? args.prompt_id : "";
-      if (!prompt_id) throw new Error('"prompt_id" is required');
-      const effect = args.effect;
-      if (effect !== "allow" && effect !== "deny" && effect !== "always_allow") {
-        throw new Error(`invalid effect: ${String(effect)}`);
-      }
-      const payload: { prompt_id: string; effect: "allow" | "deny" | "always_allow"; reason?: string } = {
-        prompt_id,
-        effect,
-      };
-      if (typeof args.reason === "string") payload.reason = args.reason;
-      return ctx.onPermissionDecide(payload);
-    },
+    permission_decide: permissionHandlers.permissionDecide,
   };
 }
 
