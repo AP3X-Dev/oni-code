@@ -50,7 +50,7 @@ export class CoordinatorError extends Error {
 
 function emit(parent: AgentRuntime, event: RpcEvent): void {
   try {
-    (parent as unknown as { deps: { emit: (e: RpcEvent) => void } }).deps.emit(event);
+    parent._internals().deps.emit(event);
   } catch {
     /* best-effort */
   }
@@ -168,8 +168,7 @@ function resolveWorker(
   for (const rule of rulesPatch) {
     if ((rule as unknown as { effect?: string }).effect === "allow") {
       const parentRules: Rule[] =
-        ((parent as unknown as { deps: { settings?: { permissions?: { rules?: Rule[] } } } }).deps
-          .settings?.permissions?.rules ?? []) as Rule[];
+        (parent._internals().deps.settings?.permissions?.rules ?? []) as Rule[];
       const parentAllows = parentRules.some(
         (r) => (r as unknown as { effect?: string }).effect === "allow"
           && JSON.stringify((r as unknown as { tool?: unknown }).tool) === JSON.stringify((rule as unknown as { tool?: unknown }).tool),
@@ -256,8 +255,7 @@ export async function startCoordinator(
     );
   }
 
-  const settings = (parent as unknown as { deps: { settings?: import("../types.js").Settings } })
-    .deps.settings;
+  const settings = parent._internals().deps.settings;
   const coordSettings = settings?.coordinator;
   if (!coordSettings) {
     throw new CoordinatorError(
@@ -266,9 +264,7 @@ export async function startCoordinator(
     );
   }
   const profiles = coordSettings.worker_profiles ?? {};
-  const parentTools =
-    ((parent as unknown as { deps: { listParentTools?: () => readonly string[] } }).deps.listParentTools?.()
-      ?? []);
+  const parentTools = parent._internals().deps.listParentTools?.() ?? [];
   // Scratchpad tools are coordinator-injected at the subagent-factory
   // layer, so they're not in `listParentTools()` but workers CAN call
   // them. Include them in the effective tool set for profile resolution
@@ -317,13 +313,10 @@ export async function startCoordinator(
   const startedAt = Date.now();
 
   // --- Scratchpad setup ---------------------------------------------------
-  const runtimeInternals = parent as unknown as {
-    _scratchpads: Map<string, Scratchpad>;
-    _coordinators: Map<string, { workers: CoordinatorWorkerResult[]; topology: "fan_out" | "sequential"; status: CoordinatorResult["status"] }>;
-    _setCoordinatorBrief?: (brief: string | null) => void;
-  };
-  if (!runtimeInternals._scratchpads) runtimeInternals._scratchpads = new Map();
-  if (!runtimeInternals._coordinators) runtimeInternals._coordinators = new Map();
+  // `_scratchpads` and `_coordinators` are `readonly` fields on AgentRuntime
+  // (not `private`), so ops modules access them directly without casting.
+  // The maps are constructor-initialized so the defensive `if (!...)` guards
+  // that preceded the runtime-internals refactor were dead code; dropped.
   const sp = new Scratchpad({
     coordinator_id,
     max_bytes: coordSettings.scratchpad_max_bytes ?? 256 * 1024,
@@ -334,8 +327,8 @@ export async function startCoordinator(
       sp.write(k, v);
     }
   }
-  runtimeInternals._scratchpads.set(coordinator_id, sp);
-  runtimeInternals._setCoordinatorBrief?.(args.brief);
+  parent._scratchpads.set(coordinator_id, sp);
+  parent._setCoordinatorBrief(args.brief);
 
   const workerResults: CoordinatorWorkerResult[] = resolved.map((w) => ({
     index: w.index,
@@ -343,7 +336,7 @@ export async function startCoordinator(
     subagent_id: "",
     status: "aborted" as CoordinatorWorkerResult["status"],
   }));
-  runtimeInternals._coordinators.set(coordinator_id, {
+  parent._coordinators.set(coordinator_id, {
     workers: workerResults,
     topology,
     status: "aborted",
@@ -359,9 +352,7 @@ export async function startCoordinator(
 
   // --- Abort listener -----------------------------------------------------
   let aborted = false;
-  const unregisterAbort = (parent as unknown as {
-    registerAbortListener: (fn: () => void) => () => void;
-  }).registerAbortListener(() => {
+  const unregisterAbort = parent.registerAbortListener(() => {
     aborted = true;
   });
 
@@ -477,8 +468,7 @@ export async function startCoordinator(
   // captures `aborted` via closure, but the runtime's own abort state is
   // the source of truth. `timedOut` is coordinator-local and trips before
   // parent.abort() cascades, so it takes precedence.
-  const parentAborted =
-    (parent as unknown as { isAborted: boolean }).isAborted === true;
+  const parentAborted = parent.isAborted === true;
   let status: CoordinatorResult["status"];
   if (timedOut) status = "timed_out";
   else if (aborted || parentAborted) status = "aborted";
@@ -493,9 +483,9 @@ export async function startCoordinator(
   const scratchpad_final = sp.snapshot();
 
   // Clear brief on terminal (state-channel lifecycle — PRP §Scope 6).
-  runtimeInternals._setCoordinatorBrief?.(null);
+  parent._setCoordinatorBrief(null);
 
-  const coordMeta = runtimeInternals._coordinators.get(coordinator_id);
+  const coordMeta = parent._coordinators.get(coordinator_id);
   if (coordMeta) coordMeta.status = status;
 
   const endType =
