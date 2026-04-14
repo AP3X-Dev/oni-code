@@ -18,6 +18,8 @@ import type { ModelRecord } from "../model-resolver.js";
 import type { SkillRegistry } from "../skills/registry.js";
 import type { SkillSource, SkillSummary } from "../skills/types.js";
 import { substituteArguments } from "../skills/substitute.js";
+import * as taskHandlers from "./rpc-handlers/task.js";
+import * as subagentHandlers from "./rpc-handlers/subagent.js";
 
 export type RpcCommandEnvelope = {
   id?: string;
@@ -521,7 +523,16 @@ export type RpcHandler = (args: Record<string, unknown>, ctx: RpcContext) => Pro
 
 const NOT_IMPLEMENTED = new Set<string>();
 
-function requireGraphHook(hook: unknown, name: string): asserts hook is (...args: never[]) => Promise<void> {
+/**
+ * Opt-8 Item #7 — exported so extracted handler groups under
+ * `rpc-handlers/*` can use the same graph-hook presence check. Kept
+ * as an assertion function so call sites narrow the hook to a
+ * callable after one check.
+ */
+export function requireGraphHook(
+  hook: unknown,
+  name: string,
+): asserts hook is (...args: never[]) => Promise<void> {
   if (typeof hook !== "function") {
     throw new Error(`RPC command "${name}" requires the runtime to supply a graph-turn hook`);
   }
@@ -1134,155 +1145,21 @@ export function createRpcHandlers(): Record<string, RpcHandler> {
     },
 
     // ------------------------------------------------------------ S11 tasks
-    async task_create(args, ctx) {
-      requireGraphHook(ctx.onTaskCreate, "task_create");
-      const title = typeof args.title === "string" ? args.title : "";
-      const payload: {
-        title: string;
-        description?: string;
-        priority?: "low" | "normal" | "high";
-        depends_on?: string[];
-        assignee_agent_id?: string;
-        metadata?: Record<string, unknown>;
-      } = { title };
-      if (typeof args.description === "string") payload.description = args.description;
-      if (args.priority === "low" || args.priority === "normal" || args.priority === "high") {
-        payload.priority = args.priority;
-      }
-      if (Array.isArray(args.depends_on)) {
-        payload.depends_on = (args.depends_on as unknown[]).filter(
-          (v): v is string => typeof v === "string",
-        );
-      }
-      if (typeof args.assignee_agent_id === "string") payload.assignee_agent_id = args.assignee_agent_id;
-      if (typeof args.metadata === "object" && args.metadata !== null) {
-        payload.metadata = args.metadata as Record<string, unknown>;
-      }
-      return ctx.onTaskCreate(payload);
-    },
-    async task_update(args, ctx) {
-      requireGraphHook(ctx.onTaskUpdate, "task_update");
-      const task_id = typeof args.task_id === "string" ? args.task_id : "";
-      if (!task_id) throw new Error('"task_id" is required');
-      const payload: {
-        task_id: string;
-        status?: TaskStatus;
-        title?: string;
-        description?: string;
-        priority?: "low" | "normal" | "high";
-        metadata_patch?: Record<string, unknown>;
-      } = { task_id };
-      if (typeof args.status === "string") payload.status = args.status as TaskStatus;
-      if (typeof args.title === "string") payload.title = args.title;
-      if (typeof args.description === "string") payload.description = args.description;
-      if (args.priority === "low" || args.priority === "normal" || args.priority === "high") {
-        payload.priority = args.priority;
-      }
-      if (typeof args.metadata_patch === "object" && args.metadata_patch !== null) {
-        payload.metadata_patch = args.metadata_patch as Record<string, unknown>;
-      }
-      return ctx.onTaskUpdate(payload);
-    },
-    async task_list(args, ctx) {
-      requireGraphHook(ctx.onTaskList, "task_list");
-      const payload: {
-        status?: TaskStatus | TaskStatus[];
-        assignee_agent_id?: string;
-        scope?: "mine" | "all";
-        include_terminal?: boolean;
-      } = {};
-      if (typeof args.status === "string") payload.status = args.status as TaskStatus;
-      if (Array.isArray(args.status)) {
-        payload.status = (args.status as unknown[]).filter(
-          (v): v is TaskStatus => typeof v === "string",
-        );
-      }
-      if (typeof args.assignee_agent_id === "string") payload.assignee_agent_id = args.assignee_agent_id;
-      if (args.scope === "mine" || args.scope === "all") payload.scope = args.scope;
-      if (args.include_terminal === true) payload.include_terminal = true;
-      return ctx.onTaskList(payload);
-    },
-    async task_get(args, ctx) {
-      requireGraphHook(ctx.onTaskGet, "task_get");
-      const task_id = typeof args.task_id === "string" ? args.task_id : "";
-      if (!task_id) throw new Error('"task_id" is required');
-      return ctx.onTaskGet({ task_id });
-    },
-    async task_stop(args, ctx) {
-      requireGraphHook(ctx.onTaskStop, "task_stop");
-      const task_id = typeof args.task_id === "string" ? args.task_id : "";
-      if (!task_id) throw new Error('"task_id" is required');
-      const payload: { task_id: string; reason?: string } = { task_id };
-      if (typeof args.reason === "string") payload.reason = args.reason;
-      return ctx.onTaskStop(payload);
-    },
+    task_create: taskHandlers.taskCreate,
+    task_update: taskHandlers.taskUpdate,
+    task_list: taskHandlers.taskList,
+    task_get: taskHandlers.taskGet,
+    task_stop: taskHandlers.taskStop,
 
-    // ---------------------------------------------------- S12-minimal subagents
-    async spawn_subagent(args, ctx) {
-      requireGraphHook(ctx.onSpawnSubagent, "spawn_subagent");
-      return ctx.onSpawnSubagent(args);
-    },
-    async abort_subagent(args, ctx) {
-      requireGraphHook(ctx.onAbortSubagent, "abort_subagent");
-      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
-      if (!subagent_id) throw new Error('"subagent_id" is required');
-      const payload: { subagent_id: string; reason?: string } = { subagent_id };
-      if (typeof args.reason === "string") payload.reason = args.reason;
-      return ctx.onAbortSubagent(payload);
-    },
-
-    // --------------------------------------------------- S12-extended subagents
-    async send_message(args, ctx) {
-      requireGraphHook(ctx.onSendMessage, "send_message");
-      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
-      const message = typeof args.message === "string" ? args.message : "";
-      if (!subagent_id) throw new Error('"subagent_id" is required');
-      if (!message) throw new Error('"message" is required');
-      const payload: {
-        subagent_id: string;
-        message: string;
-        wait?: boolean;
-        timeout_ms?: number;
-      } = { subagent_id, message };
-      if (typeof args.wait === "boolean") payload.wait = args.wait;
-      if (typeof args.timeout_ms === "number") payload.timeout_ms = args.timeout_ms;
-      return ctx.onSendMessage(payload);
-    },
-    async wait_subagent(args, ctx) {
-      requireGraphHook(ctx.onWaitSubagent, "wait_subagent");
-      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
-      if (!subagent_id) throw new Error('"subagent_id" is required');
-      const payload: { subagent_id: string; timeout_ms?: number } = { subagent_id };
-      if (typeof args.timeout_ms === "number") payload.timeout_ms = args.timeout_ms;
-      return ctx.onWaitSubagent(payload);
-    },
-    async list_subagents(args, ctx) {
-      requireGraphHook(ctx.onListSubagents, "list_subagents");
-      const scope = args.scope === "lineage" || args.scope === "direct" ? args.scope : undefined;
-      const payload: { scope?: "direct" | "lineage" } = {};
-      if (scope) payload.scope = scope;
-      return ctx.onListSubagents(payload);
-    },
-    async prune_subagent(args, ctx) {
-      requireGraphHook(ctx.onPruneSubagent, "prune_subagent");
-      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
-      if (!subagent_id) throw new Error('"subagent_id" is required');
-      const payload: { subagent_id: string; remove_worktree?: boolean } = { subagent_id };
-      if (typeof args.remove_worktree === "boolean") payload.remove_worktree = args.remove_worktree;
-      return ctx.onPruneSubagent(payload);
-    },
-    async get_subagent(args, ctx) {
-      requireGraphHook(ctx.onGetSubagent, "get_subagent");
-      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
-      if (!subagent_id) throw new Error('"subagent_id" is required');
-      return ctx.onGetSubagent({ subagent_id });
-    },
-    async resume_subagent(args, ctx) {
-      requireGraphHook(ctx.onResumeSubagent, "resume_subagent");
-      const subagent_id = typeof args.subagent_id === "string" ? args.subagent_id : "";
-      if (!subagent_id) throw new Error('"subagent_id" is required');
-      return ctx.onResumeSubagent({ subagent_id });
-    },
+    // ---------------------------------------------------- S12 subagents
+    spawn_subagent: subagentHandlers.spawnSubagent,
+    abort_subagent: subagentHandlers.abortSubagent,
+    send_message: subagentHandlers.sendMessage,
+    wait_subagent: subagentHandlers.waitSubagent,
+    list_subagents: subagentHandlers.listSubagents,
+    prune_subagent: subagentHandlers.pruneSubagent,
+    get_subagent: subagentHandlers.getSubagent,
+    resume_subagent: subagentHandlers.resumeSubagent,
 
     // ----------------------------------------------------------- S13 swarm
     async run_swarm(args, ctx) {
