@@ -254,7 +254,7 @@ export function wireRpcContext(
     const sp = runtime.getScratchpad(args.coordinator_id);
     if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
     sp.write(args.key, args.value);
-    (runtime as unknown as { deps: { emit: (e: unknown) => void } }).deps.emit({
+    runtime._internals().deps.emit({
       type: "scratchpad_written",
       coordinator_id: args.coordinator_id,
       key: args.key,
@@ -267,7 +267,7 @@ export function wireRpcContext(
     const sp = runtime.getScratchpad(args.coordinator_id);
     if (!sp) throw new Error(`ECOORDINATOR_NOT_FOUND: ${args.coordinator_id}`);
     sp.append(args.key, args.value);
-    (runtime as unknown as { deps: { emit: (e: unknown) => void } }).deps.emit({
+    runtime._internals().deps.emit({
       type: "scratchpad_written",
       coordinator_id: args.coordinator_id,
       key: args.key,
@@ -351,7 +351,7 @@ export function wireRpcContext(
     // Slice D — surface server-originated elicitation prompts as runtime
     // events so the UI/SDK layer can collect a response and route back.
     bridge.setElicitationListener((event) => {
-      (runtime as unknown as { deps: { emit: (e: unknown) => void } }).deps.emit({
+      runtime._internals().deps.emit({
         type: "elicitation_prompt",
         server_id: event.server_id,
         prompt_id: event.prompt_id,
