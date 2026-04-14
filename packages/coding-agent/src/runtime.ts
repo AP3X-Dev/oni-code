@@ -1236,6 +1236,7 @@ export class AgentRuntime {
     // (HTTP `SessionPool.release()` path). Process-exit cleanup is belt-
     // and-suspenders via the module-level shutdown registry.
     this._subagents.clear();
+    this._completedSubagents.clear();
     this._resumableSubagents.clear();
     this._scratchpads.clear();
     this._coordinators.clear();
@@ -2018,6 +2019,22 @@ export class AgentRuntime {
   }
 
   /**
+   * #19 — bounded log of terminal subagent handles. See
+   * `RuntimeInternals.completedSubagents` in `runtime-internals.ts`
+   * for the contract. Insertion order mirrors terminal-transition order
+   * so eviction drops the oldest first.
+   */
+  private readonly _completedSubagents: Map<
+    string,
+    import("./subagent/handle.js").SubagentHandleRuntime
+  > = new Map();
+
+  /** #19 — read-only view of evicted terminal handles. */
+  get completedSubagents(): ReadonlyMap<string, import("./subagent/handle.js").SubagentHandleRuntime> {
+    return this._completedSubagents;
+  }
+
+  /**
    * S12b — orphan `subagent_spawn` entries discovered on
    * construction / `setThreadId`. Populated by `_scanForResumableSubagents`;
    * consumed by `resumeSubagent`. Not merged into `_subagents` until the
@@ -2186,7 +2203,12 @@ export class AgentRuntime {
    */
   async abortSubagent(subagent_id: string, reason?: string): Promise<boolean> {
     const handle = this._subagents.get(subagent_id);
-    if (!handle) return false;
+    if (!handle) {
+      // #19 — idempotent ack for already-terminal handles; caller
+      // sees "yes, this id reached abort semantics" rather than
+      // "unknown id". Non-terminal ids still return false.
+      return this._completedSubagents.has(subagent_id);
+    }
     try {
       handle.runtime.abort();
     } catch {
@@ -2563,6 +2585,7 @@ export class AgentRuntime {
     return {
       deps: this.deps,
       subagents: this._subagents,
+      completedSubagents: this._completedSubagents,
       resumableSubagents: this._resumableSubagents,
       isAborted: this._isAborted,
       agentId: this._agentId,
@@ -2588,6 +2611,30 @@ export class AgentRuntime {
       },
       dropSubagent: (id) => {
         this._subagents.delete(id);
+      },
+      moveToCompleted: (id) => {
+        const handle = this._subagents.get(id);
+        if (!handle) return;
+        const status = handle.meta.status;
+        if (status !== "completed" && status !== "failed" && status !== "aborted") return;
+        this._subagents.delete(id);
+        // Idempotent — if somehow already logged, re-insert at tail so
+        // the most recent terminal moves to "newest" in eviction order.
+        if (this._completedSubagents.has(id)) this._completedSubagents.delete(id);
+        this._completedSubagents.set(id, handle);
+        const cap = this.deps.settings?.subagent?.completed_log_size ?? 200;
+        if (cap <= 0) {
+          this._completedSubagents.clear();
+          return;
+        }
+        while (this._completedSubagents.size > cap) {
+          const oldest = this._completedSubagents.keys().next().value;
+          if (oldest === undefined) break;
+          this._completedSubagents.delete(oldest);
+        }
+      },
+      dropCompleted: (id) => {
+        this._completedSubagents.delete(id);
       },
       registerResumable: (slot) => {
         this._resumableSubagents.set(slot.subagent_id, slot);

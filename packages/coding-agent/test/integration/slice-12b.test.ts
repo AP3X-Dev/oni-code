@@ -348,10 +348,9 @@ const hasGitBinary = hasGit();
       parent2.subagents.get(subId!)!.meta.subagent_thread_id,
     );
     fake2.settleNext({ status: "completed", summary: "resumed" });
-    await waitUntil(
-      () => parent2.subagents.get(subId!)!.meta.status === "completed",
-    );
-    expect(parent2.subagents.get(subId!)!.meta.status).toBe("completed");
+    // #19 — terminal handle moves to completed-log.
+    await waitUntil(() => parent2.completedSubagents.has(subId!));
+    expect(parent2.completedSubagents.get(subId!)!.meta.status).toBe("completed");
     await parent2.destroy();
   });
 

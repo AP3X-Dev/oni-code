@@ -255,6 +255,7 @@ See `SubagentSettings` in `src/types.ts`.
 | `subagent.strip_tools_by_default` | `string[]` | `["SpawnSubagent", "SendMessage", "ListSubagents", "PruneSubagent", "Swarm", "StartCoordinator", "EnterPlanMode", "ExitPlanMode"]` | Tools removed from children unless the caller opts in via `tool_allowlist`. |
 | `subagent.worktree_base_path` | `string` | `".oni/worktrees"` | Isolation mode base path. |
 | `subagent.worktree_auto_prune_on_merge` | `boolean` | `false` | Reserved. |
+| `subagent.completed_log_size` | `number` | `200` | Opt #19 — max terminal subagent handles retained after they leave the live `_subagents` map. Preserves `list_subagents`/`wait_subagent` reads for terminal ids. Oldest evicted first; `0` disables retention. |
 
 ---
 

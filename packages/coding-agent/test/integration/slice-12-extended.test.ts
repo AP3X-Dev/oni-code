@@ -441,11 +441,12 @@ describe("S12-extended N=3 integration (T8e — gate)", () => {
     // SC 12 — abort the middle subagent; sub AND sub-sub should transition.
     const acked = await ctx.parent.abortSubagent(subResult.subagent_id, "cascade_test");
     expect(acked).toBe(true);
-    // Sub's terminal status is set by runtime.abortSubagent → markTerminal.
-    await waitUntil(
-      () => ctx.parent.subagents.get(subResult.subagent_id)?.meta.status === "aborted",
-    );
-    expect(ctx.parent.subagents.get(subResult.subagent_id)!.meta.status).toBe("aborted");
+    // #19 — terminal handle moves to completed-log after markTerminal.
+    const getHandle = () =>
+      ctx.parent.subagents.get(subResult.subagent_id)
+      ?? ctx.parent.completedSubagents.get(subResult.subagent_id);
+    await waitUntil(() => getHandle()?.meta.status === "aborted");
+    expect(getHandle()?.meta.status).toBe("aborted");
 
     // SessionEntry on parent's thread records the abort.
     const parentEntries = ctx.store.entries(ctx.threadId);
@@ -454,7 +455,7 @@ describe("S12-extended N=3 integration (T8e — gate)", () => {
     // Sub's own thread should also have a subagent_aborted entry (its own
     // child — the sub-sub — cascaded when sub's abort walked its lineage).
     // We look up the sub's thread id via the handle.
-    const subThreadId = ctx.parent.subagents.get(subResult.subagent_id)!.meta.subagent_thread_id;
+    const subThreadId = getHandle()!.meta.subagent_thread_id;
     const subEntries = ctx.store.entries(subThreadId);
     // Either a direct subagent_aborted entry OR a subagent_end entry
     // referencing the sub-sub id (both are acceptable — the sub marked its

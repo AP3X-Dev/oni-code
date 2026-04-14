@@ -122,7 +122,7 @@ describe("Opt-8 Item #4 — AgentRuntime.destroy() clears handle Maps", () => {
   beforeEach(async () => { ctx = await buildParent(); });
   afterEach(async () => { await ctx.cleanup(); });
 
-  it("terminal subagent handle is retained until destroy() — confirms pre-fix leak window", async () => {
+  it("terminal subagent evicts from live Map into completed-log (#19)", async () => {
     const spawnP = ctx.runtime.spawnSubagent({
       prompt: "probe",
       execution_mode: "sync",
@@ -133,13 +133,17 @@ describe("Opt-8 Item #4 — AgentRuntime.destroy() clears handle Maps", () => {
     ctx.fake.settle({ status: "completed", summary: "ok" });
     const result = await spawnP;
     expect(result.status).toBe("completed");
-    // Current behaviour (intentional for list_subagents semantics): the
-    // handle survives past terminal transition. This test locks in that
-    // contract so a future per-terminal drop doesn't silently break it.
-    expect(ctx.runtime.subagents.size).toBe(1);
+    // #19 — terminal handles leave the live Map but survive in the
+    // bounded completed-log so list_subagents / wait_subagent still
+    // resolve for the id.
+    expect(ctx.runtime.subagents.size).toBe(0);
+    expect(ctx.runtime.completedSubagents.size).toBe(1);
+    const handles = ctx.runtime.listSubagents();
+    expect(handles).toHaveLength(1);
+    expect(handles[0]?.status).toBe("completed");
   });
 
-  it("destroy() clears _subagents after a completed subagent", async () => {
+  it("destroy() clears completed-log after a completed subagent (#19)", async () => {
     const spawnP = ctx.runtime.spawnSubagent({
       prompt: "probe",
       execution_mode: "sync",
@@ -148,9 +152,12 @@ describe("Opt-8 Item #4 — AgentRuntime.destroy() clears handle Maps", () => {
     await waitForSubagent(ctx);
     ctx.fake.settle({ status: "completed" });
     await spawnP;
-    expect(ctx.runtime.subagents.size).toBe(1);
+    // #19 — live Map is empty post-terminal; completed-log carries the handle.
+    expect(ctx.runtime.subagents.size).toBe(0);
+    expect(ctx.runtime.completedSubagents.size).toBe(1);
     await ctx.runtime.destroy();
     expect(ctx.runtime.subagents.size).toBe(0);
+    expect(ctx.runtime.completedSubagents.size).toBe(0);
   });
 
   it("destroy() clears _subagents even when subagent is still running", async () => {

@@ -70,6 +70,15 @@ export interface RuntimeDepsView {
 export interface RuntimeInternals {
   readonly deps: RuntimeDepsView;
   readonly subagents: ReadonlyMap<string, SubagentHandleRuntime>;
+  /**
+   * #19 — bounded log of handles that have transitioned to a terminal
+   * status and been evicted from `subagents`. Insertion-ordered; size
+   * capped by `settings.subagent.completed_log_size`. `listSubagents`,
+   * `waitSubagent`, `sendMessageToSubagent`, and `pruneSubagent` consult
+   * this map in addition to `subagents` so post-terminal reads preserve
+   * the pre-#19 observable contract.
+   */
+  readonly completedSubagents: ReadonlyMap<string, SubagentHandleRuntime>;
   readonly resumableSubagents: ReadonlyMap<string, ResumableSubagentSlot>;
   readonly isAborted: boolean;
   readonly agentId: string;
@@ -91,6 +100,14 @@ export interface RuntimeInternals {
 export interface RuntimeInternalsMut {
   registerSubagent(handle: SubagentHandleRuntime): void;
   dropSubagent(subagent_id: string): void;
+  /**
+   * #19 — move a terminal handle out of `subagents` and into
+   * `completedSubagents`. If the completed log is at cap, the oldest
+   * entry is evicted. No-op when the id is unknown or still live/non-terminal.
+   */
+  moveToCompleted(subagent_id: string): void;
+  /** #19 — drop a handle from `completedSubagents`. Used by `pruneSubagent`. */
+  dropCompleted(subagent_id: string): void;
   registerResumable(slot: ResumableSubagentSlot): void;
   dropResumable(subagent_id: string): void;
   setCoordinatorBrief(brief: string | null): void;

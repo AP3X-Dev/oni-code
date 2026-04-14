@@ -806,6 +806,15 @@ export interface SubagentSettings {
   worktree_base_path: string;
   /** Reserved for S13 merge-semantics slice; default false. */
   worktree_auto_prune_on_merge: boolean;
+  /**
+   * #19 — max number of terminal subagent handles kept in-memory after
+   * they leave the live `_subagents` map. Beyond this cap, oldest entries
+   * are evicted (insertion order). Bounds the memory footprint of a
+   * long-running runtime that spawns many short-lived subagents while
+   * preserving the `list_subagents` / `get_subagent` / `wait_subagent`
+   * observable contract. Default 200.
+   */
+  completed_log_size: number;
 }
 
 // ---------------------------------------------------------------------------

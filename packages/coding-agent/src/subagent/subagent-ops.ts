@@ -144,6 +144,10 @@ export async function resumeSubagent(
     for (const fn of h.cleanup) {
       try { await fn(); } catch { /* */ }
     }
+    // #19 — evict from live `_subagents` into the bounded completed-log
+    // once cleanup has drained. Post-terminal reads (list/wait/prune)
+    // fall back to the log; live Map carries only non-terminal handles.
+    mut.moveToCompleted(slot.subagent_id);
     terminalResolve?.({
       status,
       ...(halt_reason !== undefined ? { halt_reason } : {}),
@@ -467,6 +471,9 @@ export async function spawnSubagent(
         /* best-effort */
       }
     }
+    // #19 — evict from live `_subagents` into the bounded completed-log.
+    // See the resume-path markTerminalFn for the contract note.
+    mut.moveToCompleted(ids.subagent_id);
     terminalResolve?.({ status, ...(halt_reason !== undefined ? { halt_reason } : {}), ...(summary !== undefined ? { summary } : {}) });
   };
 
@@ -639,6 +646,16 @@ export async function sendMessageToSubagent(
   timed_out: boolean;
 }> {
   const internals = runtime._internals();
+  // #19 — if the id lives in the completed-log, it's terminal. Surface
+  // ESUBAGENT_TERMINAL (same as the in-map terminal check below) rather
+  // than ESUBAGENT_NOT_FOUND so callers can distinguish "never existed"
+  // from "too late to send".
+  if (!internals.subagents.has(args.subagent_id) && internals.completedSubagents.has(args.subagent_id)) {
+    const term = internals.completedSubagents.get(args.subagent_id)!;
+    throw new Error(
+      `ESUBAGENT_TERMINAL: subagent ${args.subagent_id} is "${term.meta.status}"; cannot send message`,
+    );
+  }
   const handle = internals.subagents.get(args.subagent_id);
   if (!handle) {
     throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
@@ -757,7 +774,12 @@ export async function waitSubagent(
   status: SubagentStatus;
   halt_reason?: string;
 }> {
-  const handle = runtime._internals().subagents.get(args.subagent_id);
+  const internals = runtime._internals();
+  // #19 — live handle first; fall back to completed-log so post-terminal
+  // waits still return the final status instead of ESUBAGENT_NOT_FOUND.
+  const handle =
+    internals.subagents.get(args.subagent_id)
+    ?? internals.completedSubagents.get(args.subagent_id);
   if (!handle) {
     throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
   }
@@ -816,10 +838,11 @@ export function listSubagents(
   const scope = args?.scope ?? "direct";
   const internals = runtime._internals();
   if (scope === "direct") {
+    // #19 — live + completed-log union. Live handles are non-terminal;
+    // completed-log carries terminal handles evicted from the live Map.
     const out: SubagentHandle[] = [];
-    for (const h of internals.subagents.values()) {
-      out.push({ ...h.meta });
-    }
+    for (const h of internals.subagents.values()) out.push({ ...h.meta });
+    for (const h of internals.completedSubagents.values()) out.push({ ...h.meta });
     return out.sort((a, b) =>
       a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : 0,
     );
@@ -837,9 +860,17 @@ export function listSubagents(
   for (const h of internals.subagents.values()) {
     byId.set(h.meta.subagent_id, { ...h.meta });
   }
+  // #19 — terminal handles live in completed-log now; seed lineage from
+  // there too so we skip re-reconstruction via SessionStore.
+  for (const h of internals.completedSubagents.values()) {
+    if (!byId.has(h.meta.subagent_id)) byId.set(h.meta.subagent_id, { ...h.meta });
+  }
   const threadsToScan = new Set<string>();
   threadsToScan.add(internals.activeThreadId);
   for (const h of internals.subagents.values()) {
+    threadsToScan.add(h.meta.subagent_thread_id);
+  }
+  for (const h of internals.completedSubagents.values()) {
     threadsToScan.add(h.meta.subagent_thread_id);
   }
   const needed = new Set(descendants.filter((id) => !byId.has(id)));
@@ -915,7 +946,13 @@ export async function pruneSubagent(
   args: { subagent_id: string; remove_worktree?: boolean },
 ): Promise<{ subagent_id: string; pruned: boolean; worktree_removed?: boolean }> {
   const internals = runtime._internals();
-  const handle = internals.subagents.get(args.subagent_id);
+  // #19 — terminal handles now live in `completedSubagents`, not the
+  // live Map. Look there first; fall back to the live Map so a caller
+  // that pre-dates eviction still gets the old ESUBAGENT_NON_TERMINAL
+  // error path for a live handle.
+  const completedHandle = internals.completedSubagents.get(args.subagent_id);
+  const liveHandle = completedHandle ? undefined : internals.subagents.get(args.subagent_id);
+  const handle = completedHandle ?? liveHandle;
   if (!handle) {
     throw new Error(`ESUBAGENT_NOT_FOUND: no subagent with id ${args.subagent_id}`);
   }
@@ -941,7 +978,12 @@ export async function pruneSubagent(
       throw e;
     }
   }
-  runtime._internalsMut().dropSubagent(args.subagent_id);
+  // #19 — drop from whichever Map hosts the handle.
+  if (completedHandle) {
+    runtime._internalsMut().dropCompleted(args.subagent_id);
+  } else {
+    runtime._internalsMut().dropSubagent(args.subagent_id);
+  }
   internals.deps.emit({
     type: "subagent_pruned",
     subagent_id: handle.meta.subagent_id,

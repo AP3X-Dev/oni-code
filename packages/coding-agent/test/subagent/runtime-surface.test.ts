@@ -247,14 +247,19 @@ describe("AgentRuntime subagent surface (S12-minimal T6m)", () => {
     expect(result.status).toBe("running");
     // Settle the factory → runtime should transition the handle.
     ctx.fake.settleNext({ status: "completed", summary: "done" });
-    // Poll for terminal status.
+    // #19 — terminal handle moves to completed-log. Poll either Map.
     const deadline = Date.now() + 2_000;
     while (Date.now() < deadline) {
-      const h = ctx.runtime.subagents.get(result.subagent_id);
+      const h =
+        ctx.runtime.subagents.get(result.subagent_id)
+        ?? ctx.runtime.completedSubagents.get(result.subagent_id);
       if (h?.meta.status === "completed") break;
       await new Promise((r) => setTimeout(r, 10));
     }
-    expect(ctx.runtime.subagents.get(result.subagent_id)!.meta.status).toBe("completed");
+    const finalHandle =
+      ctx.runtime.subagents.get(result.subagent_id)
+      ?? ctx.runtime.completedSubagents.get(result.subagent_id);
+    expect(finalHandle?.meta.status).toBe("completed");
     expect(ctx.emitted.find((e) => e.type === "subagent_end")).toBeDefined();
   });
 
@@ -287,7 +292,11 @@ describe("AgentRuntime subagent surface (S12-minimal T6m)", () => {
     expect(aborted).toBe(true);
     const result = await spawnPromise;
     expect(result.status).toBe("aborted");
-    expect(ctx.runtime.subagents.get(subagentId!)!.meta.status).toBe("aborted");
+    // #19 — terminal handle moves to completed-log after abort.
+    const aHandle =
+      ctx.runtime.subagents.get(subagentId!)
+      ?? ctx.runtime.completedSubagents.get(subagentId!);
+    expect(aHandle?.meta.status).toBe("aborted");
 
     // abort_subagent on a stranger returns false.
     const strangerAborted = await ctx.runtime.abortSubagent("does-not-exist");

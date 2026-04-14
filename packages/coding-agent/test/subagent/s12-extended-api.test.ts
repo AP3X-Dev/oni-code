@@ -231,7 +231,8 @@ describe("S12-extended runtime surface (T2e..T6e)", () => {
     const [subId] = [...ctx.runtime.subagents.keys()];
     // Settle the subagent — status becomes completed.
     ctx.fake.settleNext({ status: "completed" });
-    await waitUntil(() => ctx.runtime.subagents.get(subId!)!.meta.status === "completed");
+    // #19 — terminal handle moves to completed-log; poll there.
+    await waitUntil(() => ctx.runtime.completedSubagents.has(subId!));
     await expect(
       ctx.runtime.sendMessageToSubagent({ subagent_id: subId!, message: "too late" }),
     ).rejects.toThrow(/ESUBAGENT_TERMINAL/);
@@ -304,10 +305,12 @@ describe("S12-extended runtime surface (T2e..T6e)", () => {
     });
     const [subId] = [...ctx.runtime.subagents.keys()];
     ctx.fake.settleNext({ status: "completed" });
-    await waitUntil(() => ctx.runtime.subagents.get(subId!)!.meta.status === "completed");
+    // #19 — terminal handle moves to completed-log; poll there.
+    await waitUntil(() => ctx.runtime.completedSubagents.has(subId!));
     const r = await ctx.runtime.pruneSubagent({ subagent_id: subId! });
     expect(r.pruned).toBe(true);
     expect(ctx.runtime.subagents.has(subId!)).toBe(false);
+    expect(ctx.runtime.completedSubagents.has(subId!)).toBe(false);
     expect(ctx.emitted.find((e) => e.type === "subagent_pruned")).toBeDefined();
   });
 

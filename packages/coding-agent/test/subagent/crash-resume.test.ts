@@ -217,8 +217,10 @@ describe("S12b T2b crash-resume reconstruction", () => {
     expect(fake2.requests[0]!.subagent_id).toBe(subId);
     // Drive terminal.
     fake2.settleNext({ status: "completed", summary: "resumed ok" });
-    await waitUntil(() => parent2.subagents.get(subId!)!.meta.status === "completed");
-    expect(parent2.subagents.get(subId!)!.meta.status).toBe("completed");
+    // #19 — terminal handle moves to completed-log after the resume
+    // runtime transitions to completed.
+    await waitUntil(() => parent2.completedSubagents.has(subId!));
+    expect(parent2.completedSubagents.get(subId!)!.meta.status).toBe("completed");
     await parent2.destroy();
   });
 

@@ -221,6 +221,7 @@ export function defaultSettings(): Settings {
       ],
       worktree_base_path: ".oni/worktrees",
       worktree_auto_prune_on_merge: false,
+      completed_log_size: 200,
     },
 
     // S13 — multi-topology swarm defaults. `default_timeout_ms` matches
