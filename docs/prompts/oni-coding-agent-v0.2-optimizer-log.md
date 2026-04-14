@@ -6,9 +6,9 @@
 - **Base commit:** `e1d33e6 refactor(subagent): T4d — extract resumeSubagent to subagent-ops.ts`
 - **Predecessor loop:** `oni-coding-agent-optimizer.md` + `-log.md` (v0.1.1, 17 sessions, terminal state 2026-04-12)
 - **Total backlog items:** 18 (12 initial + 6 external-review findings merged 2026-04-13)
-- **Completed:** 4 (session 1: Items #1 + #2 with MaxListeners discovery fix; session 2: Item #13; session 3: Item #17)
+- **Completed:** 5 (session 1: Items #1 + #2 with MaxListeners discovery fix; session 2: Item #13; session 3: Item #17; session 4: Item #16)
 - **Discovered during optimization:** 1 (MaxListenersExceededWarning under vitest load — fixed in session 1)
-- **Next item:** #16 — HTTP ring buffer + multi-worker readiness doc (bounded localised fix; session-sized).
+- **Next item:** #18 — Explicit + cached credential shell resolution (`!shell-cmd` at `providers.ts:69`, resolver at `drivers/dispatch.ts:195`). Session-sized hardening fix.
 
 **Baseline captured 2026-04-13 (post-runtime-internals refactor, pre-optimizer):**
 - Tests: 1346 pass, 4 conditional skips (git/bash/Windows-platform gates), 1 known flake class (S04 Windows-fs contention, rule 8).
@@ -38,7 +38,7 @@
 | 13 | 5 External | Bootstrap dedup beyond `buildAgentStack` (print/rpc duplication) | High | DONE (session 2) |
 | 14 | 5 External | Extract AgentRuntime services — retire `_internals()` escape hatch | High (multi-session) | Pending |
 | 15 | 5 External | SQLite hot-path async journal + materialized active-state | High | Pending |
-| 16 | 5 External | HTTP transport — ring buffer + multi-worker readiness doc | Medium | Pending |
+| 16 | 5 External | HTTP transport — ring buffer + multi-worker readiness doc | Medium | DONE (session 4) |
 | 17 | 5 External | Background-task waiter API — retire 50 ms polling | Medium | DONE (session 3) |
 | 18 | 5 External | Explicit + cached credential shell resolution | Medium | Pending |
 
@@ -49,7 +49,8 @@
 | 1 | Clear `const self = this` lint error at runtime.ts:2503 | 2026-04-13 | 1 | _pending_ | Replaced `const self = this` alias with direct `this` in arrow functions inside `_internals()`. Zero shape change; ESLint `no-this-alias` satisfied. |
 | 2 | Clear 5 surviving lint warnings | 2026-04-13 | 1 | 0527062 | Removed unused `McpServerInfo` import from stdio-client.ts (line 41 re-export was independent). Deleted 4 stale `eslint-disable-next-line` directives in slice-12-extended / slice-12b / worktree / monitor-tool tests. Lint: 0 errors, 0 warnings. |
 | 13 | Bootstrap dedup beyond `buildAgentStack` | 2026-04-13 | 2 | 8b9e261 | Extracted `setup/bootstrap-session.ts` (prep commit 3763e4f) with `bootstrapSession()` + 5 helper re-exports. Wired into main.ts: runPrintTurn setup prefix collapsed from 85 lines to a single `bootstrapSession(...)` destructure; runRpcTurn setup prefix collapsed from 100 lines. main.ts: 910 → 668 LOC (-242, -27%). ExitCode/MainIO/RunDeps moved to bootstrap-session.ts and re-exported from main.ts for back-compat. All 1346 tests pass unchanged — behaviour identity preserved. |
-| 17 | Background-task waiter API — retire 50 ms polling | 2026-04-13 | 3 | _pending_ | Added `waitFor(task_id, {sinceSeq?, timeout_ms?, signal?})` on BackgroundBashRegistry. Implementation: per-entry `wakers: Set<() => void>` invoked from onChunk + finalize after `task.output_seq`/`task.state` update; waitFor adds its own waker that self-resolves when `output_seq > sinceSeq` or state leaves `running`; timeout + AbortSignal both supported; cleanup removes the waker + timer + abort listener. Fast path returns `{reason:"immediate"}` when condition already met at call time. Swapped the two 50 ms poll loops in `src/tools/background-tasks.ts:164` and `src/modes/rpc-wire.ts:442` for `waitFor()` + one refresh read. No `setInterval`/`setTimeout(..., 50)` survives in either file. 12 registry tests + 8 monitor-tool tests + 4 slice-17 integration tests all pass unchanged — behaviour identity preserved; latency now bounded by the registry's event synchrony instead of the 50 ms poll cadence. |
+| 17 | Background-task waiter API — retire 50 ms polling | 2026-04-13 | 3 | 18d486e | Added `waitFor(task_id, {sinceSeq?, timeout_ms?, signal?})` on BackgroundBashRegistry. Implementation: per-entry `wakers: Set<() => void>` invoked from onChunk + finalize after `task.output_seq`/`task.state` update; waitFor adds its own waker that self-resolves when `output_seq > sinceSeq` or state leaves `running`; timeout + AbortSignal both supported; cleanup removes the waker + timer + abort listener. Fast path returns `{reason:"immediate"}` when condition already met at call time. Swapped the two 50 ms poll loops in `src/tools/background-tasks.ts:164` and `src/modes/rpc-wire.ts:442` for `waitFor()` + one refresh read. No `setInterval`/`setTimeout(..., 50)` survives in either file. 12 registry tests + 8 monitor-tool tests + 4 slice-17 integration tests all pass unchanged — behaviour identity preserved; latency now bounded by the registry's event synchrony instead of the 50 ms poll cadence. |
+| 16 | HTTP transport — ring buffer + multi-worker readiness doc | 2026-04-13 | 4 | _pending_ | Replaced `Array.splice(0, length - bufferSize)` overflow churn in `src/http/session-pool.ts:106` with a fixed-capacity ring buffer (`ring` array + `ringHead` wrap index + `ringCount` filled-slot counter). Append is constant-time regardless of buffer state; `bufferedEvents()` walks the ring in FIFO order. Consumer API unchanged — every existing session-pool caller continues to see chronological event order. Added 4 ring-buffer tests (FIFO across wraps, partial-fill tail semantics, snapshot independence, 10k-overflow constant-time guard). Added `docs/ARCHITECTURE.md` at repo root: documents HTTP single-process ownership model, lists the multi-worker migration boundary (session ownership, rate limits, event fan-out, replay buffer, API keys), marks that layer as v0.3 candidate. Test count 1346 → 1350. |
 
 ## Discovered Items (appended during Mode B)
 
@@ -103,6 +104,21 @@
   - AbortSignal path resolves with `reason: "aborted"` + the current task state, matching the reason-union exhaustiveness shape so consumers can pattern-match.
   - Did NOT add a regression test for the latency delta (e.g., "chunk arrives → waitFor returns within 5ms"). The S17 integration test already gates the end-to-end semantics; adding a wall-clock assertion would introduce a flake class under CI load. The behaviour proof is: waitFor is entirely event-driven (no setTimeout polling inside the resolver), so latency is bounded by the registry's event synchrony rather than the 50 ms poll cadence.
 - **Next session starts at:** Item #16 (HTTP ring buffer + multi-worker readiness doc). Picked over #14 (multi-session deep refactor) and #15 (SQLite async journal — deep perf work). #16 is bounded: replace `Array.splice()` overflow churn in `src/http/session-pool.ts:106` with a fixed ring buffer (same consumer API, constant-time eviction), plus a short `docs/ARCHITECTURE.md` note on the multi-worker boundary. Session-sized.
+
+### Session 4 — 2026-04-13
+- **Commit:** _pending at session close_ `opt(4): HTTP ring buffer + multi-worker readiness doc`.
+- **Backlog item:** #16 (HTTP transport — ring buffer + multi-worker readiness doc) — COMPLETED.
+- **Mode B discoveries:** 0.
+- **Discovery fixes:** 0.
+- **New backlog items:** 0.
+- **Test results:** 1350 pass (+4 from baseline 1346) · 1 skip · 0 fail · typecheck/build/lint clean. The 4 new tests are ring-buffer invariants: FIFO across wrap-around, partial-fill tail semantics, snapshot independence, 10k-overflow constant-time guard (<250 ms ceiling; typical <20 ms).
+- **Files touched:** `packages/coding-agent/src/http/session-pool.ts` (ring implementation), `packages/coding-agent/test/http/session-pool.test.ts` (+4 tests), `docs/ARCHITECTURE.md` (new).
+- **Design notes:**
+  - Ring = fixed-length `Array<PooledEvent | undefined>` + `ringHead` (next write index, wraps at bufferSize) + `ringCount` (0..bufferSize). Append: `ring[head] = e; head = (head+1) % size; count = min(count+1, size)`. Overflow is transparent — the next write silently overwrites the oldest slot because `ringHead` has already wrapped to point at it. No copy, no splice, O(1).
+  - `bufferedEvents()` walks from `(head - count + size) % size` for `count` steps, producing a standalone array (snapshot independence is a public invariant — assertions added to the test).
+  - Chose `(PooledEvent | undefined)[]` over a sparser typed array because the buffer frequently starts partially filled and TS's stricter checks wouldn't catch a mis-index any better than a type assertion does. The `as PooledEvent` cast in the read path is load-bearing and safe because `ringCount` tracks filled slots precisely.
+  - Did NOT build the shared-store layer (session ownership/rate-limits/fan-out/replay). That was explicitly scope-contained. `docs/ARCHITECTURE.md` documents the boundary so the v0.3 planner doesn't have to spelunk.
+- **Next session starts at:** Item #18 (Explicit + cached credential shell resolution). Bounded hardening fix at `src/providers.ts:69` + `src/drivers/dispatch.ts:195`: add a named helper + per-process cache + opt-in settings flag + `EPROVIDERS_SHELL_DISABLED` error class. Picked over #14/#15 (multi-session), the [verify] block (#3–#6 — each needs investigation first and accepts of fix risk + measurement), and #9/#10/#11 (docs — lower impact, better batched).
 
 ## Notes for the agent taking Session 1
 

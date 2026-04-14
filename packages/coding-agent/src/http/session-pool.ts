@@ -32,10 +32,22 @@ export interface SessionPoolOpts {
   bufferSize?: number;
 }
 
+/**
+ * Fixed-capacity ring buffer for the per-session event tail. Constant-
+ * time append + overflow eviction (no `Array.splice(0, N)` copies on
+ * every overflow, which was the Apr-2026 external reviewer's finding
+ * #2 when pushed under high event volume). Consumer API stays in
+ * chronological order via `snapshot()`.
+ */
 interface PoolEntry<R extends PoolRuntimeLike> {
   id: string;
   runtime: R;
-  buffer: PooledEvent[];
+  /** Backing array, fixed length = bufferSize. Unused slots stay `undefined`. */
+  ring: (PooledEvent | undefined)[];
+  /** Next write index in `ring`. Wraps at bufferSize. */
+  ringHead: number;
+  /** Filled slots, 0..bufferSize. Once full, stays at bufferSize. */
+  ringCount: number;
   subscribers: Set<EventSubscriber>;
   /** Monotonic counter bumped on each touch for LRU ordering. */
   lastTouched: number;
@@ -90,7 +102,9 @@ export class SessionPool<R extends PoolRuntimeLike> {
     const entry: PoolEntry<R> = {
       id,
       runtime,
-      buffer: [],
+      ring: new Array<PooledEvent | undefined>(this.bufferSize),
+      ringHead: 0,
+      ringCount: 0,
       subscribers: new Set(),
       lastTouched: ++this.tick,
     };
@@ -106,10 +120,12 @@ export class SessionPool<R extends PoolRuntimeLike> {
   emit(id: string, event: PooledEvent): void {
     const e = this.entries.get(id);
     if (!e) return;
-    e.buffer.push(event);
-    if (e.buffer.length > this.bufferSize) {
-      e.buffer.splice(0, e.buffer.length - this.bufferSize);
-    }
+    // Ring-buffer append: constant time regardless of buffer state.
+    // When the ring is full, the oldest slot is transparently overwritten
+    // because `ringHead` has wrapped to point at it — no copy/splice needed.
+    e.ring[e.ringHead] = event;
+    e.ringHead = (e.ringHead + 1) % this.bufferSize;
+    if (e.ringCount < this.bufferSize) e.ringCount++;
     for (const sub of e.subscribers) {
       try {
         sub(event);
@@ -134,7 +150,15 @@ export class SessionPool<R extends PoolRuntimeLike> {
 
   bufferedEvents(id: string): PooledEvent[] {
     const e = this.entries.get(id);
-    return e ? e.buffer.slice() : [];
+    if (!e || e.ringCount === 0) return [];
+    // Walk the ring in FIFO order: oldest sits at
+    // (head - count + size) % size; newest at (head - 1 + size) % size.
+    const out: PooledEvent[] = new Array(e.ringCount);
+    const start = (e.ringHead - e.ringCount + this.bufferSize) % this.bufferSize;
+    for (let i = 0; i < e.ringCount; i++) {
+      out[i] = e.ring[(start + i) % this.bufferSize] as PooledEvent;
+    }
+    return out;
   }
 
   subscriberCount(id: string): number {
