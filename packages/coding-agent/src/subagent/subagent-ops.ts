@@ -11,10 +11,428 @@
 
 import type { AgentRuntime } from "../runtime.js";
 import type {
+  Settings,
+  SpawnSubagentArgs,
   SubagentExecutionMode,
   SubagentHandle,
   SubagentStatus,
 } from "../types.js";
+
+/**
+ * S12-minimal — spawn a subagent under this runtime. Validates caps,
+ * permission narrowing, and tool allowlist subset; persists
+ * `thread_create` + `subagent_spawn` SessionEntries; delegates
+ * runtime construction to the injected `subagentFactory`; in sync
+ * mode awaits the subagent's terminal transition and returns a
+ * completion report.
+ *
+ * Errors throw with stable codes: EPERMISSION_ESCALATION,
+ * EAGENT_TOOLS_ESCALATION, ESUBAGENT_CAP, ESUBAGENT_DEPTH,
+ * ESUBAGENT_NOT_WIRED, ENOT_IMPLEMENTED_YET (async/worktree),
+ * EHOOK_BLOCKED (SubagentStart veto).
+ */
+export async function spawnSubagent(
+  runtime: AgentRuntime,
+  args: SpawnSubagentArgs,
+): Promise<{
+  subagent_id: string;
+  subagent_thread_id: string;
+  status: "completed" | "failed" | "aborted" | "running" | "backgrounded";
+  halt_reason?: string;
+  summary?: string;
+}> {
+  const {
+    buildHandleMeta,
+    buildSubagentSettings,
+    computeDefaultAllowlist,
+    newSpawnIds,
+    validateCaps,
+    validateExecutionMode,
+    validatePermissionNarrowing,
+    validateToolAllowlist,
+  } = await import("./spawn.js");
+  const { createEventBridge } = await import("./event-bridge.js");
+
+  const internals = runtime._internals();
+  const mut = runtime._internalsMut();
+  if (!internals.deps.subagentFactory) {
+    throw new Error("ESUBAGENT_NOT_WIRED: runtime.spawnSubagent requires a subagentFactory dep");
+  }
+  const settings = internals.deps.settings;
+  const subSettings = settings?.subagent;
+  if (!subSettings || subSettings.enabled === false) {
+    throw new Error("ESUBAGENT_DISABLED: settings.subagent.enabled is false");
+  }
+
+  // --- 1. Execution mode gate (sync / async / worktree). --------------
+  const execMode = validateExecutionMode(args.execution_mode);
+  if (execMode === "worktree" && !args.worktree_path) {
+    throw new Error(
+      'EWORKTREE_PATH_REQUIRED: execution_mode "worktree" requires a worktree_path',
+    );
+  }
+
+  // --- 2. Permission narrowing on mode override. ----------------------
+  const parentMode = internals.deps.permissionManager?.getMode()
+    ?? settings?.permissions?.mode
+    ?? "interactive";
+  validatePermissionNarrowing(parentMode, args.permission_mode);
+
+  // --- 3. Tool allowlist subset check. --------------------------------
+  const parentTools = internals.deps.listParentTools?.() ?? [];
+  const effectiveParentTools =
+    args.metadata && typeof (args.metadata as Record<string, unknown>).coordinator_id === "string"
+      ? [
+          ...parentTools,
+          "ScratchpadRead",
+          "ScratchpadWrite",
+          "ScratchpadAppend",
+          "ScratchpadDelete",
+        ]
+      : parentTools;
+  validateToolAllowlist(effectiveParentTools, args.tool_allowlist);
+
+  // --- 4. Caps. -------------------------------------------------------
+  const currentLineageDepth = internals.computeCurrentLineageDepth();
+  validateCaps({
+    currentDirectChildren: internals.subagents.size,
+    maxConcurrentDirect: subSettings.max_concurrent_direct,
+    currentLineageDepth,
+    maxLineageDepth: subSettings.max_lineage_depth,
+  });
+
+  // --- 5. SubagentStart hook veto (before any state change). ----------
+  if (internals.deps.hooksEngine) {
+    const payload = {
+      ...internals.buildHookPayload("SubagentStart"),
+      prompt: args.prompt,
+      agent_role: args.agent_role ?? "subagent",
+    };
+    const result = await internals.deps.hooksEngine.run("SubagentStart", payload).catch(() => null);
+    if (result && !result.allowed) {
+      const reason = result.blockers[0]?.reason ?? "blocked";
+      throw new Error(`EHOOK_BLOCKED: SubagentStart veto (${reason})`);
+    }
+  }
+
+  // --- 5b. Worktree creation (S12b). -----------------------------------
+  let resolvedWorktreePath: string | undefined;
+  if (execMode === "worktree") {
+    const wt = await import("./worktree.js");
+    try {
+      resolvedWorktreePath = wt.resolveWorktreePath(
+        runtime.cwd,
+        args.worktree_path!,
+        subSettings.worktree_base_path ?? ".oni/worktrees",
+      );
+      await wt.createWorktree(runtime.cwd, resolvedWorktreePath);
+    } catch (e) {
+      if (e instanceof wt.WorktreeError) {
+        throw new Error(`${e.code}: ${e.message}`);
+      }
+      throw e;
+    }
+  }
+
+  // --- 6. Compute spawn inputs. ---------------------------------------
+  const ids = newSpawnIds();
+  const childSettings = buildSubagentSettings(settings as Settings, args);
+  const effectiveAllowlist = args.tool_allowlist ?? computeDefaultAllowlist(
+    effectiveParentTools,
+    subSettings.strip_tools_by_default ?? [],
+  );
+
+  // --- 7. Persist thread_create + subagent_spawn SessionEntries. ------
+  const sessionStore = internals.deps.sessionStore;
+  if (sessionStore) {
+    try {
+      if (!sessionStore.get(ids.subagent_thread_id)) {
+        sessionStore.create({
+          id: ids.subagent_thread_id,
+          cwd: runtime.cwd,
+          model: "mock",
+        });
+      }
+      sessionStore.appendEntry({
+        thread_id: internals.activeThreadId,
+        parent_id: sessionStore.getLeaf(internals.activeThreadId),
+        kind: "thread_create",
+        payload: {
+          thread_id: ids.subagent_thread_id,
+          parent_thread_id: internals.activeThreadId,
+          agent_id: ids.subagent_id,
+          parent_agent_id: internals.agentId,
+          agent_role: args.agent_role ?? "subagent",
+          created_at: Date.now(),
+        },
+      });
+      sessionStore.appendEntry({
+        thread_id: internals.activeThreadId,
+        parent_id: sessionStore.getLeaf(internals.activeThreadId),
+        kind: "subagent_spawn",
+        payload: {
+          subagent_id: ids.subagent_id,
+          subagent_thread_id: ids.subagent_thread_id,
+          parent_agent_id: internals.agentId,
+          execution_mode: execMode,
+          tool_allowlist: effectiveAllowlist,
+          permission_mode: args.permission_mode ?? parentMode,
+          prompt: args.prompt,
+          ...(resolvedWorktreePath !== undefined ? { worktree_path: resolvedWorktreePath } : {}),
+          ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+          ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
+        },
+      });
+    } catch {
+      /* best-effort — spawn still proceeds */
+    }
+  }
+
+  // --- 8. Build bridge + handle meta. ---------------------------------
+  const turnEndWaiters: Array<() => void> = [];
+  const bridge = createEventBridge({
+    subagent_id: ids.subagent_id,
+    subagent_thread_id: ids.subagent_thread_id,
+    parentEmit: internals.deps.emit,
+    onEvent: (event) => {
+      if ((event as { type?: string }).type === "turn_end") {
+        const waiters = turnEndWaiters.splice(0, turnEndWaiters.length);
+        for (const fn of waiters) {
+          try { fn(); } catch { /* */ }
+        }
+      }
+    },
+  });
+  const meta = buildHandleMeta({
+    subagent_id: ids.subagent_id,
+    subagent_thread_id: ids.subagent_thread_id,
+    parent_agent_id: internals.agentId,
+    parent_thread_id: internals.activeThreadId,
+    agent_role: args.agent_role ?? "subagent",
+    execution_mode: execMode,
+    ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+    ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
+  });
+  if (resolvedWorktreePath !== undefined) meta.worktree_path = resolvedWorktreePath;
+
+  // --- 9. Terminal transition plumbing. --------------------------------
+  let terminalResolve: ((v: { status: "completed" | "failed" | "aborted"; halt_reason?: string; summary?: string }) => void) | null = null;
+  const terminalPromise = new Promise<{
+    status: "completed" | "failed" | "aborted";
+    halt_reason?: string;
+    summary?: string;
+  }>((resolve) => {
+    terminalResolve = resolve;
+  });
+  const markTerminalFn = async (
+    status: "completed" | "failed" | "aborted",
+    halt_reason?: string,
+    summary?: string,
+  ): Promise<void> => {
+    const handleEntry = internals.subagents.get(ids.subagent_id);
+    if (!handleEntry) return;
+    if (
+      handleEntry.meta.status === "completed" ||
+      handleEntry.meta.status === "failed" ||
+      handleEntry.meta.status === "aborted"
+    ) {
+      return;
+    }
+    handleEntry.meta.status = status;
+    handleEntry.meta.last_event_at = new Date().toISOString();
+    if (halt_reason !== undefined) handleEntry.meta.halt_reason = halt_reason;
+    if (summary !== undefined) handleEntry.meta.summary = summary;
+    if (sessionStore) {
+      try {
+        sessionStore.appendEntry({
+          thread_id: internals.activeThreadId,
+          parent_id: sessionStore.getLeaf(internals.activeThreadId),
+          kind: status === "aborted" ? "subagent_aborted" : "subagent_end",
+          payload: {
+            subagent_id: ids.subagent_id,
+            subagent_thread_id: ids.subagent_thread_id,
+            status,
+            ...(halt_reason !== undefined ? { halt_reason } : {}),
+            ...(summary !== undefined ? { summary } : {}),
+            ended_at: Date.now(),
+          },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+    internals.deps.emit({
+      type: status === "aborted" ? "subagent_aborted" : "subagent_end",
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      status,
+      ...(halt_reason !== undefined ? { halt_reason } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+    });
+    if (resolvedWorktreePath !== undefined) {
+      internals.deps.emit({
+        type: "subagent_worktree_finalizable",
+        subagent_id: ids.subagent_id,
+        subagent_thread_id: ids.subagent_thread_id,
+        worktree_path: resolvedWorktreePath,
+        status,
+      });
+    }
+    bridge.detach();
+    for (const fn of handleEntry.cleanup) {
+      try {
+        await fn();
+      } catch {
+        /* best-effort */
+      }
+    }
+    terminalResolve?.({ status, ...(halt_reason !== undefined ? { halt_reason } : {}), ...(summary !== undefined ? { summary } : {}) });
+  };
+
+  // --- 10. Delegate to factory to construct child runtime. ------------
+  const factoryResult = await internals.deps.subagentFactory({
+    subagent_id: ids.subagent_id,
+    subagent_thread_id: ids.subagent_thread_id,
+    parent_agent_id: internals.agentId,
+    parent_thread_id: internals.activeThreadId,
+    agent_role: args.agent_role ?? "subagent",
+    execution_mode: execMode,
+    settings: childSettings,
+    tool_allowlist: [...effectiveAllowlist],
+    permission_rules_patch: args.permission_rules_patch ?? [],
+    permission_mode: args.permission_mode ?? parentMode,
+    prompt: args.prompt,
+    ...(args.system_prompt !== undefined ? { system_prompt: args.system_prompt } : {}),
+    ...(args.model !== undefined ? { model: args.model } : {}),
+    ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+    ...(args.task_id !== undefined ? { task_id: args.task_id } : {}),
+    ...(resolvedWorktreePath !== undefined ? { cwd_override: resolvedWorktreePath } : {}),
+    parentEmit: bridge.subagentEmit,
+    onTerminal: (status, halt_reason, summary) => {
+      void markTerminalFn(status, halt_reason, summary);
+    },
+    timeout_ms: args.timeout_ms ?? subSettings.default_timeout_ms,
+  });
+
+  // --- 11. Register handle. -------------------------------------------
+  mut.registerSubagent({
+    meta,
+    runtime: factoryResult.runtime,
+    cleanup: [factoryResult.cleanup],
+    terminalPromise,
+    markTerminal: markTerminalFn,
+    turnEndWaiters,
+  });
+
+  // S14 — if abort fired DURING spawn, flip to terminal immediately.
+  if (internals.isAborted) {
+    try {
+      factoryResult.runtime.abort();
+    } catch {
+      /* best-effort */
+    }
+    void markTerminalFn("aborted", "parent_abort");
+  }
+
+  internals.deps.emit({
+    type: "subagent_spawned",
+    subagent_id: ids.subagent_id,
+    subagent_thread_id: ids.subagent_thread_id,
+    parent_agent_id: internals.agentId,
+    agent_role: meta.agent_role,
+    execution_mode: execMode,
+    tool_allowlist: effectiveAllowlist,
+  });
+
+  // --- 12. Couple factory's runPromise with terminal transition. ------
+  void factoryResult.runPromise.then(
+    (res) => markTerminalFn(res.status, res.halt_reason, res.summary),
+    (err) => markTerminalFn("failed", (err as Error).message ?? "factory_error"),
+  );
+
+  // --- 13. Async mode: return running handle immediately. -------------
+  if (execMode === "async") {
+    return {
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      status: "running",
+    };
+  }
+
+  // --- 14. Sync mode: await terminal with timeout + auto-background. --
+  const timeoutMs = args.timeout_ms ?? subSettings.default_timeout_ms;
+  const autoBgArg = args.auto_background_after_ms;
+  const autoBgMs: number | null =
+    autoBgArg === null
+      ? null
+      : typeof autoBgArg === "number"
+        ? autoBgArg
+        : (subSettings.default_auto_background_ms ?? null);
+
+  const timeout = new Promise<"timeout">((resolve) =>
+    setTimeout(() => resolve("timeout"), timeoutMs),
+  );
+  let autoBgTimer: ReturnType<typeof setTimeout> | null = null;
+  const autoBg: Promise<"auto_bg"> | null =
+    autoBgMs !== null && autoBgMs > 0
+      ? new Promise<"auto_bg">((resolve) => {
+          autoBgTimer = setTimeout(() => resolve("auto_bg"), autoBgMs);
+        })
+      : null;
+  const outcome = await Promise.race([
+    terminalPromise.then((r) => r),
+    timeout,
+    ...(autoBg ? [autoBg] : []),
+  ]);
+  if (autoBgTimer) clearTimeout(autoBgTimer);
+  if (outcome === "auto_bg") {
+    const handle = internals.subagents.get(ids.subagent_id);
+    if (handle && handle.meta.status === "running") {
+      handle.meta.status = "backgrounded";
+      handle.meta.last_event_at = new Date().toISOString();
+    }
+    internals.deps.emit({
+      type: "subagent_backgrounded",
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      reason: "auto_background_after_ms",
+      auto_background_after_ms: autoBgMs,
+    });
+    return {
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      status: "backgrounded" as const,
+    };
+  }
+  if (outcome === "timeout") {
+    try {
+      factoryResult.runtime.abort();
+    } catch {
+      /* */
+    }
+    await markTerminalFn("aborted", "timeout");
+    return {
+      subagent_id: ids.subagent_id,
+      subagent_thread_id: ids.subagent_thread_id,
+      status: "aborted",
+      halt_reason: "timeout",
+    };
+  }
+  const result: {
+    subagent_id: string;
+    subagent_thread_id: string;
+    status: "completed" | "failed" | "aborted";
+    halt_reason?: string;
+    summary?: string;
+  } = {
+    subagent_id: ids.subagent_id,
+    subagent_thread_id: ids.subagent_thread_id,
+    status: outcome.status,
+  };
+  if (outcome.halt_reason !== undefined) result.halt_reason = outcome.halt_reason;
+  if (outcome.summary !== undefined) result.summary = outcome.summary;
+  return result;
+}
 
 /**
  * S12-extended — enqueue a user-level follow-up message into a

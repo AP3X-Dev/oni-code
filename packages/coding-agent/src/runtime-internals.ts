@@ -24,6 +24,9 @@ import type { Settings, PermissionMode, SubagentExecutionMode } from "./types.js
 import type { AgentRole } from "./runtime.js";
 import type { SubagentHandleRuntime } from "./subagent/handle.js";
 import type { SessionStore } from "./session-store.js";
+import type { HooksEngine, HookPayload } from "./hooks/index.js";
+import type { PermissionManager } from "./permissions/manager.js";
+import type { SubagentSpawnRequest, SubagentFactoryResult } from "./subagent/spawn.js";
 
 /**
  * Crash-recovery slot populated by the parent runtime's SessionStore
@@ -54,6 +57,9 @@ export interface RuntimeDepsView {
   readonly settings?: Settings;
   readonly listParentTools?: () => readonly string[];
   readonly sessionStore?: SessionStore;
+  readonly hooksEngine?: HooksEngine;
+  readonly permissionManager?: PermissionManager;
+  readonly subagentFactory?: (req: SubagentSpawnRequest) => Promise<SubagentFactoryResult>;
 }
 
 /**
@@ -70,6 +76,11 @@ export interface RuntimeInternals {
   readonly activeThreadId: string;
   readonly agentRole: AgentRole;
   readonly parentAgentId: string | null;
+  readonly cwd: string;
+  /** Build a hook payload with shared fields (agent_id, cwd, session_id, …) pre-filled. */
+  buildHookPayload(event: HookPayload["event"]): HookPayload;
+  /** 1 for root, 2 for subagent/coordinator (S12-minimal approximation). */
+  computeCurrentLineageDepth(): number;
 }
 
 /**
