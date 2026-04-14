@@ -20,7 +20,6 @@ import type {
   McpReadResourceResult,
   McpResourceContent,
   McpResourceDefinition,
-  McpServerInfo,
   McpToolDefinition,
   ServerRequestHandler,
 } from "./client.js";

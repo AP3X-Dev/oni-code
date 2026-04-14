@@ -81,6 +81,41 @@ export interface CompiledGraphLike {
 export type QueuedItem = { id: string; text: string; enqueued_at?: number };
 
 /**
+ * Module-level shutdown registry. Each self-owned `AgentRuntime` (one that
+ * wasn't handed a pre-built `bashRegistry`) contributes a cleanup callback,
+ * but only ONE `process.once("beforeExit")` handler is installed per process.
+ * Fixes MaxListenersExceededWarning observed when a vitest worker instantiates
+ * 10+ runtimes in sequence — the previous per-runtime `process.once` path
+ * accumulated listeners even though the attached callbacks each fired at most
+ * once.
+ */
+const _pendingShutdowns = new Set<() => void | Promise<void>>();
+let _shutdownHandlerInstalled = false;
+function _registerShutdown(fn: () => void | Promise<void>): () => void {
+  _pendingShutdowns.add(fn);
+  if (
+    !_shutdownHandlerInstalled &&
+    typeof process !== "undefined" &&
+    typeof process.once === "function"
+  ) {
+    _shutdownHandlerInstalled = true;
+    process.once("beforeExit", () => {
+      for (const pending of _pendingShutdowns) {
+        try {
+          void pending();
+        } catch {
+          // best-effort; never throw on exit
+        }
+      }
+      _pendingShutdowns.clear();
+    });
+  }
+  return () => {
+    _pendingShutdowns.delete(fn);
+  };
+}
+
+/**
  * Per-session runtime that holds queue state, an in-flight abort controller,
  * and exposes hook implementations to plug into RpcContext. Events flow via
  * the provided `emit` callback so the caller (RPC server, SDK) can fan them
@@ -330,19 +365,12 @@ export class AgentRuntime {
           this.deps.emit({ type: event, ...(payload as Record<string, unknown>) });
         },
       });
-    // Best-effort cleanup on process exit (NFR-2 belt-and-suspenders). Only
-    // attach when the runtime owns its registry (i.e. not injected), to
-    // avoid one beforeExit handler per test registering listeners on the
-    // global process object.
-    if (
-      deps.bashRegistry === undefined &&
-      typeof process !== "undefined" &&
-      typeof process.once === "function"
-    ) {
-      const onExit = (): void => {
-        void this._bashRegistry.shutdown();
-      };
-      process.once("beforeExit", onExit);
+    // Best-effort cleanup on process exit (NFR-2 belt-and-suspenders). Route
+    // through the module-level registry so we install exactly one
+    // `beforeExit` handler per process regardless of how many self-owned
+    // runtimes a test suite instantiates.
+    if (deps.bashRegistry === undefined) {
+      _registerShutdown(() => this._bashRegistry.shutdown());
     }
     // S06 — fire SessionStart (observational; fire-and-forget so subprocess
     // spawn latency never blocks runtime construction). Any hook block is
@@ -2500,7 +2528,6 @@ export class AgentRuntime {
    * `clean-room/parity/runtime-internals-refactor-prp.md`.
    */
   _internals(): import("./runtime-internals.js").RuntimeInternals {
-    const self = this;
     return {
       deps: this.deps,
       subagents: this._subagents,
@@ -2511,8 +2538,8 @@ export class AgentRuntime {
       agentRole: this._agentRole,
       parentAgentId: this._parentAgentId,
       cwd: this.cwd,
-      buildHookPayload: (event) => self._buildHookPayload(event),
-      computeCurrentLineageDepth: () => self._computeCurrentLineageDepth(),
+      buildHookPayload: (event) => this._buildHookPayload(event),
+      computeCurrentLineageDepth: () => this._computeCurrentLineageDepth(),
     };
   }
 

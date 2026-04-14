@@ -37,7 +37,6 @@ function waitForExit(child: ChildProcess): Promise<void> {
 
 let reg: BackgroundBashRegistry;
 // Stub runtime: only `bashRegistry` + `agentId` are needed.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 let stubRuntime: any;
 
 beforeEach(() => {

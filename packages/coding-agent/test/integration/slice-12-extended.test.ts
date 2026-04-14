@@ -79,7 +79,6 @@ function buildRecursiveFactory(shared: {
 }): (req: SubagentSpawnRequest) => Promise<SubagentFactoryResult> {
   // Declared as `let` + self-reference so sub's own subagentFactory can
   // recursively call back into the same builder.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars, prefer-const
   let factoryRef:
     | ((req: SubagentSpawnRequest) => Promise<SubagentFactoryResult>)
     | null = null;

@@ -120,7 +120,6 @@ async function waitUntil(cond: () => boolean, ms = 2000): Promise<void> {
 
 const hasGitBinary = hasGit();
 
-// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 (hasGitBinary ? describe : describe.skip)("S12b integration — all 10 SCs", () => {
   let repoDir: string;
   let store: SessionStore;

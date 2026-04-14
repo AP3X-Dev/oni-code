@@ -29,7 +29,6 @@ function hasGit(): boolean {
 
 const hasGitBinary = hasGit();
 
-// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 (hasGitBinary ? describe : describe.skip)("S12b worktree module (T1b)", () => {
   let repoDir: string;
 
