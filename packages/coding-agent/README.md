@@ -1,25 +1,121 @@
 # @oni.bot/coding-agent
 
-Coding-agent CLI (`oni`) built on `@oni.bot/core` StateGraph + DynamicToolRegistry + hot-loader + devtools.
+Coding-agent CLI (`oni`) built on `@oni.bot/core` StateGraph. Multi-provider (Anthropic, OpenAI, custom), session-tree persistence, native subagent/swarm/coordinator orchestration, MCP bridge (stdio + Streamable HTTP), WebSocket transport, permissions + hooks + skills, plan mode, task tracking, auto-retry + auto-compaction.
 
-Status: **scaffolding**. See `clean-room/PRP.md` (gitignored) for the full spec and `clean-room/COVERAGE.md` for the live progress tracker.
+## Status
+
+Active development. Tracking toward swarm-native multi-agent parity with pi-mono and Claude Code as reference bars.
+
+- 1346 tests passing (vitest, forked worker pool)
+- ~33k source lines across ~144 files
+- Strict TypeScript, ESM
+- Typecheck + lint clean
 
 ## Quick start
 
 ```bash
 npm install
-npm run -w @oni.bot/coding-agent build
+npm -w @oni.bot/coding-agent run build
 node packages/coding-agent/dist/cli.js --version
 ```
+
+### Print mode (one-shot)
+
+```bash
+oni -p "explain this repo"
+oni --json -p "list the top-level packages"
+```
+
+### RPC mode (newline-delimited JSON-RPC on stdio)
+
+```bash
+oni --rpc
+```
+
+## Capability surface
+
+| Area | What's wired |
+|---|---|
+| LLM routing | `DispatchDriver` — Anthropic, OpenAI, custom providers via `models.json`; `--model provider/id` or settings-driven defaults |
+| Graph | Per-turn StateGraph compiled from `src/graph.ts` — llm-call → tool-executor → optional compaction node |
+| Persistence | Append-only SQLite session tree (`session-store.ts`) with `parent_id` lineage; thread rebinds follow active execution |
+| Subagents | `spawn_subagent` / `abort_subagent` / `send_message` / `wait_subagent` / `list_subagents` / `prune_subagent` / `resume_subagent`; sync / async / worktree execution modes |
+| Swarm | `runSwarm` — parallel, sequential, race, debate topologies |
+| Coordinator | `startCoordinator` with per-worker profiles + shared scratchpad (read/write/append/delete RPC) |
+| MCP | Bridge with deferred tool registry; stdio + Streamable HTTP transports; resources + prompts; server-originated elicitation; multi-runtime pooling via `bridge.view()` |
+| Transports | HTTP server w/ TLS, SSE, hand-rolled RFC 6455 WebSocket on `/v1/session/:id/ws`; scoped API keys + rate limiting + CORS |
+| Permissions | Per-runtime `PermissionManager` with mode (`allow` / `auto` / `interactive` / `plan` / `deny`); rule storage in `.oni/permissions.json` |
+| Hooks | `createHooksEngine` — pre/post tool, turn start/end, compaction, permission, subagent lifecycle |
+| Skills | `.md` + frontmatter; hot-reload; per-skill tool allowlist; `/skill` slash invocation |
+| Plan mode | `enter_plan_mode` / `exit_plan_mode` with rollback |
+| Tasks | `TaskCreate` / `TaskUpdate` / `TaskList` / `TaskGet` / `TaskStop` with dependency graph |
+| Bash | Foreground + background; tree-kill; output spillover to tmp file; timeout + SIGTERM→SIGKILL escalation; cursor-based tail via `monitor_bash_task` |
+| Reliability | Auto-retry middleware on any driver; auto-compaction with `keep_recent_tokens` + escalation; loop detector (window dedup + repeat threshold); rollback ledger on file edits with `test_command` replay |
 
 ## Layout
 
 ```
 src/
-  cli.ts          process entry
-  main.ts         arg parse + mode dispatch
-  sdk.ts          public SDK
-  (more modules added per IMPLEMENTATION_PLAN.md)
+  cli.ts              process entry
+  main.ts             arg parse + mode dispatch
+  sdk.ts              public SDK surface
+  runtime.ts          AgentRuntime class — per-session state, queue, lifecycle
+  graph.ts            StateGraph compilation
+  state.ts            CodingAgentState shape + channels
+  session-store.ts    append-only SQLite session tree
+  setup/
+    agent-stack.ts    per-turn stack factory shared by print/rpc
+  modes/
+    rpc.ts            RpcContext + handlers
+    rpc-wire.ts       wireRpcContext — binds runtime onto RpcContext
+    print.ts          text/json print-mode event translator
+  subagent/
+    factory.ts        createSubagentFactory — child runtime + forked PM/hooks
+    spawn.ts          spawn validation + pipeline
+    swarm.ts          parallel/sequential/race/debate
+    coordinator.ts    coordinator mode + profiles + scratchpad
+  tools/
+    index.ts          registerBuiltinTools — bash, read, edit, write, grep, …
+    bash.ts           BashController + spawnDetachedBash + tree-kill
+    background-bash-registry.ts
+    tool-search.ts    S18 deferred-tool search + promote
+    deferred-registry.ts
+  mcp/
+    bridge.ts         McpBridge + McpBridgeView (multi-runtime pool)
+    client.ts         shared McpClient interface
+    stdio-client.ts   Content-Length JSON-RPC over stdio
+    http-client.ts    Streamable HTTP (immediate JSON + SSE)
+  http/
+    server.ts         HTTP + TLS + SSE + WebSocket upgrade
+    session-pool.ts   typed PooledEvent union
+    events.ts         KnownRuntimeEvent discriminated union
+    websocket.ts      RFC 6455 framer
+  permissions/        manager + storage + bash-safety
+  hooks/              engine + merge with skills
+  skills/             registry + hot loader
+  plan-mode/          plan file + transitions
+  tasks/              task record + reconstruct
+  drivers/            dispatch + per-provider retry
 test/
-  (vitest tests — each passing test unlocks one COVERAGE.md item)
+  integration/        live-path per-slice integration tests
+  mcp/                MCP bridge + transport tests
+  subagent/           spawn / swarm / coordinator scenarios
+  tools/              per-tool unit tests
+  http/               transport tests
 ```
+
+## Development
+
+```bash
+npm -w @oni.bot/coding-agent test             # vitest full suite
+npm -w @oni.bot/coding-agent run typecheck    # tsc --noEmit
+npm -w @oni.bot/coding-agent run lint         # eslint src test
+```
+
+Conventions:
+
+- ESM (`"type": "module"`), strict TS, Vitest with forked worker pool
+- Conventional commits (`feat(scope):`, `fix(scope):`, `refactor(scope):`)
+- Vertical slices: each feature lands port + graph wiring + runtime + RPC + session-store + settings + tests in one pass
+- TDD on live-path integration tests (real graph + real SessionStore + scripted drivers), not mocked seams
+- Per-slice feature branches merge `--no-ff` into `feat/coding-agent-parity-v0.2`
