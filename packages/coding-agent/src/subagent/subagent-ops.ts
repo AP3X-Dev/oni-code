@@ -19,6 +19,187 @@ import type {
 } from "../types.js";
 
 /**
+ * S12b — reconstruct an AgentRuntime instance for a previously-orphaned
+ * subagent whose runtime instance was lost (crash-resume). Binds the new
+ * runtime to the subagent's original thread so the SessionStore lineage
+ * carries through. Returns a fresh handle (status: running).
+ */
+export async function resumeSubagent(
+  runtime: AgentRuntime,
+  args: { subagent_id: string },
+): Promise<SubagentHandle> {
+  const internals = runtime._internals();
+  const mut = runtime._internalsMut();
+  if (!internals.deps.subagentFactory) {
+    throw new Error("ESUBAGENT_NOT_WIRED: runtime.resumeSubagent requires a subagentFactory dep");
+  }
+  const slot = internals.resumableSubagents.get(args.subagent_id);
+  if (!slot) {
+    throw new Error(
+      `ESUBAGENT_NOT_RESUMABLE: no pending subagent with id ${args.subagent_id}`,
+    );
+  }
+  const { buildHandleMeta } = await import("./spawn.js");
+  const { createEventBridge } = await import("./event-bridge.js");
+
+  const turnEndWaiters: Array<() => void> = [];
+  const bridge = createEventBridge({
+    subagent_id: slot.subagent_id,
+    subagent_thread_id: slot.subagent_thread_id,
+    parentEmit: internals.deps.emit,
+    onEvent: (event) => {
+      if ((event as { type?: string }).type === "turn_end") {
+        const waiters = turnEndWaiters.splice(0, turnEndWaiters.length);
+        for (const fn of waiters) {
+          try { fn(); } catch { /* */ }
+        }
+      }
+    },
+  });
+
+  const metaArgs: {
+    subagent_id: string;
+    subagent_thread_id: string;
+    parent_agent_id: string;
+    parent_thread_id: string;
+    agent_role: "subagent" | "coordinator";
+    execution_mode: SubagentExecutionMode;
+    metadata?: Record<string, unknown>;
+    task_id?: string;
+  } = {
+    subagent_id: slot.subagent_id,
+    subagent_thread_id: slot.subagent_thread_id,
+    parent_agent_id: internals.agentId,
+    parent_thread_id: slot.parent_thread_id,
+    agent_role: slot.agent_role,
+    execution_mode: slot.execution_mode,
+  };
+  if (slot.metadata !== undefined) metaArgs.metadata = slot.metadata;
+  if (slot.task_id !== undefined) metaArgs.task_id = slot.task_id;
+  const meta = buildHandleMeta(metaArgs);
+  if (slot.worktree_path !== undefined) meta.worktree_path = slot.worktree_path;
+
+  let terminalResolve:
+    | ((v: {
+        status: "completed" | "failed" | "aborted";
+        halt_reason?: string;
+        summary?: string;
+      }) => void)
+    | null = null;
+  const terminalPromise = new Promise<{
+    status: "completed" | "failed" | "aborted";
+    halt_reason?: string;
+    summary?: string;
+  }>((resolve) => {
+    terminalResolve = resolve;
+  });
+  const sessionStore = internals.deps.sessionStore;
+  const markTerminalFn = async (
+    status: "completed" | "failed" | "aborted",
+    halt_reason?: string,
+    summary?: string,
+  ): Promise<void> => {
+    const h = internals.subagents.get(slot.subagent_id);
+    if (!h) return;
+    if (
+      h.meta.status === "completed" ||
+      h.meta.status === "failed" ||
+      h.meta.status === "aborted"
+    ) {
+      return;
+    }
+    h.meta.status = status;
+    h.meta.last_event_at = new Date().toISOString();
+    if (halt_reason !== undefined) h.meta.halt_reason = halt_reason;
+    if (summary !== undefined) h.meta.summary = summary;
+    if (sessionStore) {
+      try {
+        sessionStore.appendEntry({
+          thread_id: internals.activeThreadId,
+          parent_id: sessionStore.getLeaf(internals.activeThreadId),
+          kind: status === "aborted" ? "subagent_aborted" : "subagent_end",
+          payload: {
+            subagent_id: slot.subagent_id,
+            subagent_thread_id: slot.subagent_thread_id,
+            status,
+            ...(halt_reason !== undefined ? { halt_reason } : {}),
+            ...(summary !== undefined ? { summary } : {}),
+            ended_at: Date.now(),
+            resumed: true,
+          },
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+    internals.deps.emit({
+      type: status === "aborted" ? "subagent_aborted" : "subagent_end",
+      subagent_id: slot.subagent_id,
+      subagent_thread_id: slot.subagent_thread_id,
+      status,
+      ...(halt_reason !== undefined ? { halt_reason } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+    });
+    bridge.detach();
+    for (const fn of h.cleanup) {
+      try { await fn(); } catch { /* */ }
+    }
+    terminalResolve?.({
+      status,
+      ...(halt_reason !== undefined ? { halt_reason } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+    });
+  };
+
+  const settings = internals.deps.settings as Settings;
+  const parentMode =
+    internals.deps.permissionManager?.getMode()
+    ?? settings?.permissions?.mode
+    ?? "interactive";
+  const factoryReq = {
+    subagent_id: slot.subagent_id,
+    subagent_thread_id: slot.subagent_thread_id,
+    parent_agent_id: internals.agentId,
+    parent_thread_id: slot.parent_thread_id,
+    agent_role: slot.agent_role,
+    execution_mode: slot.execution_mode,
+    settings,
+    tool_allowlist: slot.tool_allowlist ?? (internals.deps.listParentTools?.() ?? []).slice(),
+    permission_rules_patch: [],
+    permission_mode: slot.permission_mode ?? parentMode,
+    prompt: slot.prompt ?? "",
+    parentEmit: bridge.subagentEmit,
+    onTerminal: (status: "completed" | "failed" | "aborted", halt_reason?: string, summary?: string) => {
+      void markTerminalFn(status, halt_reason, summary);
+    },
+    timeout_ms: settings?.subagent?.default_timeout_ms ?? 600_000,
+  };
+
+  const factoryResult = await internals.deps.subagentFactory(factoryReq);
+  mut.registerSubagent({
+    meta,
+    runtime: factoryResult.runtime,
+    cleanup: [factoryResult.cleanup],
+    terminalPromise,
+    markTerminal: markTerminalFn,
+    turnEndWaiters,
+  });
+  void factoryResult.runPromise.then(
+    (res) => markTerminalFn(res.status, res.halt_reason, res.summary),
+    (err) => markTerminalFn("failed", (err as Error).message ?? "factory_error"),
+  );
+  mut.dropResumable(slot.subagent_id);
+  internals.deps.emit({
+    type: "subagent_resumed",
+    subagent_id: slot.subagent_id,
+    subagent_thread_id: slot.subagent_thread_id,
+    parent_agent_id: internals.agentId,
+    execution_mode: slot.execution_mode,
+  });
+  return { ...meta };
+}
+
+/**
  * S12-minimal — spawn a subagent under this runtime. Validates caps,
  * permission narrowing, and tool allowlist subset; persists
  * `thread_create` + `subagent_spawn` SessionEntries; delegates
