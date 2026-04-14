@@ -27,6 +27,7 @@ import {
   InMemoryOwnershipStore,
   type SessionOwnershipStore,
 } from "./ownership-store.js";
+import type { StorageHealth } from "./storage-health.js";
 
 export interface HttpServerPromptingRuntime extends PoolRuntimeLike {
   prompt(args: { text: string }): Promise<unknown>;
@@ -91,6 +92,14 @@ export interface HttpServerOpts<R extends HttpServerPromptingRuntime> {
    * durable scope, or a v0.3 distributed impl for multi-host deploys.
    */
   ownershipStore?: SessionOwnershipStore;
+  /**
+   * Storage health signal. When provided, the server subscribes and
+   * fans `storage_degraded` / `storage_recovered` events out to every
+   * active session's SSE and WS subscribers. The caller is responsible
+   * for invoking `storageHealth.record_failure` at the best-effort
+   * durability catch sites.
+   */
+  storageHealth?: StorageHealth;
 }
 
 export interface HttpServerHandle {
@@ -261,6 +270,15 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
   // forgets scope). Callers that need durable or multi-instance scope
   // pass a SqliteOwnershipStore or v0.3 distributed impl.
   const ownershipStore: SessionOwnershipStore = opts.ownershipStore ?? new InMemoryOwnershipStore();
+
+  // Fan storage-health events out to every active session so subscribers
+  // on any SSE/WS stream see degradation. These events aren't scoped to
+  // a session_id, so we broadcast to all pool entries.
+  const storageHealthUnsub = opts.storageHealth?.subscribe((event) => {
+    for (const sid of opts.pool.listIds()) {
+      opts.pool.emit(sid, event);
+    }
+  });
 
   function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
     if (corsOrigins.length === 0) return;
@@ -633,6 +651,7 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       server = null;
       await new Promise<void>((resolve) => s.close(() => resolve()));
       await opts.pool.close();
+      storageHealthUnsub?.();
       // Ownership store is not cleared on stop() — the whole point of a
       // durable store is that ownership survives process lifetime. The
       // in-memory default is GC'd when the handle drops out of scope.

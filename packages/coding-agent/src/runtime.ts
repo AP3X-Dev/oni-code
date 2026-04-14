@@ -42,6 +42,7 @@ import type { EvaluationContext, PermissionDecision } from "./types.js";
 import type { HooksEngine, HookPayload } from "./hooks/index.js";
 import type { SkillRegistry } from "./skills/registry.js";
 import type { SystemPromptCache } from "./system-prompt-cache.js";
+import type { StorageHealth } from "./http/storage-health.js";
 import {
   createBackgroundBashRegistry,
   type BackgroundBashRegistry,
@@ -339,6 +340,13 @@ export class AgentRuntime {
        * (callers should wire this from `toolHost.list()`).
        */
       listParentTools?: () => readonly string[];
+      /**
+       * Observability signal for durability-write failures. When provided,
+       * best-effort `SessionStore.appendEntry` catches notify here before
+       * swallowing so the HTTP surface can surface `storage_degraded` /
+       * `storage_recovered` events. Optional — absent = legacy silent-swallow.
+       */
+      storageHealth?: StorageHealth;
     },
   ) {
     this.activeThreadId = deps.threadId;
@@ -1006,7 +1014,12 @@ export class AgentRuntime {
         item_id: item.id,
         agent_id: this._agentId,
       });
-    } catch {
+    } catch (err) {
+      this.deps.storageHealth?.record_failure(
+        "session_store.queue_enqueue",
+        err as Error,
+        { agent_id: this._agentId },
+      );
       /* best-effort — in-memory queue still accurate */
     }
   }

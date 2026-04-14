@@ -288,6 +288,21 @@ export interface ElicitationPromptEventVariant {
   params: unknown;
 }
 
+export interface StorageDegradedEvent {
+  type: "storage_degraded";
+  source: string;
+  error_message?: string;
+  agent_id?: string;
+  at: number;
+}
+
+export interface StorageRecoveredEvent {
+  type: "storage_recovered";
+  source: string;
+  agent_id?: string;
+  at: number;
+}
+
 // ------------------------------------------------------------------- union
 
 export type KnownRuntimeEvent =
@@ -325,7 +340,9 @@ export type KnownRuntimeEvent =
   | SubagentEndEvent
   | SubagentWorktreeFinalizableEvent
   | ScratchpadWrittenEvent
-  | ElicitationPromptEventVariant;
+  | ElicitationPromptEventVariant
+  | StorageDegradedEvent
+  | StorageRecoveredEvent;
 
 export type KnownRuntimeEventType = KnownRuntimeEvent["type"];
 
@@ -378,6 +395,8 @@ export const KNOWN_EVENT_TYPES = [
   "subagent_worktree_finalizable",
   "scratchpad_written",
   "elicitation_prompt",
+  "storage_degraded",
+  "storage_recovered",
 ] as const satisfies readonly KnownRuntimeEventType[];
 
 const KNOWN_EVENT_SET: ReadonlySet<string> = new Set(KNOWN_EVENT_TYPES);
