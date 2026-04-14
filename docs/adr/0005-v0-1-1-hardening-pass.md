@@ -1,6 +1,6 @@
 # ADR 0005 — v0.1.1 hardening pass: wired vs deferred
 
-**Status:** Accepted (optimizer loop sessions 1–15, 2026-04-12).
+**Status:** Accepted (optimizer loop sessions 1–15, 2026-04-12). Historical record of what the v0.1.1 pass fixed; all listed items still in place after the v0.2 parity campaign. The v0.2 optimizer loop at `docs/prompts/oni-coding-agent-v0.2-optimizer-log.md` tracks the successor pass.
 **Progress log:** `docs/prompts/oni-coding-agent-optimizer-log.md`.
 **Advisor-log references:** Decisions 31 (settings.system_prompt field), 32 (Pregel nextNodes restart).
 

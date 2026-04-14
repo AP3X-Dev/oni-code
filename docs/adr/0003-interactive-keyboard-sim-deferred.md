@@ -1,6 +1,6 @@
 # ADR 0003 — Interactive-mode keyboard simulation tests deferred
 
-**Status:** Accepted (v0.1.0 implementation loop, session-date 2026-04-11).
+**Status:** Accepted (v0.1.0 implementation loop, 2026-04-11). Active. Re-verified 2026-04-13 — v0.2 did not rework interactive-mode key handling; the Ink/vitest stub-stdin limitation still applies.
 **Advisor-log reference:** Decision 28.
 **COVERAGE rows:** "Double-Escape → settings action", "Ctrl+C double-tap → exit" (`clean-room/COVERAGE.md`).
 

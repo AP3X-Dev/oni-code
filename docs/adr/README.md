@@ -9,6 +9,7 @@ Short records of decisions that diverge from the PRP but are intentional. Each A
 | [0003](./0003-interactive-keyboard-sim-deferred.md) | Interactive keyboard-sim tests deferred | Double-Escape + Ctrl+C double-tap behavioral tests |
 | [0004](./0004-image-support-refusal.md) | Image inputs refused (not silently accepted) | "Image magic-byte detection → refuse in v1" |
 | [0005](./0005-v0-1-1-hardening-pass.md) | v0.1.1 optimizer pass: what was wired, what was deferred | Block 0/1/2/3/4 from the optimizer |
+| [0006](./0006-runtime-internals-pattern.md) | Runtime-internals typed view (`_internals()` / `_internalsMut()`) | v0.2 refactor pattern — transitional; retires under backlog #14 |
 
 ## Why records?
 

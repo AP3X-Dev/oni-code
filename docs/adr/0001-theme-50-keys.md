@@ -1,6 +1,6 @@
 # ADR 0001 — Theme schema enforces 50 keys, not 46
 
-**Status:** Accepted (v0.1.0 implementation loop, session-date 2026-04-11).
+**Status:** Accepted (v0.1.0 implementation loop, 2026-04-11). Active. Re-verified against v0.2 state 2026-04-13 (parity-v0.2 campaign did not touch the theme schema); this ADR remains the canonical reference.
 **Advisor-log reference:** Decision 7.
 **COVERAGE row:** "46-color schema enforced (JSON schema validation)" (`clean-room/COVERAGE.md`).
 

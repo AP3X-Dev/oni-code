@@ -1,6 +1,6 @@
 # ADR 0002 — Keybinding registry has 60 IDs, not 42
 
-**Status:** Accepted (v0.1.0 implementation loop, session-date 2026-04-11).
+**Status:** Accepted (v0.1.0 implementation loop, 2026-04-11). Active. Re-verified 2026-04-13 — v0.2 did not touch the keybinding registry.
 **Advisor-log reference:** Decision 23 (and research appendix R1 in `clean-room/DESIGN_DOC.md`).
 **COVERAGE row:** "42 IDs total" (`clean-room/COVERAGE.md`).
 

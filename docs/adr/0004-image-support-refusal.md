@@ -1,6 +1,6 @@
 # ADR 0004 — Image inputs refused (not silently accepted)
 
-**Status:** Accepted (v0.1.0 implementation loop).
+**Status:** Accepted (v0.1.0 implementation loop). Active. Re-verified 2026-04-13 — v0.2 did not add image/vision support; `read_file` continues to refuse image magic bytes with `EIMAGE_UNSUPPORTED`.
 **Advisor-log reference:** IMPROVEMENTS.md C1, C12–C13 (deferred items); implementation in `src/tools/read.ts`.
 **COVERAGE row:** "Image magic-byte detection → refuse in v1" (`clean-room/COVERAGE.md`).
 
