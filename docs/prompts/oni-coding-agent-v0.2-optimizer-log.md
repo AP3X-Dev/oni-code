@@ -438,6 +438,15 @@
 **Suite:** 1375 pass · 1 skip · 0 fail · typecheck / build / lint clean.
 **Queue empty.** Next direction is a new roadmap (v0.3 surface expansion, UX/frontend slice, real-agent testing, or a different quality axis), not continuation of this loop.
 
+### Backlog — added 2026-04-14 from external HTTP audit
+
+The v0.2 hardening audit surfaced six findings. Three (#1 session hijack, #2 session_id validation, #5 silent durability failures) plus #3-partial (seam extraction for `SessionOwnershipStore` / `RateLimitStore` / `ConnectionRegistry`) landed in the `opt/v0.2-http-hardening` slice branch — commits opt(24) / opt(25) / opt(26). The remaining three plus one carry-over sit on the v0.2 backlog:
+
+- **audit-#3-full — multi-instance HTTP backend.** The ownership, rate-limit, and connection-registry interfaces exist (see `docs/ARCHITECTURE.md §"HTTP transport: single-process ownership"`); the missing pieces are the distributed impls (Redis / Postgres / NATS) and a shared API-key loader. Needs an ADR on deployment topology before implementation. ~3–5 sessions once chosen.
+- **audit-#4 — SessionStore O(N) hot-path scans.** `entries()`, `getToolCallByUseId()`, and `detectInterruptedTurns()` walk full threads. Same axis as existing #15 (async journal, benchmark-closed 2026-04-13 as premature); cross-reference, not a new item. Finding remains valid as a future-scale perf floor — revisit when real long-session usage shifts the benchmark.
+- **audit-#6 — runtime.ts / tools/index.ts / types.ts split.** Same class as existing #14 (AgentRuntime service extraction, deferred via ADR-0007). `tools/index.ts` + `types.ts` splits are new mentions; group under #14 when it unblocks.
+- **audit-#5 wiring expansion.** `opt(25)` wires `storageHealth.record_failure` at one catch site (`_persistEnqueue`, source `session_store.queue_enqueue`). Remaining best-effort catches (assistant persist, tool result persist, queue drain persist, permission audit write, rollback append) are additive — same pattern, distinct source tags. ~1 session to complete.
+
 ## Status after session 20
 
 **Optimizer pass complete for the v0.2 structural + hardening backlog.** 11 of 18 items done (#1, #2, #7, #9, #10, #11, #13, #16, #17, #18 + MaxListeners discovery fix). Remaining 7 items are intentionally deferred per the session-15 loop-prompt:

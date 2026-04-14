@@ -322,3 +322,21 @@ export async function createAgentSession(
 /** Re-exports so SDK consumers don't need to reach into subpaths. */
 export { MockDriver } from "./llm-driver.js";
 export type { LLMStreamDriver, DriverEvent } from "./llm-driver.js";
+
+// v0.3-ready HTTP transport seams. Consumers embedding this package
+// plug in their own durable / distributed impls through these.
+export type {
+  SessionOwnershipStore,
+  ClaimResult,
+} from "./http/ownership-store.js";
+export type {
+  RateLimitStore,
+  BucketSnapshot,
+  RateLimitConfig,
+} from "./http/rate-limit-store.js";
+export type { ConnectionRegistry } from "./http/connection-registry.js";
+export type {
+  StorageHealth,
+  StorageHealthEvent,
+  StorageHealthContext,
+} from "./http/storage-health.js";

@@ -36,26 +36,28 @@ All four reuse the same `bootstrapSession` factory (v0.2 consolidation). The onl
 
 ## HTTP transport: single-process ownership
 
-**This is the most important architectural boundary to understand for v0.3 planning.** The HTTP server in `src/http/` is explicitly single-process. Every stateful concern lives in-process:
+**This is the most important architectural boundary to understand for v0.3 planning.** The HTTP server in `src/http/` defaults to single-process. The v0.2 hardening pass (opt(24)–opt(26)) extracted swap-in seams so a v0.3 deploy plugs in Redis / Postgres / NATS impls without touching `createHttpServer`.
 
-| Concern | Owner | Where to find it |
-|---|---|---|
-| Session ownership | `SessionPool` | `src/http/session-pool.ts` |
-| Rate-limit token buckets | `src/http/rate-limit.ts` | In-memory `Map<apiKey, Bucket>` |
-| SSE subscribers | `SessionPool.subscribers` | Per-entry `Set<EventSubscriber>` |
-| WebSocket connections | `src/http/websocket.ts` | Per-connection closures over pool entries |
-| Per-session event replay buffer | `SessionPool` | Fixed-capacity ring buffer (Opt-8 Item #16) |
-| Scoped API keys | `src/http/scope.ts` | In-memory key→scope table |
+| Concern | Interface | Default impl | Status |
+|---|---|---|---|
+| Session ownership | `SessionOwnershipStore` | `InMemoryOwnershipStore` or `SqliteOwnershipStore` (via `SessionStore.ownershipStore()`) | v0.3-ready seam; SQLite impl is durable across restart |
+| Rate-limit token buckets | `RateLimitStore` | `InProcessRateLimitStore` | v0.3-ready seam; in-process default |
+| SSE + WebSocket connections | `ConnectionRegistry` | `InProcessConnectionRegistry` | v0.3-ready seam; in-process default |
+| Storage health observability | `StorageHealth` | `DefaultStorageHealth` / `NO_OP_STORAGE_HEALTH` | Always in-process; fans `storage_degraded` / `storage_recovered` out through the pool |
+| Per-session event replay buffer | `SessionPool` | Fixed-capacity ring buffer (Opt-8 Item #16) | Still in-process |
+| Scoped API keys | boot-time `apiKeys` config | In-memory key→scope table | Unchanged; shared storage deferred to v0.3 |
 
-Scaling beyond a single process is **not supported** and would require the following boundary moves:
+As of the v0.2 hardening pass, four of the six concerns have swap-in seams. A v0.3 deploy plugs in Redis / Postgres / NATS impls without touching `createHttpServer`. The remaining two — event replay buffer and API-key registry — stay in-process until a concrete v0.3 requirement surfaces.
 
-1. **Session ownership** → a shared coordinator (Redis, Postgres advisory locks, etc.) so only one worker owns a given `session_id` at a time.
-2. **Rate-limit tokens** → a shared token source (Redis `INCR` with TTL) so the per-key budget doesn't 2× when worker count doubles.
-3. **Event fan-out** → a pub/sub layer (Redis Streams, NATS) so an SSE/WS subscriber on worker A can see events emitted by worker B.
+Scaling beyond a single process is still **not turned on by default**. The remaining boundary moves:
+
+1. **Session ownership** → production wiring already supports `SqliteOwnershipStore` for same-host multi-worker; Redis / Postgres advisory locks plug into the same `SessionOwnershipStore` interface for multi-host.
+2. **Rate-limit tokens** → a shared token source (Redis `INCR` with TTL) behind the `RateLimitStore` interface so the per-key budget doesn't 2× when worker count doubles.
+3. **Event fan-out** → a pub/sub layer (Redis Streams, NATS) behind the `ConnectionRegistry` interface so an SSE/WS subscriber on worker A can see events emitted by worker B.
 4. **Replay buffer** → durable per-session log, since in-process ring buffer is lost on worker crash.
 5. **API keys + scopes** → shared storage; currently loaded once at boot.
 
-None of these are in v0.2. They are candidates for v0.3 if someone needs horizontal scaling. The current posture is intentional: single-process keeps the failure modes legible and the local development story fast.
+The current posture is intentional: single-process-by-default keeps the failure modes legible and the local development story fast; the seams let a v0.3 deploy scale horizontally without source surgery.
 
 ## Storage
 
