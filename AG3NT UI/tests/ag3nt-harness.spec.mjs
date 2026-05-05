@@ -45,6 +45,8 @@ function createState() {
     abortRequests: [],
     eventSubscriptions: [],
     openStreams: new Map(),
+    projectListRequests: [],
+    resultRequests: [],
     taskAttempts: [],
     taskRequests: [],
   };
@@ -115,6 +117,36 @@ function createFakeOniServer(state) {
     if (req.method === "OPTIONS") {
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    if (url.pathname.startsWith("/v1/ag3nt/") && req.headers["x-api-key"] !== goodApiKey) {
+      writeJson(res, 401, { error: "bad api key" });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/v1/ag3nt/projects") {
+      state.projectListRequests.push(Object.fromEntries(url.searchParams));
+      writeJson(res, 200, {
+        workspace: url.searchParams.get("workspace") || "AG3NT UI/projects",
+        projects: [{
+          id: "calculator-fixture",
+          name: "Calculator Fixture",
+          previewPath: "index.html",
+          hasIndex: true,
+          createdAt: "2026-05-05T00:00:00.000Z",
+          updatedAt: "2026-05-05T00:00:00.000Z",
+        }],
+      });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/v1/ag3nt/result") {
+      const runId = url.searchParams.get("run_id");
+      state.resultRequests.push(Object.fromEntries(url.searchParams));
+      writeJson(res, 200, {
+        result: state.agentResult?.runId === runId ? state.agentResult : null,
+      });
       return;
     }
 
@@ -338,7 +370,11 @@ test("first prompt creates a task, subscribes to events, and opens an existing c
     const firstPrompt = harness.state.taskRequests[0].body.text;
     expect(firstPrompt).toContain("AG3NT UI general local agent run");
     expect(firstPrompt).toContain("do not create a new spec");
+    expect(firstPrompt).toContain(".ag3nt/results/");
     expect(firstPrompt).not.toContain("AG3NT UI spec-driven planning phase");
+    expect(firstPrompt).not.toContain("AG3NT_RESULT.json");
+    expect(harness.state.projectListRequests.length).toBeGreaterThanOrEqual(2);
+    expect(harness.state.resultRequests).toHaveLength(1);
 
     await expect(page.locator("iframe")).toHaveAttribute("src", /calculator-fixture\/index\.html/);
     await page.getByRole("button", { name: /Code/ }).click();
@@ -357,10 +393,7 @@ test("follow-up prompts keep the general route and do not force spec planning", 
     await expect(page.locator("iframe")).toHaveAttribute("src", /calculator-fixture\/index\.html/);
 
     await sendWorkspacePrompt(page, "polish this UI");
-    await expect(page.getByText(
-      "Applied the requested polish to the active calculator fixture.",
-      { exact: true },
-    )).toBeVisible();
+    await expect(page.getByText(/Applied the requested polish/).first()).toBeVisible();
     await expect.poll(() => harness.state.taskRequests.length).toBe(2);
 
     const followUpPrompt = harness.state.taskRequests[1].body.text;

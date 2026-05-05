@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 1
+- **Completed:** 2
 - **Discovered during optimization:** 0
-- **Next item:** #2 - Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API
+- **Next item:** #3 - Harden agent-chosen route behavior
 
 ## Baseline Audit - 2026-05-05
 
@@ -40,7 +40,7 @@
 | # | Block | Title | Priority | Status |
 |---|---|---|---|---|
 | 1 | UI Test Harness | Build an AG3NT browser integration harness | Critical | DONE |
-| 2 | UI Contract | Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API | Critical | TODO |
+| 2 | UI Contract | Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API | Critical | DONE |
 | 3 | Routing | Harden agent-chosen route behavior | High | TODO |
 | 4 | Progress | Replace fake progress with event-backed run status | High | TODO |
 | 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | TODO |
@@ -60,6 +60,7 @@
 | # | Item | Date | Session | Commit | Notes |
 |---|---|---|---|---|---|
 | 1 | Build an AG3NT browser integration harness | 2026-05-05 | local opt session 1 | this commit | Added Playwright harness with fake Oni HTTP/SSE server, calculator fixture, disconnected/auth/task/SSE/open/follow-up/abort coverage, and `npm run ag3nt:harness`. Full gates passed. |
+| 2 | Replace directory scraping and global result handoff with typed project-result API | 2026-05-05 | local opt session 2 | this commit | Added `/v1/ag3nt/projects`, `/v1/ag3nt/result`, per-run `.ag3nt/results/<run-id>.json`, UI typed API calls, local-server tests, and harness regression checks. Full gates passed. |
 
 ## Discovered Items
 
@@ -77,6 +78,15 @@
 - Harness verifies disconnected backend behavior, bad API key handling without retry storms, `/v1/task` creation, SSE subscription, existing calculator project open, follow-up prompt routing without forced spec planning, and abort endpoint calls.
 - Verification: `npm run typecheck`, `npm run build`, `npm test`, `npm run lint`, and `npm run ag3nt:harness` passed.
 - Next: Item #2, replace static directory scraping and `AG3NT_RESULT.json` with a typed project-result API.
+
+### 2026-05-05 - Local Opt Session 2
+
+- Worked Item #2: replaced static project directory scraping and the global result handoff with typed local APIs.
+- Added authenticated local endpoints for project metadata and per-run project results.
+- UI now calls `/v1/ag3nt/projects` and `/v1/ag3nt/result`, and prompts write `.ag3nt/results/<run-id>.json` instead of a global result file.
+- Added local-server coverage for typed project metadata and stale run-id protection.
+- Verification: `npm run typecheck`, `npm run build`, `npm test`, `npm run lint`, and `npm run ag3nt:harness` passed.
+- Next: Item #3, formalize route behavior beyond prompt-only routing.
 
 ## Restart Notes
 

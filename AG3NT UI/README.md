@@ -37,14 +37,18 @@ pipeline. The agent can open an existing project, inspect files, apply a
 change, answer directly, create a new app, or choose a spec-driven planning
 stage when the task is complex enough to need one.
 
-When the agent selects or creates a project, it writes
-`AG3NT UI/projects/AG3NT_RESULT.json` so the UI knows which folder to load in
-the Preview and Code tabs.
+When the agent selects or creates a project, it writes a per-run result file
+under `AG3NT UI/projects/.ag3nt/results/<run-id>.json`. The UI reads that
+through the typed local `/v1/ag3nt/result` API, so stale global result files
+cannot select the wrong project.
 
 The Preview tab iframes the selected project's real `index.html`, the Code tab
 reads real files from that project, and the Planning tab shows either the
 general agent route or generated phases/tasks/subtasks plus the live Oni SSE
 event stream.
+
+Project discovery uses the typed local `/v1/ag3nt/projects` API. The UI no
+longer scrapes the static `/projects/` directory listing.
 
 The browser never receives your ChatGPT/OpenAI subscription token. The local
 server calls the installed `codex` CLI, which uses the existing ChatGPT login

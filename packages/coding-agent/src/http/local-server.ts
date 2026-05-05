@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "../cli-args.js";
 import { getConfig } from "../config.js";
 import { withRetry } from "../retry.js";
@@ -23,6 +23,7 @@ import {
 import { buildAgentStack } from "../setup/agent-stack.js";
 import {
   createHttpServer,
+  type HttpExtraRouteContext,
   type HttpServerHandle,
   type HttpServerPromptingRuntime,
   type HttpRuntimeFactoryArgs,
@@ -54,6 +55,237 @@ export interface LocalServerHandle {
   host: string;
   port: number;
   stop(): Promise<void>;
+}
+
+export interface Ag3ntProjectRecord {
+  id: string;
+  name: string;
+  previewPath: string | null;
+  hasIndex: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Ag3ntRunResult {
+  runId: string;
+  action: "open_project" | "created_project" | "updated_project" | "planned_project" | "answered" | "local_task";
+  projectId: string | null;
+  projectName: string | null;
+  previewPath: string;
+  planningUsed: boolean;
+  summary: string;
+}
+
+const DEFAULT_AG3NT_WORKSPACE = "AG3NT UI/projects";
+const AG3NT_PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const AG3NT_RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const AG3NT_ACTIONS = new Set<Ag3ntRunResult["action"]>([
+  "open_project",
+  "created_project",
+  "updated_project",
+  "planned_project",
+  "answered",
+  "local_task",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function resolveAg3ntWorkspace(cwd: string, workspace: string | null): string {
+  const value = workspace?.trim() || DEFAULT_AG3NT_WORKSPACE;
+  return resolve(cwd, value);
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    const s = await stat(path);
+    return s.isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function readProjectDisplayName(projectDir: string, id: string): Promise<string> {
+  try {
+    const plan = JSON.parse(await readFile(join(projectDir, "PROJECT_PLAN.json"), "utf8")) as unknown;
+    if (isRecord(plan) && typeof plan.name === "string" && plan.name.trim()) {
+      return plan.name.trim();
+    }
+  } catch {
+    /* fall through */
+  }
+  try {
+    const html = await readFile(join(projectDir, "index.html"), "utf8");
+    const title = /<title>\s*([^<]+?)\s*<\/title>/i.exec(html)?.[1]?.trim();
+    if (title) return title;
+  } catch {
+    /* fall through */
+  }
+  try {
+    const readme = await readFile(join(projectDir, "README.md"), "utf8");
+    const heading = /^#\s+(.+)$/m.exec(readme)?.[1]?.trim();
+    if (heading) return heading;
+  } catch {
+    /* fall through */
+  }
+  return id;
+}
+
+export async function listAg3ntProjects(cwd: string, workspace: string | null): Promise<Ag3ntProjectRecord[]> {
+  const workspaceRoot = resolveAg3ntWorkspace(cwd, workspace);
+  await mkdir(workspaceRoot, { recursive: true });
+  const entries = await readdir(workspaceRoot, { withFileTypes: true });
+  const projects: Ag3ntProjectRecord[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === ".ag3nt" || !AG3NT_PROJECT_ID_RE.test(entry.name)) {
+      continue;
+    }
+    const projectDir = join(workspaceRoot, entry.name);
+    const s = await stat(projectDir);
+    const hasIndex = await fileExists(join(projectDir, "index.html"));
+    projects.push({
+      id: entry.name,
+      name: await readProjectDisplayName(projectDir, entry.name),
+      previewPath: hasIndex ? "index.html" : null,
+      hasIndex,
+      createdAt: s.birthtime.toISOString(),
+      updatedAt: s.mtime.toISOString(),
+    });
+  }
+  return projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+}
+
+function resultPath(cwd: string, workspace: string | null, runId: string): string {
+  return join(resolveAg3ntWorkspace(cwd, workspace), ".ag3nt", "results", `${runId}.json`);
+}
+
+function normalizeProjectId(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "null" || !AG3NT_PROJECT_ID_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function normalizePreviewPath(value: unknown): string {
+  if (typeof value !== "string") return "index.html";
+  const trimmed = value.trim().replace(/\\/g, "/");
+  if (!trimmed || trimmed.startsWith("/") || trimmed.includes("..")) return "index.html";
+  return trimmed;
+}
+
+function normalizeAg3ntResult(value: unknown, expectedRunId?: string): Ag3ntRunResult | null {
+  if (!isRecord(value)) return null;
+  const rawRunId = typeof value.runId === "string"
+    ? value.runId
+    : typeof value.run_id === "string"
+      ? value.run_id
+      : "";
+  const runId = rawRunId.trim();
+  if (!AG3NT_RUN_ID_RE.test(runId) || (expectedRunId && runId !== expectedRunId)) {
+    return null;
+  }
+  const rawAction = typeof value.action === "string" ? value.action : "answered";
+  const action = AG3NT_ACTIONS.has(rawAction as Ag3ntRunResult["action"])
+    ? rawAction as Ag3ntRunResult["action"]
+    : "answered";
+  const rawProjectName = typeof value.projectName === "string"
+    ? value.projectName
+    : typeof value.project_name === "string"
+      ? value.project_name
+      : null;
+  return {
+    runId,
+    action,
+    projectId: normalizeProjectId(value.projectId ?? value.project_id),
+    projectName: rawProjectName?.trim() || null,
+    previewPath: normalizePreviewPath(value.previewPath ?? value.preview_path),
+    planningUsed: Boolean(value.planningUsed ?? value.planning_used),
+    summary: typeof value.summary === "string" ? value.summary.trim() : "",
+  };
+}
+
+export async function readAg3ntResult(
+  cwd: string,
+  workspace: string | null,
+  runId: string,
+): Promise<Ag3ntRunResult | null> {
+  if (!AG3NT_RUN_ID_RE.test(runId)) return null;
+  try {
+    const parsed = JSON.parse(await readFile(resultPath(cwd, workspace, runId), "utf8")) as unknown;
+    return normalizeAg3ntResult(parsed, runId);
+  } catch {
+    return null;
+  }
+}
+
+async function writeAg3ntResult(
+  cwd: string,
+  workspace: string | null,
+  result: Ag3ntRunResult,
+): Promise<void> {
+  const path = resultPath(cwd, workspace, result.runId);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(result, null, 2)}\n`, "utf8");
+}
+
+function createAg3ntRoutes(cwd: string): (ctx: HttpExtraRouteContext) => Promise<boolean> {
+  return async (ctx) => {
+    if (!ctx.pathname.startsWith("/v1/ag3nt/")) return false;
+    try {
+      if (ctx.method === "GET" && ctx.pathname === "/v1/ag3nt/projects") {
+        const workspace = ctx.searchParams.get("workspace") ?? ctx.searchParams.get("workspace_root");
+        ctx.sendJson(200, {
+          workspace: workspace?.trim() || DEFAULT_AG3NT_WORKSPACE,
+          projects: await listAg3ntProjects(cwd, workspace),
+        });
+        return true;
+      }
+
+      if (ctx.method === "GET" && ctx.pathname === "/v1/ag3nt/result") {
+        const workspace = ctx.searchParams.get("workspace") ?? ctx.searchParams.get("workspace_root");
+        const runId = ctx.searchParams.get("run_id") ?? ctx.searchParams.get("runId") ?? "";
+        if (!AG3NT_RUN_ID_RE.test(runId)) {
+          ctx.sendJson(400, { error: "invalid_run_id" });
+          return true;
+        }
+        ctx.sendJson(200, { result: await readAg3ntResult(cwd, workspace, runId) });
+        return true;
+      }
+
+      if (ctx.method === "POST" && ctx.pathname === "/v1/ag3nt/result") {
+        const parsed = await ctx.readJsonBody();
+        if (parsed && "tooLarge" in parsed) {
+          ctx.sendJson(413, { error: "body_too_large" });
+          return true;
+        }
+        if (!parsed) {
+          ctx.sendJson(400, { error: "invalid_body" });
+          return true;
+        }
+        const workspace = typeof parsed.workspace === "string"
+          ? parsed.workspace
+          : typeof parsed.workspace_root === "string"
+            ? parsed.workspace_root
+            : null;
+        const result = normalizeAg3ntResult(parsed);
+        if (!result) {
+          ctx.sendJson(400, { error: "invalid_result" });
+          return true;
+        }
+        await writeAg3ntResult(cwd, workspace, result);
+        ctx.sendJson(200, { result });
+        return true;
+      }
+
+      ctx.sendJson(404, { error: "route_not_found", url: ctx.pathname });
+      return true;
+    } catch (e) {
+      ctx.sendJson(500, { error: "internal", message: (e as Error).message });
+      return true;
+    }
+  };
 }
 
 class LocalHttpRuntime implements HttpServerPromptingRuntime {
@@ -290,6 +522,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     corsOrigins: options.corsOrigins ?? ["*"],
     ownershipStore: store.ownershipStore(),
     storageHealth,
+    extraRoutes: createAg3ntRoutes(cwd),
   });
   const bound = await server.start(options.port ?? 8787, options.host ?? "127.0.0.1");
 

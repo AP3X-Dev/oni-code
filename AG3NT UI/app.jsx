@@ -157,14 +157,15 @@ function joinWorkspacePath(root, projectId) {
   return `${(root || DEFAULT_BACKEND.workspaceRoot).replace(/[\\/]+$/, "")}/${projectId}`;
 }
 
-function workspaceFileUrl(config, path) {
-  const cleanPath = path.split("/").map(encodeURIComponent).join("/");
-  return `${normalizeStaticBaseUrl(config.staticBaseUrl)}/projects/${cleanPath}`;
-}
-
 function projectFileUrl(config, projectId, path) {
   const cleanPath = path.split("/").map(encodeURIComponent).join("/");
   return `${normalizeStaticBaseUrl(config.staticBaseUrl)}/projects/${encodeURIComponent(projectId)}/${cleanPath}`;
+}
+
+function ag3ntApiPath(path, params = {}) {
+  const query = new URLSearchParams(params);
+  const qs = query.toString();
+  return `/v1/ag3nt/${path}${qs ? `?${qs}` : ""}`;
 }
 
 function buildSpecPrompt(prompt) {
@@ -235,7 +236,11 @@ function buildChangePrompt(prompt) {
 
 function buildAgentPrompt(prompt, context) {
   const knownProjects = context.knownProjects.length > 0
-    ? context.knownProjects.map(p => `- ${p}`).join("\n")
+    ? context.knownProjects.map(p => {
+        if (typeof p === "string") return `- ${p}`;
+        const label = p.name && p.name !== p.id ? `${p.id} (${p.name})` : p.id;
+        return `- ${label}`;
+      }).join("\n")
     : "- none detected";
   const activeProject = context.activeProjectId
     ? `${context.activeProjectId}${context.activeProjectName ? ` (${context.activeProjectName})` : ""}`
@@ -275,8 +280,10 @@ function buildAgentPrompt(prompt, context) {
     "Active project files already loaded in the UI:",
     activeFiles,
     "",
-    "When you select, create, update, or plan a project, write this JSON file:",
-    `${context.workspaceRoot}/AG3NT_RESULT.json`,
+    "When you select, create, update, or plan a project, write this per-run JSON file:",
+    `${context.workspaceRoot}/.ag3nt/results/${context.runId}.json`,
+    "Create the .ag3nt/results directory if it does not exist.",
+    "Do not write any global result file; the UI reads the typed local result API for this run id.",
     "",
     "Use this exact shape:",
     "{",
@@ -401,31 +408,36 @@ async function loadProjectFiles(config, projectId) {
 }
 
 async function loadProjectIndex(config) {
-  const res = await fetch(`${normalizeStaticBaseUrl(config.staticBaseUrl)}/projects/?t=${Date.now()}`, { cache: "no-store" });
-  if (!res.ok) return [];
-  const html = await res.text();
-  const projects = [];
-  const re = /href="([^"]+\/)"/g;
-  let match;
-  while ((match = re.exec(html)) !== null) {
-    const raw = match[1];
-    if (!raw || raw === "../" || raw.startsWith("?")) continue;
-    const decoded = decodeURIComponent(raw.replace(/\/$/, ""));
-    if (decoded && decoded !== "." && decoded !== "..") projects.push(decoded);
-  }
-  return Array.from(new Set(projects)).sort();
+  const data = await getOniJson(config, ag3ntApiPath("projects", {
+    workspace: normalizeWorkspacePath(config.workspaceRoot),
+    t: String(Date.now()),
+  }));
+  return Array.isArray(data.projects) ? data.projects : [];
 }
 
 async function loadAgentResult(config, runId) {
   try {
-    const res = await fetch(`${workspaceFileUrl(config, "AG3NT_RESULT.json")}?t=${Date.now()}`, { cache: "no-store" });
-    if (!res.ok) return null;
-    const parsed = JSON.parse(await res.text());
-    if (!parsed || parsed.runId !== runId) return null;
-    return parsed;
+    const data = await getOniJson(config, ag3ntApiPath("result", {
+      workspace: normalizeWorkspacePath(config.workspaceRoot),
+      run_id: runId,
+      t: String(Date.now()),
+    }));
+    return data.result && data.result.runId === runId ? data.result : null;
   } catch {
     return null;
   }
+}
+
+async function getOniJson(config, path, signal) {
+  const res = await fetch(`${normalizeBaseUrl(config.serverUrl)}${path}`, {
+    headers: { "x-api-key": config.apiKey },
+    signal,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Oni HTTP ${res.status}: ${text || res.statusText}`);
+  }
+  return res.json();
 }
 
 async function postOniJson(config, path, body, signal) {
@@ -927,7 +939,7 @@ function App() {
     const runConfig = { ...backendConfig };
     const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const beforeProjects = await loadProjectIndex(runConfig).catch(() => []);
-    const beforeProjectSet = new Set(beforeProjects);
+    const beforeProjectSet = new Set(beforeProjects.map(p => p.id));
     const activeHasProject = Boolean(activeProjectId && hasExistingProject(existingFiles));
     const agentRoot = normalizeWorkspacePath(runConfig.agentRoot);
     const workspaceRoot = normalizeWorkspacePath(runConfig.workspaceRoot);
@@ -968,14 +980,15 @@ function App() {
 
       const result = await loadAgentResult(runConfig, runId);
       const afterProjects = await loadProjectIndex(runConfig).catch(() => []);
-      const newProjects = afterProjects.filter(id => !beforeProjectSet.has(id));
-      const selectedProjectId = normalizeProjectResultId(result?.projectId) || newProjects[0] || activeProjectId || "";
+      const newProjects = afterProjects.filter(p => !beforeProjectSet.has(p.id));
+      const selectedProjectId = normalizeProjectResultId(result?.projectId) || newProjects[0]?.id || activeProjectId || "";
       if (result?.summary) {
         appendAssistantText(aiMsg.id, `\n\n---\n${result.summary}\n`);
       }
       if (selectedProjectId) {
+        const selectedProject = afterProjects.find(p => p.id === selectedProjectId);
         setProjectId(selectedProjectId);
-        setProjectName(result?.projectName || selectedProjectId);
+        setProjectName(result?.projectName || selectedProject?.name || selectedProjectId);
         setActiveTab("preview");
         await refreshProjectFiles(runConfig, selectedProjectId, { final: true });
       } else {

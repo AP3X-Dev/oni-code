@@ -121,6 +121,23 @@ export interface HttpServerOpts<R extends HttpServerPromptingRuntime> {
    * event emitted on worker A reaches a subscriber on worker B.
    */
   connectionRegistry?: ConnectionRegistry;
+  /**
+   * Optional authenticated route extension point. This is used by local
+   * wrappers such as `oni serve` for product-specific local endpoints
+   * while preserving the core auth, CORS, and rate-limit gates here.
+   */
+  extraRoutes?: (ctx: HttpExtraRouteContext) => boolean | Promise<boolean>;
+}
+
+export interface HttpExtraRouteContext {
+  req: IncomingMessage;
+  res: ServerResponse;
+  method: string;
+  pathname: string;
+  searchParams: URLSearchParams;
+  apiKey: string;
+  readJsonBody(): Promise<Record<string, unknown> | { tooLarge: true } | null>;
+  sendJson(status: number, body: unknown): void;
 }
 
 export interface HttpServerHandle {
@@ -334,7 +351,27 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       return;
     }
 
-    const url = req.url ?? "/";
+    const rawUrl = req.url ?? "/";
+    const parsedUrl = new URL(rawUrl, "http://127.0.0.1");
+    const url = parsedUrl.pathname;
+
+    if (opts.extraRoutes) {
+      const handled = await opts.extraRoutes({
+        req,
+        res,
+        method,
+        pathname: parsedUrl.pathname,
+        searchParams: parsedUrl.searchParams,
+        apiKey: matched.key,
+        readJsonBody: async () => {
+          const body = await readBody(req, maxBody);
+          if ("tooLarge" in body) return body;
+          return parseJsonBody(body);
+        },
+        sendJson: (status, body) => sendJson(res, status, body),
+      });
+      if (handled) return;
+    }
 
     // POST /v1/task
     if (method === "POST" && TASK_RE.test(url)) {
