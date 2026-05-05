@@ -1,0 +1,84 @@
+# Oni Local Agent Optimizer - Progress Log
+
+## Status
+
+- **Branch:** `opt/oni-local-agent-productionization`
+- **Created:** 2026-05-05
+- **Focus:** local AG3NT + `oni serve` + Codex subscription worker productionization
+- **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
+- **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
+- **Total backlog items:** 15
+- **Completed:** 0
+- **Discovered during optimization:** 0
+- **Next item:** #1 - Build an AG3NT browser integration harness
+
+## Baseline Audit - 2026-05-05
+
+### Gate Results
+
+- `npm run typecheck` - pass
+- `npm run build` - pass
+- `npm run lint` - pass
+- `npm test` - pass, 185 files, 1411 tests, 2 skipped
+- AG3NT JSX parse check via esbuild - pass for `app.jsx`, `workspace.jsx`, `preview-pane.jsx`, `code-pane.jsx`
+
+### Dimension Scores
+
+| Dimension | Score | Rationale |
+|---|---:|---|
+| Core runtime correctness | 90% | Large Vitest suite is green; v0.2 optimizer completed. Remaining risks are long-run/dogfood and distributed deployment. |
+| HTTP/SSE/WS transport | 82% | Auth, ownership, rate limit, replay, WS, storage-health tests exist. Multi-worker impls are still deferred. |
+| Codex subscription worker | 55% | Driver exists and maps basic Codex JSON events. Needs live lifecycle, abort, stderr, schema drift, and process-tree tests. |
+| AG3NT UI backend integration | 45% | UI calls Oni and loads generated files, but has no automated browser/fake-backend tests and relies on fragile static-directory scraping/result JSON. |
+| Agent route intelligence | 40% | Prompt now asks agent to choose open/inspect/update/plan/build/answer, but the route contract is prompt-only and not verified. |
+| Swarm/fan-out through AG3NT | 35% | Native Oni swarm/coordinator is tested in core runtime, but AG3NT path currently runs one Oni/Codex session per user run. |
+| Frontend production readiness | 30% | Tailwind CDN, Babel standalone, no build artifact, no Playwright checks, iframe sandbox warning. |
+| Crucible readiness | 25% | Thorough `docs/CRUCIBLE.md` exists, but the executable harness and report format do not. |
+
+## Backlog Items
+
+| # | Block | Title | Priority | Status |
+|---|---|---|---|---|
+| 1 | UI Test Harness | Build an AG3NT browser integration harness | Critical | TODO |
+| 2 | UI Contract | Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API | Critical | TODO |
+| 3 | Routing | Harden agent-chosen route behavior | High | TODO |
+| 4 | Progress | Replace fake progress with event-backed run status | High | TODO |
+| 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | TODO |
+| 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | TODO |
+| 7 | Config | Add safer local connection config and key handling | Medium | TODO |
+| 8 | Swarm | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | High | TODO |
+| 9 | Merge Policy | Add merge/review policy for multi-worker outputs | High | TODO |
+| 10 | UI Build | Convert AG3NT from CDN/Babel prototype to a bundled frontend | High | TODO |
+| 11 | Preview Security | Harden preview iframe sandbox, origin, and redaction | High | TODO |
+| 12 | UI Quality | Improve responsive and accessibility gates | Medium | TODO |
+| 13 | Crucible | Implement the first executable crucible harness slices | High | TODO |
+| 14 | Docs Drift | Update stale docs and release posture | Medium | TODO |
+| 15 | Live Dogfood | Define and run local dogfood scenarios | Medium | TODO |
+
+## Completed Items
+
+| # | Item | Date | Session | Commit | Notes |
+|---|---|---|---|---|---|
+
+## Discovered Items
+
+| # | Item | Discovered While | Priority | Added As |
+|---|---|---|---|---|
+
+## Session History
+
+<!-- Each optimization session appends an entry here. -->
+
+## Restart Notes
+
+1. Start by reading this log, then `docs/prompts/oni-local-agent-optimizer.md`.
+2. Load AMP context if the AMP MCP tools are available:
+   `amp_load(task: "local agent optimizer session: <item>", tags: ["project:oni-code"])`.
+3. Work one backlog item in Mode A, then use Mode B to inspect adjacent code.
+4. Do not revert user changes. This branch was created with an already-dirty worktree.
+5. Verify before commit:
+   - `npm run typecheck`
+   - `npm run build`
+   - `npm test`
+   - `npm run lint`
+   - AG3NT frontend checks relevant to touched UI files
