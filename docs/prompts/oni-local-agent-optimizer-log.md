@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 4
+- **Completed:** 5
 - **Discovered during optimization:** 0
-- **Next item:** #5 - Add live-ish subprocess lifecycle tests for `CodexExecDriver`
+- **Next item:** #6 - Add `oni serve` integration tests with fake driver and scoped cwd
 
 ## Baseline Audit - 2026-05-05
 
@@ -43,7 +43,7 @@
 | 2 | UI Contract | Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API | Critical | DONE |
 | 3 | Routing | Harden agent-chosen route behavior | High | DONE |
 | 4 | Progress | Replace fake progress with event-backed run status | High | DONE |
-| 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | TODO |
+| 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | DONE |
 | 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | TODO |
 | 7 | Config | Add safer local connection config and key handling | Medium | TODO |
 | 8 | Swarm | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | High | TODO |
@@ -63,6 +63,7 @@
 | 2 | Replace directory scraping and global result handoff with typed project-result API | 2026-05-05 | local opt session 2 | this commit | Added `/v1/ag3nt/projects`, `/v1/ag3nt/result`, per-run `.ag3nt/results/<run-id>.json`, UI typed API calls, local-server tests, and harness regression checks. Full gates passed. |
 | 3 | Harden agent-chosen route behavior | 2026-05-05 | local opt session 3 | this commit | Added explicit route protocol values to typed results, normalized server-side routes, UI route event display, harness route assertions, and non-planning compact run copy. Full gates passed. |
 | 4 | Replace fake progress with event-backed run status | 2026-05-05 | local opt session 4 | this commit | Removed elapsed-time progress advancement, moved run progress to Oni HTTP/SSE milestones, added tool update/end handling, exposed step status attributes, and added a stalled-stream harness regression. Full gates passed after rerunning one transient Windows bash timeout. |
+| 5 | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | 2026-05-05 | local opt session 5 | this commit | Added fake Codex subprocess coverage for stdin prompt delivery, argv/cwd/env wiring, JSON and raw stdout streaming, stderr non-zero failures, and abort stop behavior. Full gates passed. |
 
 ## Discovered Items
 
@@ -109,6 +110,14 @@
 - Added a harness case where the fake backend sends only `turn_start`; route and execute remain pending after several seconds.
 - Verification: AG3NT JSX parse checks, `npm run ag3nt:harness`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed. The first full `npm test` run hit a transient Windows `slice-04-bash-hardening` timeout/EBUSY; the isolated test and the full rerun both passed.
 - Next: Item #5, add live-ish subprocess lifecycle tests for `CodexExecDriver`.
+
+### 2026-05-05 - Local Opt Session 5
+
+- Worked Item #5: added live-ish subprocess lifecycle tests for `CodexExecDriver`.
+- Added a fake Codex executable helper that uses the same driver spawn path without invoking the real CLI.
+- Covered formatted prompt delivery over stdin, argv/cwd/env wiring, JSON stdout mapping, raw stdout fallback, non-zero exit stderr detail, and request-signal abort behavior.
+- Verification: `npx vitest run test/drivers/codex-exec.test.ts`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed.
+- Next: Item #6, add `oni serve` integration tests with fake driver and scoped cwd.
 
 ## Restart Notes
 
