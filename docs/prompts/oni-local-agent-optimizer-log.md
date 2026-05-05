@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 5
+- **Completed:** 6
 - **Discovered during optimization:** 0
-- **Next item:** #6 - Add `oni serve` integration tests with fake driver and scoped cwd
+- **Next item:** #7 - Add safer local connection config and key handling
 
 ## Baseline Audit - 2026-05-05
 
@@ -44,7 +44,7 @@
 | 3 | Routing | Harden agent-chosen route behavior | High | DONE |
 | 4 | Progress | Replace fake progress with event-backed run status | High | DONE |
 | 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | DONE |
-| 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | TODO |
+| 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | DONE |
 | 7 | Config | Add safer local connection config and key handling | Medium | TODO |
 | 8 | Swarm | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | High | TODO |
 | 9 | Merge Policy | Add merge/review policy for multi-worker outputs | High | TODO |
@@ -64,6 +64,7 @@
 | 3 | Harden agent-chosen route behavior | 2026-05-05 | local opt session 3 | this commit | Added explicit route protocol values to typed results, normalized server-side routes, UI route event display, harness route assertions, and non-planning compact run copy. Full gates passed. |
 | 4 | Replace fake progress with event-backed run status | 2026-05-05 | local opt session 4 | this commit | Removed elapsed-time progress advancement, moved run progress to Oni HTTP/SSE milestones, added tool update/end handling, exposed step status attributes, and added a stalled-stream harness regression. Full gates passed after rerunning one transient Windows bash timeout. |
 | 5 | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | 2026-05-05 | local opt session 5 | this commit | Added fake Codex subprocess coverage for stdin prompt delivery, argv/cwd/env wiring, JSON and raw stdout streaming, stderr non-zero failures, and abort stop behavior. Full gates passed. |
+| 6 | Add `oni serve` integration tests with fake driver and scoped cwd | 2026-05-05 | local opt session 6 | this commit | Added fake-driver local server coverage for request-scoped task cwd handling, fixed relative cwd resolution to anchor at the local serve root, and rejected cwd traversal with `invalid_cwd`. Full gates passed. |
 
 ## Discovered Items
 
@@ -118,6 +119,15 @@
 - Covered formatted prompt delivery over stdin, argv/cwd/env wiring, JSON stdout mapping, raw stdout fallback, non-zero exit stderr detail, and request-signal abort behavior.
 - Verification: `npx vitest run test/drivers/codex-exec.test.ts`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed.
 - Next: Item #6, add `oni serve` integration tests with fake driver and scoped cwd.
+
+### 2026-05-05 - Local Opt Session 6
+
+- Worked Item #6: added `oni serve` integration tests with a fake driver and request-scoped cwd coverage.
+- Fixed relative `/v1/task` cwd resolution so local runs resolve against the configured serve root instead of the process cwd.
+- Added a root-containment guard so cwd traversal outside the serve root fails with `invalid_cwd` before any driver call.
+- Added local-server coverage that verifies the scoped cwd appears in the permission prompt and that traversal is rejected.
+- Verification: `npx vitest run test/http/local-server-ag3nt.test.ts`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed.
+- Next: Item #7, add safer local connection config and key handling.
 
 ## Restart Notes
 

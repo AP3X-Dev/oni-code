@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "../cli-args.js";
 import { getConfig } from "../config.js";
 import { withRetry } from "../retry.js";
@@ -310,6 +310,19 @@ function createAg3ntRoutes(cwd: string): (ctx: HttpExtraRouteContext) => Promise
   };
 }
 
+function resolveRuntimeCwd(baseCwd: string, requestedCwd: string | undefined): string {
+  const base = resolve(baseCwd);
+  const requested = requestedCwd?.trim();
+  const candidate = requested ? resolve(base, requested) : base;
+  const rel = relative(base, candidate);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    const err = new Error("cwd must be inside the local server root");
+    (err as NodeJS.ErrnoException).code = "EINVALID_CWD";
+    throw err;
+  }
+  return candidate;
+}
+
 class LocalHttpRuntime implements HttpServerPromptingRuntime {
   constructor(
     private readonly runtime: AgentRuntime,
@@ -397,7 +410,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   const pool = new SessionPool<LocalHttpRuntime>({ capacity: 16, bufferSize: 512 });
 
   async function runtimeFactory(factoryArgs: HttpRuntimeFactoryArgs): Promise<LocalHttpRuntime> {
-    const runtimeCwd = resolve(factoryArgs.cwd ?? cwd);
+    const runtimeCwd = resolveRuntimeCwd(cwd, factoryArgs.cwd);
     await mkdir(runtimeCwd, { recursive: true });
     const runtimeDriver = provider === "codex" && !options.deps?.driver
       ? new CodexExecDriver({ cwd: runtimeCwd, sandbox: "workspace-write" })

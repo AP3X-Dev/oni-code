@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MockDriver } from "../../src/llm-driver.js";
+import { MockDriver, type DriverEvent, type DriverRequest, type LLMStreamDriver } from "../../src/llm-driver.js";
 import { startLocalServer, type LocalServerHandle } from "../../src/http/local-server.js";
 
 const API_KEY = "local-ag3nt-test";
@@ -10,7 +10,21 @@ const API_KEY = "local-ag3nt-test";
 let root: string | null = null;
 let handle: LocalServerHandle | null = null;
 
-async function boot(): Promise<{ base: string; workspace: string }> {
+class CapturingDriver implements LLMStreamDriver {
+  private index = 0;
+  public readonly calls: DriverRequest[] = [];
+
+  constructor(private readonly scripts: readonly (readonly DriverEvent[])[]) {}
+
+  async *stream(req: DriverRequest): AsyncIterable<DriverEvent> {
+    this.calls.push(req);
+    const script = this.scripts[this.index] ?? this.scripts[this.scripts.length - 1] ?? [];
+    this.index += 1;
+    for (const event of script) yield event;
+  }
+}
+
+async function boot(options: { driver?: LLMStreamDriver } = {}): Promise<{ base: string; workspace: string }> {
   root = mkdtempSync(join(tmpdir(), "oni-local-ag3nt-"));
   const configRoot = join(root, "config");
   const workspace = "AG3NT UI/projects";
@@ -28,7 +42,7 @@ async function boot(): Promise<{ base: string; workspace: string }> {
     apiKey: API_KEY,
     cwd: root,
     configRoot,
-    deps: { cwd: root, configRoot, driver: new MockDriver([]) },
+    deps: { cwd: root, configRoot, driver: options.driver ?? new MockDriver([]) },
     io: {
       stdout: { write: () => {} },
       stderr: { write: () => {} },
@@ -52,6 +66,49 @@ async function req(base: string, path: string, init: RequestInit = {}): Promise<
     headers.set("content-type", "application/json");
   }
   return fetch(`${base}${path}`, { ...init, headers });
+}
+
+async function readSseUntil(
+  base: string,
+  sessionId: string,
+  predicate: (events: Array<{ type?: string }>) => boolean,
+  timeoutMs = 8000,
+): Promise<Array<{ type?: string }>> {
+  const res = await req(base, `/v1/session/${sessionId}/events`);
+  expect(res.status).toBe(200);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  const events: Array<{ type?: string }> = [];
+  let buffer = "";
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate(events) && Date.now() < deadline) {
+    const remaining = Math.max(1, deadline - Date.now());
+    const read = await Promise.race([
+      reader.read().then(result => ({ kind: "read" as const, result })),
+      new Promise<{ kind: "timeout" }>(resolve => {
+        setTimeout(() => resolve({ kind: "timeout" }), remaining);
+      }),
+    ]);
+    if (read.kind === "timeout") break;
+    const { done, value } = read.result;
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    for (;;) {
+      const idx = buffer.indexOf("\n\n");
+      if (idx < 0) break;
+      const frame = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      const data = frame
+        .split(/\r?\n/)
+        .filter(line => line.startsWith("data:"))
+        .map(line => line.slice(5).trimStart())
+        .join("\n");
+      if (!data) continue;
+      events.push(JSON.parse(data) as { type?: string });
+    }
+  }
+  await reader.cancel().catch(() => {});
+  return events;
 }
 
 describe("oni serve AG3NT project API", () => {
@@ -106,5 +163,69 @@ describe("oni serve AG3NT project API", () => {
     const stale = await req(base, `/v1/ag3nt/result?workspace=${encodeURIComponent(workspace)}&run_id=run-2`);
     expect(stale.status).toBe(200);
     await expect(stale.json()).resolves.toEqual({ result: null });
+  });
+
+  it("runs tasks with a fake driver in a request cwd scoped to the local serve root", async () => {
+    const driver = new CapturingDriver([
+      [
+        {
+          type: "tool_call",
+          id: "read-scoped",
+          name: "read_file",
+          args: { path: "scoped.txt" },
+        },
+        { type: "stop", reason: "tool_use" },
+      ],
+      [
+        { type: "text_delta", text: "read scoped file" },
+        { type: "stop", reason: "end_turn" },
+      ],
+    ]);
+    const { base } = await boot({ driver });
+    const cwd = "task-workspaces/app-one";
+    mkdirSync(join(root!, cwd), { recursive: true });
+    writeFileSync(join(root!, cwd, "scoped.txt"), "from scoped cwd");
+
+    const post = await req(base, "/v1/task", {
+      method: "POST",
+      body: JSON.stringify({
+        session_id: "sess-scoped-cwd",
+        cwd,
+        text: "write a scoped file",
+      }),
+    });
+    expect(post.status).toBe(202);
+
+    const events = await readSseUntil(
+      base,
+      "sess-scoped-cwd",
+      evs => evs.some(e => e.type === "permission_prompt"),
+    );
+    const permissionPrompt = events.find(e => e.type === "permission_prompt") as
+      | ({ type: string; cwd?: string })
+      | undefined;
+
+    expect(permissionPrompt?.cwd).toBe(join(root!, cwd));
+    expect(driver.calls).toHaveLength(1);
+    const abort = await req(base, "/v1/session/sess-scoped-cwd/abort", { method: "POST" });
+    expect(abort.status).toBe(202);
+  });
+
+  it("rejects request cwd values that escape the local serve root", async () => {
+    const driver = new CapturingDriver([[{ type: "text_delta", text: "should not run" }]]);
+    const { base } = await boot({ driver });
+
+    const post = await req(base, "/v1/task", {
+      method: "POST",
+      body: JSON.stringify({
+        session_id: "sess-bad-cwd",
+        cwd: "../outside-root",
+        text: "try to leave the serve root",
+      }),
+    });
+
+    expect(post.status).toBe(400);
+    await expect(post.json()).resolves.toEqual({ error: "invalid_cwd" });
+    expect(driver.calls).toHaveLength(0);
   });
 });

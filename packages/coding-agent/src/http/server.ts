@@ -214,6 +214,12 @@ function parseJsonBody(buf: Buffer): Record<string, unknown> | null {
   }
 }
 
+function errorCode(e: unknown): string | null {
+  return e !== null && typeof e === "object" && typeof (e as { code?: unknown }).code === "string"
+    ? (e as { code: string }).code
+    : null;
+}
+
 const TASK_RE = /^\/v1\/task\/?$/;
 const SESSION_RE = /^\/v1\/session\/([A-Za-z0-9_-]+)\/(message|abort|events)\/?$/;
 const WS_RE = /^\/v1\/session\/([A-Za-z0-9_-]+)\/ws\/?$/;
@@ -426,6 +432,10 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       } catch (e) {
         if (e instanceof SessionPoolBusyError) {
           sendJson(res, 503, { error: "pool_busy" });
+          return;
+        }
+        if (errorCode(e) === "EINVALID_CWD") {
+          sendJson(res, 400, { error: "invalid_cwd" });
           return;
         }
         sendJson(res, 500, { error: "internal", message: (e as Error).message });
