@@ -67,10 +67,15 @@ const PlanningPanel = ({ steps, events = [], title = "Live Agent Run" }) => {
                 {i < steps.length - 1 && (
                   <div className="absolute left-[26px] top-12 w-px h-[calc(100%-32px)] bg-ink-500" />
                 )}
-                <div className={"bg-ink-700 rounded-xl border overflow-hidden transition-all " +
+                <div
+                  data-step-id={step.id}
+                  data-step-status={step.status}
+                  data-step-progress={step.progress ?? ""}
+                  className={"bg-ink-700 rounded-xl border overflow-hidden transition-all " +
                   (step.status === "running" ? "border-blue-500/40 shadow-[0_0_0_1px_rgba(59,130,246,0.15)]"
                   : step.status === "completed" ? "border-emerald-500/20"
-                  : "border-ink-500")}>
+                  : "border-ink-500")}
+                >
                   <button
                     onClick={() => toggle(step.id)}
                     className="w-full p-3.5 flex items-start gap-3 hover:bg-ink-600 transition-colors text-left"

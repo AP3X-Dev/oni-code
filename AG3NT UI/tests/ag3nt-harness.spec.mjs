@@ -208,6 +208,9 @@ function createFakeOniServer(state) {
         }
       };
       send({ type: "turn_start" });
+      if (lower.includes("start-only-turn")) {
+        return;
+      }
       setTimeout(() => send({ type: "message_start" }), 25);
       setTimeout(() => send({ type: "thinking_delta", text: "routing request" }), 50);
       setTimeout(() => send({ type: "text_delta", text: state.agentResult.summary }), 75);
@@ -387,6 +390,26 @@ test("first prompt creates a task, subscribes to events, and opens an existing c
     await page.getByRole("button", { name: /Code/ }).click();
     await expect(page.getByText("index.html").first()).toBeVisible();
     await expect(page.getByText(/Harness Calculator/)).toBeVisible();
+  } finally {
+    await harness.close();
+  }
+});
+
+test("run status waits for backend events instead of elapsed-time progress", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await loadUi(page, harness);
+    await sendLandingPrompt(page, "start-only-turn");
+
+    await expect.poll(() => harness.state.eventSubscriptions.length).toBe(1);
+    await expect(page.locator('[data-step-id="inspect"]')).toHaveAttribute("data-step-status", "running");
+    await expect(page.locator('[data-step-id="route"]')).toHaveAttribute("data-step-status", "pending");
+    await expect(page.locator('[data-step-id="execute"]')).toHaveAttribute("data-step-status", "pending");
+
+    await page.waitForTimeout(3200);
+    await expect(page.locator('[data-step-id="inspect"]')).toHaveAttribute("data-step-status", "running");
+    await expect(page.locator('[data-step-id="route"]')).toHaveAttribute("data-step-status", "pending");
+    await expect(page.locator('[data-step-id="execute"]')).toHaveAttribute("data-step-status", "pending");
   } finally {
     await harness.close();
   }

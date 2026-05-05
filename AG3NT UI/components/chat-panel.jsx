@@ -11,9 +11,11 @@ const Avatar = ({ type }) => (
 const TaskChip = ({ task }) => {
   const Icon = task.status === "completed" ? I.CheckCircle
     : task.status === "running" ? I.Loader
+    : task.status === "error" ? I.X
     : I.ChevronRight;
   const color = task.status === "completed" ? "text-emerald-400"
     : task.status === "running" ? "text-blue-400"
+    : task.status === "error" ? "text-red-400"
     : "text-zinc-500";
   return (
     <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-ink-700 border border-ink-500">

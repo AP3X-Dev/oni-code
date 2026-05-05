@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 3
+- **Completed:** 4
 - **Discovered during optimization:** 0
-- **Next item:** #4 - Replace fake progress with event-backed run status
+- **Next item:** #5 - Add live-ish subprocess lifecycle tests for `CodexExecDriver`
 
 ## Baseline Audit - 2026-05-05
 
@@ -42,7 +42,7 @@
 | 1 | UI Test Harness | Build an AG3NT browser integration harness | Critical | DONE |
 | 2 | UI Contract | Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API | Critical | DONE |
 | 3 | Routing | Harden agent-chosen route behavior | High | DONE |
-| 4 | Progress | Replace fake progress with event-backed run status | High | TODO |
+| 4 | Progress | Replace fake progress with event-backed run status | High | DONE |
 | 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | TODO |
 | 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | TODO |
 | 7 | Config | Add safer local connection config and key handling | Medium | TODO |
@@ -62,6 +62,7 @@
 | 1 | Build an AG3NT browser integration harness | 2026-05-05 | local opt session 1 | this commit | Added Playwright harness with fake Oni HTTP/SSE server, calculator fixture, disconnected/auth/task/SSE/open/follow-up/abort coverage, and `npm run ag3nt:harness`. Full gates passed. |
 | 2 | Replace directory scraping and global result handoff with typed project-result API | 2026-05-05 | local opt session 2 | this commit | Added `/v1/ag3nt/projects`, `/v1/ag3nt/result`, per-run `.ag3nt/results/<run-id>.json`, UI typed API calls, local-server tests, and harness regression checks. Full gates passed. |
 | 3 | Harden agent-chosen route behavior | 2026-05-05 | local opt session 3 | this commit | Added explicit route protocol values to typed results, normalized server-side routes, UI route event display, harness route assertions, and non-planning compact run copy. Full gates passed. |
+| 4 | Replace fake progress with event-backed run status | 2026-05-05 | local opt session 4 | this commit | Removed elapsed-time progress advancement, moved run progress to Oni HTTP/SSE milestones, added tool update/end handling, exposed step status attributes, and added a stalled-stream harness regression. Full gates passed after rerunning one transient Windows bash timeout. |
 
 ## Discovered Items
 
@@ -98,6 +99,16 @@
 - Harness asserts open-project and update-project routes and keeps forced-spec regression coverage.
 - Verification: `npm run typecheck`, `npm run build`, `npm test`, `npm run lint`, and `npm run ag3nt:harness` passed.
 - Next: Item #4, replace timer-based progress with event-backed run status.
+
+### 2026-05-05 - Local Opt Session 4
+
+- Worked Item #4: replaced timer-based AG3NT progress with event-backed run status.
+- Removed the elapsed-time interval that advanced planning, route, and execution steps without backend events.
+- Run progress now advances only from real milestones: task creation, SSE `turn_start`, `message_start`, `thinking_delta`, `tool_start`, `tool_update`, `tool_end`, `text_delta`, `turn_end`, and file refreshes.
+- Added planning step status/progress attributes for browser assertions and surfaced tool error status in chat task chips.
+- Added a harness case where the fake backend sends only `turn_start`; route and execute remain pending after several seconds.
+- Verification: AG3NT JSX parse checks, `npm run ag3nt:harness`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed. The first full `npm test` run hit a transient Windows `slice-04-bash-hardening` timeout/EBUSY; the isolated test and the full rerun both passed.
+- Next: Item #5, add live-ish subprocess lifecycle tests for `CodexExecDriver`.
 
 ## Restart Notes
 

@@ -519,7 +519,6 @@ function App() {
   const [connectionStatus, setConnectionStatus] = React.useState("idle");
   const [sessionId, setSessionId] = React.useState(backendConfig.sessionId || "");
   const streamAbortRef = React.useRef(null);
-  const streamStartedAtRef = React.useRef(0);
   const fileSnapshotRef = React.useRef(new Map());
 
   React.useEffect(() => {
@@ -623,7 +622,7 @@ function App() {
     setPlanningSteps(mode === "agent" ? buildAgentRun() : buildPlanning(dynamicPhases));
     setIsPlanning(true);
     setShowCompactPlanning(true);
-    advancePlanning("intake", { status: "running", progress: 20 });
+    advancePlanning("intake", { status: "running", progress: undefined });
   };
 
   const completePlanning = () => {
@@ -718,36 +717,6 @@ function App() {
     };
   }, [isStreaming, projectId, backendConfig.serverUrl, backendConfig.staticBaseUrl, backendConfig.workspaceRoot]);
 
-  React.useEffect(() => {
-    if (!isStreaming) return;
-    const tick = () => {
-      const elapsed = Math.max(0, Date.now() - streamStartedAtRef.current);
-      const progress = Math.min(95, 45 + Math.floor(elapsed / 2500) * 5);
-      advancePlanning("intake", { status: "completed", progress: 100 });
-      if (runMode === "agent") {
-        advanceAgentRun("inspect", { status: "completed", progress: 100 });
-        advanceAgentRun("route", { status: "running", progress });
-        advanceAgentRun("execute", { status: "running", progress: Math.max(25, progress - 10) });
-      } else if (runMode === "planning") {
-        advancePlanning("spec", { status: "running", progress });
-      } else if (runMode === "building" || runMode === "updating") {
-        advancePlanning("spec", { status: "completed", progress: 100 });
-        advancePlanning("breakdown", { status: "completed", progress: 100 });
-        markImplementationSteps({ status: "running", progress });
-      }
-      if (projectFiles.length > 0) {
-        const fileProgress = Math.min(95, 55 + projectFiles.length * 6);
-        if (runMode === "planning") advancePlanning("breakdown", { status: "running", progress: fileProgress });
-        if (runMode === "building" || runMode === "updating") markImplementationSteps({ status: "running", progress: fileProgress });
-        if (runMode === "agent") advanceAgentRun("execute", { status: "running", progress: fileProgress });
-      }
-      setPreviewProgress(p => Math.min(95, Math.max(p, progress)));
-    };
-    tick();
-    const id = window.setInterval(tick, 2500);
-    return () => window.clearInterval(id);
-  }, [isStreaming, projectFiles.length, runMode]);
-
   const updateAssistantTasks = (id, tasks) => {
     setMessages(prev => prev.map(m => m.id === id ? { ...m, tasks } : m));
   };
@@ -776,6 +745,7 @@ function App() {
   const handleBackendEvent = (event, aiMsgId, runProjectId, runConfig, phase) => {
     appendRunEvent(event);
     if (event.type === "turn_start") {
+      setPreviewProgress(p => Math.max(p, 20));
       advancePlanning("intake", { status: "completed", progress: 100 });
       if (phase === "agent") {
         advanceAgentRun("inspect", { status: "running", progress: 25 });
@@ -797,6 +767,7 @@ function App() {
       return true;
     }
     if (event.type === "message_start") {
+      setPreviewProgress(p => Math.max(p, 30));
       if (phase === "agent") {
         advanceAgentRun("inspect", { status: "completed", progress: 100 });
         advanceAgentRun("route", { status: "running", progress: 45 });
@@ -805,15 +776,16 @@ function App() {
       return true;
     }
     if (event.type === "thinking_delta") {
+      setPreviewProgress(p => Math.max(p, 45));
       if (phase === "agent") {
         advanceAgentRun("route", { status: "running", progress: 65 });
         advanceAgentRun("execute", { status: "running", progress: 35 });
       } else if (phase === "planning") advancePlanning("spec", { status: "running", progress: 70 });
       else markImplementationSteps({ status: "running", progress: 70 });
-      setPreviewProgress(p => Math.max(p, 35));
       return true;
     }
     if (event.type === "tool_start") {
+      setPreviewProgress(p => Math.max(p, 65));
       if (phase === "agent") {
         advanceAgentRun("route", { status: "completed", progress: 100 });
         advanceAgentRun("execute", { status: "running", progress: 60 });
@@ -823,6 +795,38 @@ function App() {
         { id: "connect", title: "Connected to Oni", status: "completed" },
         { id: "turn", title: phase === "agent" ? "Executing local request" : phase === "planning" ? "Planning project" : phase === "updating" ? "Updating project" : "Implementing project", status: "running", progress: 65 },
         { id: `tool-${event.id}`, title: `Tool: ${event.name}`, status: "running", progress: 50 },
+      ]);
+      return true;
+    }
+    if (event.type === "tool_update") {
+      setPreviewProgress(p => Math.max(p, 72));
+      if (phase === "agent") {
+        advanceAgentRun("execute", { status: "running", progress: 72 });
+      } else if (phase === "planning") {
+        advancePlanning("breakdown", { status: "running", progress: 72 });
+      } else {
+        markImplementationSteps({ status: "running", progress: 72 });
+      }
+      updateAssistantTasks(aiMsgId, [
+        { id: "connect", title: "Connected to Oni", status: "completed" },
+        { id: "turn", title: phase === "agent" ? "Executing local request" : phase === "planning" ? "Planning project" : phase === "updating" ? "Updating project" : "Implementing project", status: "running", progress: 72 },
+        { id: `tool-${event.id}`, title: `Tool: ${event.name}`, status: "running", progress: 72 },
+      ]);
+      return true;
+    }
+    if (event.type === "tool_end") {
+      setPreviewProgress(p => Math.max(p, 78));
+      if (phase === "agent") {
+        advanceAgentRun("execute", { status: "running", progress: 78 });
+      } else if (phase === "planning") {
+        advancePlanning("breakdown", { status: "running", progress: 78 });
+      } else {
+        markImplementationSteps({ status: "running", progress: 78 });
+      }
+      updateAssistantTasks(aiMsgId, [
+        { id: "connect", title: "Connected to Oni", status: "completed" },
+        { id: "turn", title: phase === "agent" ? "Executing local request" : phase === "planning" ? "Planning project" : phase === "updating" ? "Updating project" : "Implementing project", status: "running", progress: 78 },
+        { id: `tool-${event.id}`, title: `Tool: ${event.name}`, status: event.is_error ? "error" : "completed" },
       ]);
       return true;
     }
@@ -882,7 +886,6 @@ function App() {
 
   const runOniPhase = async ({ phase, promptText, phaseSessionId, aiMsgId, runProjectId, runConfig, controller, cwdPath }) => {
     setRunMode(phase);
-    streamStartedAtRef.current = Date.now();
     appendRunEvent({
       type: "phase_start",
       text: phase === "agent"
@@ -901,6 +904,11 @@ function App() {
     const created = await postOniJson(runConfig, "/v1/task", body, controller.signal);
     setSessionId(created.session_id);
     setConnectionStatus("streaming");
+    updateAssistantTasks(aiMsgId, [
+      { id: "connect", title: "Connected to Oni", status: "completed" },
+      { id: "turn", title: "Waiting for event stream", status: "running" },
+      { id: "stream", title: "Subscribed to run events", status: "running" },
+    ]);
     await streamOniEvents(runConfig, created.session_id, controller.signal, (event) =>
       handleBackendEvent(event, aiMsgId, runProjectId, runConfig, phase)
     );
@@ -923,7 +931,7 @@ function App() {
       content: "",
       timestamp: new Date(),
       tasks: [
-        { id: "connect", title: "Connecting to local Oni", status: "running", progress: 20 },
+        { id: "connect", title: "Connecting to local Oni", status: "running" },
         { id: "turn", title: "Starting agent turn", status: "pending" },
         { id: "stream", title: "Waiting for stream", status: "pending" },
       ],
@@ -935,7 +943,7 @@ function App() {
     setConnectionStatus("connecting");
     setActiveTab("planning");
     setPreviewPhase("streaming");
-    setPreviewProgress(15);
+    setPreviewProgress(0);
     setProjectName(prev => prev || extractName(prompt, "Oni Session"));
     const runConfig = { ...backendConfig };
     const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -952,7 +960,6 @@ function App() {
     } else {
       fileSnapshotRef.current = new Map(existingFiles.map(f => [f.path, f.content.length]));
     }
-    streamStartedAtRef.current = Date.now();
     setRunMode("agent");
     startPlanning([], "agent");
 
@@ -1011,7 +1018,6 @@ function App() {
       }
     } finally {
       streamAbortRef.current = null;
-      streamStartedAtRef.current = 0;
       setRunMode("idle");
       setIsStreaming(false);
     }
