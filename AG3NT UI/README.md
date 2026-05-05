@@ -37,6 +37,11 @@ pipeline. The agent can open an existing project, inspect files, apply a
 change, answer directly, create a new app, or choose a spec-driven planning
 stage when the task is complex enough to need one.
 
+Runs report an explicit route in their typed result:
+`answer`, `open_project`, `update_project`, `create_direct`,
+`plan_then_build`, or `local_task`. The planning UI is a possible route, not
+the default first step.
+
 When the agent selects or creates a project, it writes a per-run result file
 under `AG3NT UI/projects/.ag3nt/results/<run-id>.json`. The UI reads that
 through the typed local `/v1/ag3nt/result` API, so stale global result files

@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 2
+- **Completed:** 3
 - **Discovered during optimization:** 0
-- **Next item:** #3 - Harden agent-chosen route behavior
+- **Next item:** #4 - Replace fake progress with event-backed run status
 
 ## Baseline Audit - 2026-05-05
 
@@ -41,7 +41,7 @@
 |---|---|---|---|---|
 | 1 | UI Test Harness | Build an AG3NT browser integration harness | Critical | DONE |
 | 2 | UI Contract | Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API | Critical | DONE |
-| 3 | Routing | Harden agent-chosen route behavior | High | TODO |
+| 3 | Routing | Harden agent-chosen route behavior | High | DONE |
 | 4 | Progress | Replace fake progress with event-backed run status | High | TODO |
 | 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | TODO |
 | 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | TODO |
@@ -61,6 +61,7 @@
 |---|---|---|---|---|---|
 | 1 | Build an AG3NT browser integration harness | 2026-05-05 | local opt session 1 | this commit | Added Playwright harness with fake Oni HTTP/SSE server, calculator fixture, disconnected/auth/task/SSE/open/follow-up/abort coverage, and `npm run ag3nt:harness`. Full gates passed. |
 | 2 | Replace directory scraping and global result handoff with typed project-result API | 2026-05-05 | local opt session 2 | this commit | Added `/v1/ag3nt/projects`, `/v1/ag3nt/result`, per-run `.ag3nt/results/<run-id>.json`, UI typed API calls, local-server tests, and harness regression checks. Full gates passed. |
+| 3 | Harden agent-chosen route behavior | 2026-05-05 | local opt session 3 | this commit | Added explicit route protocol values to typed results, normalized server-side routes, UI route event display, harness route assertions, and non-planning compact run copy. Full gates passed. |
 
 ## Discovered Items
 
@@ -87,6 +88,16 @@
 - Added local-server coverage for typed project metadata and stale run-id protection.
 - Verification: `npm run typecheck`, `npm run build`, `npm test`, `npm run lint`, and `npm run ag3nt:harness` passed.
 - Next: Item #3, formalize route behavior beyond prompt-only routing.
+
+### 2026-05-05 - Local Opt Session 3
+
+- Worked Item #3: hardened route behavior with an explicit result protocol.
+- Added route values: `answer`, `open_project`, `update_project`, `create_direct`, `plan_then_build`, and `local_task`.
+- Server normalizes route values in typed AG3NT run results and derives a route from legacy action values when needed.
+- UI prompts now require a route field, surfaces `route_selected` events, and no longer labels the compact agent-run panel as planning by default.
+- Harness asserts open-project and update-project routes and keeps forced-spec regression coverage.
+- Verification: `npm run typecheck`, `npm run build`, `npm test`, `npm run lint`, and `npm run ag3nt:harness` passed.
+- Next: Item #4, replace timer-based progress with event-backed run status.
 
 ## Restart Notes
 

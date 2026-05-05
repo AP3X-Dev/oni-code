@@ -77,6 +77,7 @@ describe("oni serve AG3NT project API", () => {
     const result = {
       workspace,
       runId: "run-1",
+      route: "open_project",
       action: "open_project",
       projectId: "calculator-fixture",
       projectName: "Calculator Fixture",
@@ -96,6 +97,7 @@ describe("oni serve AG3NT project API", () => {
     await expect(current.json()).resolves.toEqual({
       result: expect.objectContaining({
         runId: "run-1",
+        route: "open_project",
         projectId: "calculator-fixture",
         summary: "Opened calculator.",
       }),

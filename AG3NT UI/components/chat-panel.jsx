@@ -37,6 +37,7 @@ const ChatPanel = ({
   onOpenPlanningTab,
   connectionStatus,
   onNewThread,
+  compactTitle = "AG3NT is running",
 }) => {
   const scrollRef = React.useRef(null);
 
@@ -116,7 +117,7 @@ const ChatPanel = ({
           <div className="bg-ink-700 rounded-lg border border-ink-500 p-3">
             <div className="flex items-center gap-2 mb-2.5">
               <I.Brain size={14} className="text-accent" />
-              <span className="text-[12px] font-medium text-white">AG3NT is planning</span>
+              <span className="text-[12px] font-medium text-white">{compactTitle}</span>
               <span className="ml-auto text-[10px] font-mono text-zinc-500">
                 {planningSteps.filter(s => s.status === "completed").length}/{planningSteps.length}
               </span>

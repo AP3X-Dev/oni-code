@@ -68,6 +68,20 @@ const TabBtn = ({ active, onClick, children, badge }) => (
   </button>
 );
 
+const hasAgentRunSteps = (steps = []) => steps.some(step => step.estimatedTime === "agent");
+
+const compactPlanningTitle = (steps = []) => (
+  hasAgentRunSteps(steps) ? "AG3NT is running" : "AG3NT is planning"
+);
+
+const planningPanelTitle = (runMode, steps = []) => {
+  if (hasAgentRunSteps(steps)) return "Agent Run";
+  if (runMode === "planning") return "Planning Stage";
+  if (runMode === "updating") return "Update Stage";
+  if (runMode === "building") return "Implementation Stage";
+  return "Spec-Driven Run";
+};
+
 const Workspace = ({
   projectName,
   messages, isStreaming, chatInput, setChatInput, onSend,
@@ -111,6 +125,7 @@ const Workspace = ({
           onOpenPlanningTab={() => setActiveTab("planning")}
           connectionStatus={connectionStatus}
           onNewThread={onNewThread}
+          compactTitle={compactPlanningTitle(planningSteps)}
         />
         <div
           onMouseDown={onResizeStart}
@@ -166,7 +181,7 @@ const Workspace = ({
               <PlanningPanel
                 steps={planningSteps}
                 events={runEvents}
-                title={runMode === "agent" ? "Agent Run" : runMode === "planning" ? "Planning Stage" : runMode === "updating" ? "Update Stage" : runMode === "building" ? "Implementation Stage" : "Spec-Driven Run"}
+                title={planningPanelTitle(runMode, planningSteps)}
               />
             </div>
           )}

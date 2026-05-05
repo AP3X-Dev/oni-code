@@ -68,6 +68,7 @@ export interface Ag3ntProjectRecord {
 
 export interface Ag3ntRunResult {
   runId: string;
+  route: "answer" | "open_project" | "update_project" | "create_direct" | "plan_then_build" | "local_task";
   action: "open_project" | "created_project" | "updated_project" | "planned_project" | "answered" | "local_task";
   projectId: string | null;
   projectName: string | null;
@@ -85,6 +86,14 @@ const AG3NT_ACTIONS = new Set<Ag3ntRunResult["action"]>([
   "updated_project",
   "planned_project",
   "answered",
+  "local_task",
+]);
+const AG3NT_ROUTES = new Set<Ag3ntRunResult["route"]>([
+  "answer",
+  "open_project",
+  "update_project",
+  "create_direct",
+  "plan_then_build",
   "local_task",
 ]);
 
@@ -175,6 +184,14 @@ function normalizePreviewPath(value: unknown): string {
   return trimmed;
 }
 
+function routeFromAction(action: Ag3ntRunResult["action"]): Ag3ntRunResult["route"] {
+  if (action === "created_project") return "create_direct";
+  if (action === "updated_project") return "update_project";
+  if (action === "planned_project") return "plan_then_build";
+  if (action === "answered") return "answer";
+  return action;
+}
+
 function normalizeAg3ntResult(value: unknown, expectedRunId?: string): Ag3ntRunResult | null {
   if (!isRecord(value)) return null;
   const rawRunId = typeof value.runId === "string"
@@ -190,6 +207,10 @@ function normalizeAg3ntResult(value: unknown, expectedRunId?: string): Ag3ntRunR
   const action = AG3NT_ACTIONS.has(rawAction as Ag3ntRunResult["action"])
     ? rawAction as Ag3ntRunResult["action"]
     : "answered";
+  const rawRoute = typeof value.route === "string" ? value.route : routeFromAction(action);
+  const route = AG3NT_ROUTES.has(rawRoute as Ag3ntRunResult["route"])
+    ? rawRoute as Ag3ntRunResult["route"]
+    : routeFromAction(action);
   const rawProjectName = typeof value.projectName === "string"
     ? value.projectName
     : typeof value.project_name === "string"
@@ -197,6 +218,7 @@ function normalizeAg3ntResult(value: unknown, expectedRunId?: string): Ag3ntRunR
       : null;
   return {
     runId,
+    route,
     action,
     projectId: normalizeProjectId(value.projectId ?? value.project_id),
     projectName: rawProjectName?.trim() || null,

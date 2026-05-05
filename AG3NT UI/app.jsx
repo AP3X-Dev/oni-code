@@ -255,12 +255,12 @@ function buildAgentPrompt(prompt, context) {
     "First decide what the user is asking for, then act directly.",
     "",
     "Valid routes include:",
-    "- Open an existing generated app by selecting the matching project folder.",
-    "- Inspect or explain local files.",
-    "- Modify the active project or another requested project.",
-    "- Create a new app or file when asked.",
-    "- Use a spec/planning stage only when the request is broad, ambiguous, high-risk, or explicitly asks for planning/spec-driven development.",
-    "- Answer conversationally when no filesystem action is needed.",
+    "- answer: answer conversationally when no filesystem action is needed.",
+    "- open_project: open an existing generated app by selecting the matching project folder.",
+    "- update_project: modify the active project or another requested project.",
+    "- create_direct: create a new small app or file directly without planning artifacts.",
+    "- plan_then_build: use a spec/planning stage for broad, ambiguous, high-risk, or explicitly spec-driven builds.",
+    "- local_task: run or inspect something on the local machine that is not a generated app workflow.",
     "",
     "Important behavior:",
     "- If the user asks to open something like the calculator, find the best matching existing project and select it; do not create a new spec.",
@@ -288,6 +288,7 @@ function buildAgentPrompt(prompt, context) {
     "Use this exact shape:",
     "{",
     `  "runId": "${context.runId}",`,
+    '  "route": "answer | open_project | update_project | create_direct | plan_then_build | local_task",',
     '  "action": "open_project | created_project | updated_project | planned_project | answered | local_task",',
     '  "projectId": "folder-name-or-null",',
     '  "projectName": "Human readable name or null",',
@@ -983,6 +984,7 @@ function App() {
       const newProjects = afterProjects.filter(p => !beforeProjectSet.has(p.id));
       const selectedProjectId = normalizeProjectResultId(result?.projectId) || newProjects[0]?.id || activeProjectId || "";
       if (result?.summary) {
+        if (result.route) appendRunEvent({ type: "route_selected", text: result.route });
         appendAssistantText(aiMsg.id, `\n\n---\n${result.summary}\n`);
       }
       if (selectedProjectId) {

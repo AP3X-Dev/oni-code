@@ -76,6 +76,7 @@ function makeAgentResult(prompt, body) {
   if (lower.includes("open") && lower.includes("calculator")) {
     return {
       runId,
+      route: "open_project",
       action: "open_project",
       projectId,
       projectName: "Calculator Fixture",
@@ -87,6 +88,7 @@ function makeAgentResult(prompt, body) {
   if (lower.includes("polish")) {
     return {
       runId,
+      route: "update_project",
       action: "updated_project",
       projectId,
       projectName: "Calculator Fixture",
@@ -97,6 +99,7 @@ function makeAgentResult(prompt, body) {
   }
   return {
     runId,
+    route: "answer",
     action: "answered",
     projectId: null,
     projectName: null,
@@ -338,6 +341,8 @@ test("shows a disconnected state when the backend is unavailable", async ({ page
     await loadUi(page, harness, { serverUrl: "http://127.0.0.1:9" });
     await sendLandingPrompt(page, "hello");
     await expect(page.getByText("Connection failed", { exact: true })).toBeVisible();
+    await expect(page.getByText("AG3NT is running", { exact: true })).toBeVisible();
+    await expect(page.getByText("AG3NT is planning", { exact: true })).toHaveCount(0);
   } finally {
     await harness.close();
   }
@@ -369,12 +374,14 @@ test("first prompt creates a task, subscribes to events, and opens an existing c
 
     const firstPrompt = harness.state.taskRequests[0].body.text;
     expect(firstPrompt).toContain("AG3NT UI general local agent run");
+    expect(firstPrompt).toContain('"route": "answer | open_project | update_project | create_direct | plan_then_build | local_task"');
     expect(firstPrompt).toContain("do not create a new spec");
     expect(firstPrompt).toContain(".ag3nt/results/");
     expect(firstPrompt).not.toContain("AG3NT UI spec-driven planning phase");
     expect(firstPrompt).not.toContain("AG3NT_RESULT.json");
     expect(harness.state.projectListRequests.length).toBeGreaterThanOrEqual(2);
     expect(harness.state.resultRequests).toHaveLength(1);
+    expect(harness.state.agentResult.route).toBe("open_project");
 
     await expect(page.locator("iframe")).toHaveAttribute("src", /calculator-fixture\/index\.html/);
     await page.getByRole("button", { name: /Code/ }).click();
@@ -400,6 +407,7 @@ test("follow-up prompts keep the general route and do not force spec planning", 
     expect(followUpPrompt).toContain("AG3NT UI general local agent run");
     expect(followUpPrompt).toContain("Preserve existing specs/plans");
     expect(followUpPrompt).not.toContain("AG3NT UI spec-driven planning phase");
+    expect(harness.state.agentResult.route).toBe("update_project");
   } finally {
     await harness.close();
   }
