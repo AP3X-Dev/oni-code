@@ -1,0 +1,51 @@
+# AG3NT UI Local Connection
+
+This UI talks to the local Oni HTTP/SSE server.
+
+Start the backend from the repository root:
+
+```powershell
+npm run build
+node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --api-key oni-local-dev --provider codex --model codex/default
+```
+
+Open `AG3NT UI.html` in a browser. The default UI settings already point at:
+
+```text
+http://127.0.0.1:8787
+x-api-key: oni-local-dev
+agent workspace: .
+project workspace: AG3NT UI/projects
+```
+
+For generated app previews and code loading, serve this directory too:
+
+```powershell
+cd "AG3NT UI"
+python -m http.server 8788 --bind 127.0.0.1
+```
+
+Then open:
+
+```text
+http://127.0.0.1:8788/AG3NT%20UI.html
+```
+
+AG3NT writes generated static apps under `AG3NT UI/projects/<project-id>/`.
+Prompts now start as a general local agent run, not an automatic spec/build
+pipeline. The agent can open an existing project, inspect files, apply a
+change, answer directly, create a new app, or choose a spec-driven planning
+stage when the task is complex enough to need one.
+
+When the agent selects or creates a project, it writes
+`AG3NT UI/projects/AG3NT_RESULT.json` so the UI knows which folder to load in
+the Preview and Code tabs.
+
+The Preview tab iframes the selected project's real `index.html`, the Code tab
+reads real files from that project, and the Planning tab shows either the
+general agent route or generated phases/tasks/subtasks plus the live Oni SSE
+event stream.
+
+The browser never receives your ChatGPT/OpenAI subscription token. The local
+server calls the installed `codex` CLI, which uses the existing ChatGPT login
+stored under your local Codex configuration.

@@ -1,0 +1,1140 @@
+// Top-level app: state, Oni HTTP/SSE wiring, planning timeline, Tweaks
+const TWEAK_DEFAULS = /*EDITMODE-BEGIN*/{
+  "logoVariant": "both"
+}/*EDITMODE-END*/;
+
+const BACKEND_STORAGE_KEY = "ag3nt.oni.connection";
+const DEFAULT_BACKEND = {
+  serverUrl: "http://127.0.0.1:8787",
+  apiKey: "oni-local-dev",
+  sessionId: "",
+  staticBaseUrl: "http://127.0.0.1:8788",
+  agentRoot: ".",
+  workspaceRoot: "AG3NT UI/projects",
+};
+
+const PLANNING_BASE = [
+  {
+    id: "intake",
+    title: "Project intake",
+    description: "Interpret the prompt, audience, scope, and likely constraints",
+    estimatedTime: "plan",
+  },
+  {
+    id: "spec",
+    title: "Write product spec",
+    description: "Generate SPEC.md with goals, UX, architecture, data, and acceptance criteria",
+    estimatedTime: "plan",
+    substeps: [
+      { id: "spec-product", title: "Product goals and user workflows", status: "pending" },
+      { id: "spec-ux", title: "UI states and interaction model", status: "pending" },
+      { id: "spec-architecture", title: "Technical architecture and file plan", status: "pending" },
+      { id: "spec-acceptance", title: "Acceptance criteria", status: "pending" },
+    ],
+  },
+  {
+    id: "breakdown",
+    title: "Break down implementation",
+    description: "Generate TASKS.md and PROJECT_PLAN.json with tasks, sub-tasks, and phases",
+    estimatedTime: "plan",
+  },
+];
+
+const DEFAULT_BUILD_PHASE = {
+  id: "implementation",
+  title: "Implement from spec",
+  description: "Build the app from the generated spec and task breakdown",
+  estimatedTime: "build",
+};
+
+const VERIFY_STEP = {
+  id: "verification",
+  title: "Verify generated app",
+  description: "Load generated files, preview index.html, and surface remaining work",
+  estimatedTime: "verify",
+};
+
+const AGENT_RUN_STEPS = [
+  {
+    id: "intake",
+    title: "Understand request",
+    description: "Classify whether this is an open, inspect, edit, build, plan, or local task",
+    estimatedTime: "agent",
+  },
+  {
+    id: "inspect",
+    title: "Inspect local context",
+    description: "Use the current project, known projects, and filesystem context before acting",
+    estimatedTime: "agent",
+  },
+  {
+    id: "route",
+    title: "Choose execution route",
+    description: "Decide whether planning is needed or whether to act directly",
+    estimatedTime: "agent",
+  },
+  {
+    id: "execute",
+    title: "Execute request",
+    description: "Open, update, create, answer, or run the requested local task",
+    estimatedTime: "agent",
+  },
+  {
+    id: "verification",
+    title: "Refresh result",
+    description: "Load the selected project and preview when the run produces one",
+    estimatedTime: "verify",
+  },
+];
+
+const buildPlanning = (dynamicPhases = []) => [
+  ...PLANNING_BASE,
+  ...(dynamicPhases.length > 0 ? dynamicPhases : [DEFAULT_BUILD_PHASE]),
+  VERIFY_STEP,
+].map(s => ({
+  ...s,
+  status: s.status || "pending",
+  progress: s.progress,
+  substeps: s.substeps?.map(ss => ({ ...ss, status: ss.status || "pending" })),
+}));
+
+const buildAgentRun = () => AGENT_RUN_STEPS.map(s => ({
+  ...s,
+  status: "pending",
+  progress: s.progress,
+}));
+
+const GENERATED_FILES = [
+  "SPEC.md",
+  "TASKS.md",
+  "PROJECT_PLAN.json",
+  "ARCHITECTURE.md",
+  "index.html",
+  "styles.css",
+  "app.js",
+  "README.md",
+  "package.json",
+];
+
+function loadBackendConfig() {
+  try {
+    const raw = window.localStorage.getItem(BACKEND_STORAGE_KEY);
+    return raw ? { ...DEFAULT_BACKEND, ...JSON.parse(raw) } : DEFAULT_BACKEND;
+  } catch {
+    return DEFAULT_BACKEND;
+  }
+}
+
+function normalizeBaseUrl(value) {
+  return (value || DEFAULT_BACKEND.serverUrl).replace(/\/+$/, "");
+}
+
+function normalizeStaticBaseUrl(value) {
+  return (value || DEFAULT_BACKEND.staticBaseUrl).replace(/\/+$/, "");
+}
+
+function normalizeWorkspacePath(value) {
+  return (value || ".").replace(/[\\/]+$/, "") || ".";
+}
+
+function makeProjectId(text) {
+  const slug = (text || "app")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36) || "app";
+  return `${slug}-${Date.now().toString(36)}`;
+}
+
+function makeRunSessionId(projectId, phase) {
+  const base = `${projectId}-${phase}-${Date.now().toString(36)}`
+    .replace(/[^A-Za-z0-9_-]/g, "-")
+    .slice(0, 96);
+  return `sess-${base}`;
+}
+
+function joinWorkspacePath(root, projectId) {
+  return `${(root || DEFAULT_BACKEND.workspaceRoot).replace(/[\\/]+$/, "")}/${projectId}`;
+}
+
+function workspaceFileUrl(config, path) {
+  const cleanPath = path.split("/").map(encodeURIComponent).join("/");
+  return `${normalizeStaticBaseUrl(config.staticBaseUrl)}/projects/${cleanPath}`;
+}
+
+function projectFileUrl(config, projectId, path) {
+  const cleanPath = path.split("/").map(encodeURIComponent).join("/");
+  return `${normalizeStaticBaseUrl(config.staticBaseUrl)}/projects/${encodeURIComponent(projectId)}/${cleanPath}`;
+}
+
+function buildSpecPrompt(prompt) {
+  return [
+    "AG3NT UI spec-driven planning phase.",
+    "You are planning a brand new software project before implementation.",
+    "Do not vibe-code. Do not create the final app yet except for tiny placeholder scaffolding if needed.",
+    "Make reasonable assumptions when the prompt is underspecified and document those assumptions.",
+    "Keep all edits inside the current working directory.",
+    "",
+    "Create these planning artifacts:",
+    "1. SPEC.md — full product spec with goals, target users, user flows, UI states, data/state model, architecture, edge cases, and acceptance criteria.",
+    "2. TASKS.md — Markdown checklist with phases, tasks, and sub-tasks. Use nested checkboxes.",
+    "3. PROJECT_PLAN.json — machine-readable plan with this shape:",
+    "{",
+    '  "name": "Project name",',
+    '  "summary": "One paragraph",',
+    '  "assumptions": ["..."],',
+    '  "phases": [',
+    '    { "id": "phase-1", "title": "Phase title", "description": "Goal", "tasks": [',
+    '      { "id": "task-1", "title": "Task title", "description": "What to do", "subtasks": ["Subtask"] }',
+    "    ] }",
+    "  ]",
+    "}",
+    "4. README.md — short local run notes.",
+    "",
+    "User request:",
+    prompt,
+    "",
+    "End with a concise summary of the planned phases and files created.",
+  ].join("\n");
+}
+
+function buildImplementationPrompt(prompt) {
+  return [
+    "AG3NT UI spec-driven implementation phase.",
+    "Read SPEC.md, TASKS.md, and PROJECT_PLAN.json from the current working directory.",
+    "Implement the project according to that written plan. Favor the spec over improvisation.",
+    "Build a real, self-contained static web app that runs directly in a browser.",
+    "Use index.html, styles.css, app.js, and README.md unless the spec calls for more files.",
+    "Update TASKS.md checkboxes to reflect completed work.",
+    "Keep all edits inside the current working directory.",
+    "",
+    "Original user request:",
+    prompt,
+    "",
+    "When finished, briefly describe what you implemented, what remains, and the files changed.",
+  ].join("\n");
+}
+
+function buildChangePrompt(prompt) {
+  return [
+    "AG3NT UI change request phase.",
+    "This is an update to an existing project in the current working directory.",
+    "Read the existing files first, especially SPEC.md, TASKS.md, PROJECT_PLAN.json, index.html, styles.css, and app.js when present.",
+    "Do not restart the project plan.",
+    "Do not rewrite SPEC.md or PROJECT_PLAN.json unless the user explicitly asks to change the product spec or plan.",
+    "Apply the requested change directly to the application files.",
+    "Update TASKS.md only where it helps reflect completed or changed implementation work.",
+    "Keep all edits inside the current working directory.",
+    "",
+    "User change request:",
+    prompt,
+    "",
+    "When finished, briefly describe what changed, any files touched, and anything still remaining.",
+  ].join("\n");
+}
+
+function buildAgentPrompt(prompt, context) {
+  const knownProjects = context.knownProjects.length > 0
+    ? context.knownProjects.map(p => `- ${p}`).join("\n")
+    : "- none detected";
+  const activeProject = context.activeProjectId
+    ? `${context.activeProjectId}${context.activeProjectName ? ` (${context.activeProjectName})` : ""}`
+    : "none";
+  const activeFiles = context.activeFiles.length > 0
+    ? context.activeFiles.map(f => `- ${f.path}`).join("\n")
+    : "- none loaded";
+
+  return [
+    "AG3NT UI general local agent run.",
+    "You are running through Oni/Codex on the user's local machine. Do not assume every request is a new software project.",
+    "First decide what the user is asking for, then act directly.",
+    "",
+    "Valid routes include:",
+    "- Open an existing generated app by selecting the matching project folder.",
+    "- Inspect or explain local files.",
+    "- Modify the active project or another requested project.",
+    "- Create a new app or file when asked.",
+    "- Use a spec/planning stage only when the request is broad, ambiguous, high-risk, or explicitly asks for planning/spec-driven development.",
+    "- Answer conversationally when no filesystem action is needed.",
+    "",
+    "Important behavior:",
+    "- If the user asks to open something like the calculator, find the best matching existing project and select it; do not create a new spec.",
+    "- If the user asks for a direct small build, you may create and implement it directly without planning artifacts.",
+    "- If you choose planning for a complex build, create SPEC.md, TASKS.md, and PROJECT_PLAN.json inside the chosen project folder, then continue implementation only if the plan is clear enough.",
+    "- Keep generated app projects under the configured project workspace.",
+    "- Preserve existing specs/plans unless the request explicitly changes them.",
+    "",
+    `Run id: ${context.runId}`,
+    `Agent cwd: ${context.agentRoot}`,
+    `Project workspace: ${context.workspaceRoot}`,
+    `Active project: ${activeProject}`,
+    "",
+    "Known project folders:",
+    knownProjects,
+    "",
+    "Active project files already loaded in the UI:",
+    activeFiles,
+    "",
+    "When you select, create, update, or plan a project, write this JSON file:",
+    `${context.workspaceRoot}/AG3NT_RESULT.json`,
+    "",
+    "Use this exact shape:",
+    "{",
+    `  "runId": "${context.runId}",`,
+    '  "action": "open_project | created_project | updated_project | planned_project | answered | local_task",',
+    '  "projectId": "folder-name-or-null",',
+    '  "projectName": "Human readable name or null",',
+    '  "previewPath": "index.html",',
+    '  "planningUsed": false,',
+    '  "summary": "Short summary for the UI"',
+    "}",
+    "",
+    "User request:",
+    prompt,
+  ].join("\n");
+}
+
+function hasExistingProject(files) {
+  return files.some(f => ["SPEC.md", "TASKS.md", "PROJECT_PLAN.json", "index.html", "app.js", "styles.css"].includes(f.path));
+}
+
+function normalizeProjectResultId(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "null") return "";
+  if (/[\\/]/.test(trimmed) || trimmed.includes("..")) return "";
+  return trimmed;
+}
+
+function stripJsonFence(text) {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  return (fenced ? fenced[1] : text).trim();
+}
+
+function slugId(value, fallback) {
+  const slug = String(value || fallback)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return slug || fallback;
+}
+
+function parseGeneratedPhases(files) {
+  const plan = files.find(f => f.path === "PROJECT_PLAN.json");
+  if (plan?.content) {
+    try {
+      const parsed = JSON.parse(stripJsonFence(plan.content));
+      if (Array.isArray(parsed.phases)) {
+        return parsed.phases.slice(0, 8).map((phase, i) => {
+          const tasks = Array.isArray(phase.tasks) ? phase.tasks : [];
+          return {
+            id: `phase-${slugId(phase.id || phase.title, String(i + 1))}`,
+            title: String(phase.title || phase.name || `Phase ${i + 1}`),
+            description: String(phase.description || phase.goal || "Planned implementation phase"),
+            estimatedTime: "planned",
+            substeps: tasks.slice(0, 12).map((task, j) => ({
+              id: `task-${slugId(task.id || task.title, `${i + 1}-${j + 1}`)}`,
+              title: String(task.title || task.name || `Task ${j + 1}`),
+              description: Array.isArray(task.subtasks)
+                ? task.subtasks.slice(0, 4).join(" · ")
+                : String(task.description || ""),
+              status: "pending",
+            })),
+          };
+        });
+      }
+    } catch {}
+  }
+
+  const tasks = files.find(f => f.path === "TASKS.md")?.content || "";
+  const lines = tasks.split(/\r?\n/);
+  const phases = [];
+  let current = null;
+  for (const raw of lines) {
+    const heading = raw.match(/^#{1,3}\s+(.+)/);
+    if (heading) {
+      current = {
+        id: `phase-${slugId(heading[1], String(phases.length + 1))}`,
+        title: heading[1].trim(),
+        description: "Planned implementation phase",
+        estimatedTime: "planned",
+        substeps: [],
+      };
+      phases.push(current);
+      continue;
+    }
+    const checkbox = raw.match(/^\s*[-*]\s+\[[ xX]\]\s+(.+)/);
+    if (checkbox) {
+      if (!current) {
+        current = {
+          id: "phase-implementation",
+          title: "Implementation",
+          description: "Generated task breakdown",
+          estimatedTime: "planned",
+          substeps: [],
+        };
+        phases.push(current);
+      }
+      current.substeps.push({
+        id: `task-${slugId(checkbox[1], String(current.substeps.length + 1))}`,
+        title: checkbox[1].trim(),
+        status: raw.includes("[x]") || raw.includes("[X]") ? "completed" : "pending",
+      });
+    }
+  }
+  return phases.filter(p => p.substeps.length > 0).slice(0, 8);
+}
+
+async function loadProjectFiles(config, projectId) {
+  const stamp = Date.now();
+  const out = [];
+  for (const path of GENERATED_FILES) {
+    try {
+      const res = await fetch(`${projectFileUrl(config, projectId, path)}?t=${stamp}`, { cache: "no-store" });
+      if (res.ok) {
+        out.push({ path, content: await res.text(), lang: path.split(".").pop() || "txt" });
+      }
+    } catch {}
+  }
+  return out;
+}
+
+async function loadProjectIndex(config) {
+  const res = await fetch(`${normalizeStaticBaseUrl(config.staticBaseUrl)}/projects/?t=${Date.now()}`, { cache: "no-store" });
+  if (!res.ok) return [];
+  const html = await res.text();
+  const projects = [];
+  const re = /href="([^"]+\/)"/g;
+  let match;
+  while ((match = re.exec(html)) !== null) {
+    const raw = match[1];
+    if (!raw || raw === "../" || raw.startsWith("?")) continue;
+    const decoded = decodeURIComponent(raw.replace(/\/$/, ""));
+    if (decoded && decoded !== "." && decoded !== "..") projects.push(decoded);
+  }
+  return Array.from(new Set(projects)).sort();
+}
+
+async function loadAgentResult(config, runId) {
+  try {
+    const res = await fetch(`${workspaceFileUrl(config, "AG3NT_RESULT.json")}?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) return null;
+    const parsed = JSON.parse(await res.text());
+    if (!parsed || parsed.runId !== runId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function postOniJson(config, path, body, signal) {
+  const res = await fetch(`${normalizeBaseUrl(config.serverUrl)}${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": config.apiKey,
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Oni HTTP ${res.status}: ${text || res.statusText}`);
+  }
+  return res.json();
+}
+
+async function streamOniEvents(config, sessionId, signal, onEvent) {
+  const res = await fetch(`${normalizeBaseUrl(config.serverUrl)}/v1/session/${sessionId}/events`, {
+    headers: { "x-api-key": config.apiKey },
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Oni SSE ${res.status}: ${text || res.statusText}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buffer += decoder.decode(value, { stream: true });
+    let idx = buffer.indexOf("\n\n");
+    while (idx >= 0) {
+      const frame = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      const data = frame
+        .split(/\r?\n/)
+        .filter(line => line.startsWith("data:"))
+        .map(line => line.slice(5).trimStart())
+        .join("\n");
+      if (data) {
+        const keepGoing = onEvent(JSON.parse(data));
+        if (keepGoing === false) {
+          await reader.cancel().catch(() => {});
+          return;
+        }
+      }
+      idx = buffer.indexOf("\n\n");
+    }
+  }
+}
+
+function App() {
+  const [hasStarted, setHasStarted] = React.useState(false);
+  const [chatInput, setChatInput] = React.useState("");
+  const [messages, setMessages] = React.useState([]);
+  const [isStreaming, setIsStreaming] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState("preview");
+  const [isPlanning, setIsPlanning] = React.useState(false);
+  const [planningSteps, setPlanningSteps] = React.useState(buildPlanning());
+  const [showCompactPlanning, setShowCompactPlanning] = React.useState(false);
+  const [previewPhase, setPreviewPhase] = React.useState("idle");
+  const [previewProgress, setPreviewProgress] = React.useState(0);
+  const [projectName, setProjectName] = React.useState("");
+  const [projectId, setProjectId] = React.useState("");
+  const [previewUrl, setPreviewUrl] = React.useState("");
+  const [projectFiles, setProjectFiles] = React.useState([]);
+  const [runEvents, setRunEvents] = React.useState([]);
+  const [runMode, setRunMode] = React.useState("idle");
+  const [tweaks, setTweaks] = React.useState(TWEAK_DEFAULS);
+  const [tweaksOpen, setTweaksOpen] = React.useState(false);
+  const [backendConfig, setBackendConfig] = React.useState(loadBackendConfig);
+  const [connectionStatus, setConnectionStatus] = React.useState("idle");
+  const [sessionId, setSessionId] = React.useState(backendConfig.sessionId || "");
+  const streamAbortRef = React.useRef(null);
+  const streamStartedAtRef = React.useRef(0);
+  const fileSnapshotRef = React.useRef(new Map());
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        BACKEND_STORAGE_KEY,
+        JSON.stringify({ ...backendConfig, sessionId }),
+      );
+    } catch {}
+  }, [backendConfig, sessionId]);
+
+  // sidebar resize
+  const [sidebarWidth, setSidebarWidth] = React.useState(420);
+  React.useEffect(() => {
+    if (typeof window !== "undefined") {
+      setSidebarWidth(Math.max(360, Math.min(520, Math.floor((window.innerWidth - 48) / 3))));
+    }
+  }, []);
+  const resizingRef = React.useRef(false);
+  const onResizeStart = React.useCallback((e) => { resizingRef.current = true; e.preventDefault(); }, []);
+  React.useEffect(() => {
+    const move = (e) => {
+      if (!resizingRef.current) return;
+      const w = e.clientX - 16;
+      setSidebarWidth(Math.max(320, Math.min(720, w)));
+    };
+    const up = () => { resizingRef.current = false; };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+  }, []);
+
+  // Tweaks: register edit-mode handler
+  React.useEffect(() => {
+    const onMsg = (e) => {
+      const d = e.data || {};
+      if (d.type === "__activate_edit_mode") setTweaksOpen(true);
+      if (d.type === "__deactivate_edit_mode") setTweaksOpen(false);
+    };
+    window.addEventListener("message", onMsg);
+    try { window.parent.postMessage({ type: "__edit_mode_available" }, "*"); } catch {}
+    return () => window.removeEventListener("message", onMsg);
+  }, []);
+
+  const setTweak = (k, v) => {
+    setTweaks(prev => {
+      const next = { ...prev, [k]: v };
+      try { window.parent.postMessage({ type: "__edit_mode_set_keys", edits: { [k]: v } }, "*"); } catch {}
+      return next;
+    });
+  };
+
+  const updateBackendConfig = (patch) => {
+    setBackendConfig(prev => ({ ...prev, ...patch }));
+  };
+
+  const advancePlanning = (id, patch) => {
+    setPlanningSteps(prev => prev.map(s => s.id === id ? { ...s, ...patch } : s));
+  };
+
+  const markImplementationSteps = (patch) => {
+    setPlanningSteps(prev => prev.map(s => (
+      ["intake", "spec", "breakdown", "verification"].includes(s.id)
+        ? s
+        : {
+            ...s,
+            ...patch,
+            substeps: s.substeps?.map(ss => ({ ...ss, status: patch.status || ss.status })),
+          }
+    )));
+  };
+
+  const advanceAgentRun = (id, patch) => {
+    setPlanningSteps(prev => prev.map(s => (
+      s.id === id ? { ...s, ...patch } : s
+    )));
+  };
+
+  const applyGeneratedPlan = (files) => {
+    const phases = parseGeneratedPhases(files);
+    if (phases.length === 0) return;
+    setPlanningSteps(prev => {
+      const prevById = new Map(prev.map(step => [step.id, step]));
+      return buildPlanning(phases).map(step => {
+        const prevStep = prevById.get(step.id);
+        const prevSubsteps = new Map((prevStep?.substeps || []).map(ss => [ss.id, ss]));
+        return {
+          ...step,
+          status: prevStep?.status || step.status,
+          progress: prevStep?.progress ?? step.progress,
+          substeps: step.substeps?.map(ss => ({
+            ...ss,
+            status: prevSubsteps.get(ss.id)?.status || ss.status,
+          })),
+        };
+      });
+    });
+  };
+
+  const startPlanning = (dynamicPhases = [], mode = "planning") => {
+    setPlanningSteps(mode === "agent" ? buildAgentRun() : buildPlanning(dynamicPhases));
+    setIsPlanning(true);
+    setShowCompactPlanning(true);
+    advancePlanning("intake", { status: "running", progress: 20 });
+  };
+
+  const completePlanning = () => {
+    setPlanningSteps(prev => prev.map(s => ({ ...s, status: "completed", progress: 100 })));
+    setIsPlanning(false);
+    setTimeout(() => setShowCompactPlanning(false), 1200);
+  };
+
+  const failActivePlanning = () => {
+    setPlanningSteps(prev => prev.map(s => (
+      s.status === "running" ? { ...s, status: "error" } : s
+    )));
+    setIsPlanning(false);
+  };
+
+  const appendAssistantText = (id, text) => {
+    setMessages(prev => prev.map(m => (
+      m.id === id ? { ...m, content: (m.content || "") + text } : m
+    )));
+  };
+
+  const appendRunEvent = (event) => {
+    const text = event.text || event.error || event.name || event.type;
+    setRunEvents(prev => [
+      ...prev.slice(-199),
+      {
+        id: `${Date.now()}-${prev.length}`,
+        type: event.type || "event",
+        text: typeof text === "string" ? text : JSON.stringify(text),
+        at: new Date(),
+      },
+    ]);
+  };
+
+  const refreshProjectFiles = async (config, id, options = {}) => {
+    if (!id) return;
+    const files = await loadProjectFiles(config, id);
+    const nextSnapshot = new Map(files.map(f => [f.path, f.content.length]));
+    const changedFiles = files.filter(f => fileSnapshotRef.current.get(f.path) !== f.content.length);
+    if (changedFiles.length > 0) {
+      setRunEvents(prev => [
+        ...prev.slice(Math.max(0, prev.length - 200 + changedFiles.length)),
+        ...changedFiles.map((f, i) => ({
+          id: `file-${Date.now()}-${i}`,
+          type: "file_update",
+          text: `${f.path} · ${f.content.length.toLocaleString()} chars`,
+          at: new Date(),
+        })),
+      ]);
+    }
+    fileSnapshotRef.current = nextSnapshot;
+    setProjectFiles(files);
+    applyGeneratedPlan(files);
+    const hasIndex = files.some(f => f.path === "index.html");
+    const hasSpec = files.some(f => f.path === "SPEC.md");
+    const hasTasks = files.some(f => f.path === "TASKS.md" || f.path === "PROJECT_PLAN.json");
+    if (hasSpec) {
+      advancePlanning("spec", {
+        status: hasTasks ? "completed" : "running",
+        progress: hasTasks ? 100 : 80,
+        substeps: PLANNING_BASE.find(s => s.id === "spec")?.substeps?.map(ss => ({ ...ss, status: "completed" })),
+      });
+    }
+    if (hasTasks) {
+      advancePlanning("breakdown", { status: "completed", progress: 100 });
+    }
+    if (hasIndex) {
+      setPreviewUrl(`${projectFileUrl(config, id, "index.html")}?t=${Date.now()}`);
+    }
+    if (options.final) {
+      setPreviewPhase(hasIndex ? "ready" : "empty");
+      setPreviewProgress(hasIndex ? 100 : 0);
+      if (hasIndex) setActiveTab("preview");
+    } else if (files.length > 0) {
+      setPreviewProgress(p => Math.max(p, Math.min(92, 45 + files.length * 8)));
+    }
+    return files;
+  };
+
+  React.useEffect(() => {
+    if (!isStreaming || !projectId) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled) return;
+      await refreshProjectFiles(backendConfig, projectId, { final: false }).catch(() => {});
+    };
+    void poll();
+    const id = window.setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [isStreaming, projectId, backendConfig.serverUrl, backendConfig.staticBaseUrl, backendConfig.workspaceRoot]);
+
+  React.useEffect(() => {
+    if (!isStreaming) return;
+    const tick = () => {
+      const elapsed = Math.max(0, Date.now() - streamStartedAtRef.current);
+      const progress = Math.min(95, 45 + Math.floor(elapsed / 2500) * 5);
+      advancePlanning("intake", { status: "completed", progress: 100 });
+      if (runMode === "agent") {
+        advanceAgentRun("inspect", { status: "completed", progress: 100 });
+        advanceAgentRun("route", { status: "running", progress });
+        advanceAgentRun("execute", { status: "running", progress: Math.max(25, progress - 10) });
+      } else if (runMode === "planning") {
+        advancePlanning("spec", { status: "running", progress });
+      } else if (runMode === "building" || runMode === "updating") {
+        advancePlanning("spec", { status: "completed", progress: 100 });
+        advancePlanning("breakdown", { status: "completed", progress: 100 });
+        markImplementationSteps({ status: "running", progress });
+      }
+      if (projectFiles.length > 0) {
+        const fileProgress = Math.min(95, 55 + projectFiles.length * 6);
+        if (runMode === "planning") advancePlanning("breakdown", { status: "running", progress: fileProgress });
+        if (runMode === "building" || runMode === "updating") markImplementationSteps({ status: "running", progress: fileProgress });
+        if (runMode === "agent") advanceAgentRun("execute", { status: "running", progress: fileProgress });
+      }
+      setPreviewProgress(p => Math.min(95, Math.max(p, progress)));
+    };
+    tick();
+    const id = window.setInterval(tick, 2500);
+    return () => window.clearInterval(id);
+  }, [isStreaming, projectFiles.length, runMode]);
+
+  const updateAssistantTasks = (id, tasks) => {
+    setMessages(prev => prev.map(m => m.id === id ? { ...m, tasks } : m));
+  };
+
+  const startNewThread = () => {
+    streamAbortRef.current?.abort();
+    setMessages([]);
+    setSessionId("");
+    setProjectId("");
+    setPreviewUrl("");
+    setProjectFiles([]);
+    setRunEvents([]);
+    setPlanningSteps(buildPlanning());
+    setPreviewPhase("idle");
+    setPreviewProgress(0);
+    setConnectionStatus("idle");
+    setRunMode("idle");
+    setHasStarted(false);
+  };
+
+  const extractName = (text, fallback) => {
+    const words = (text || fallback).replace(/[^\w\s-]/g, " ").trim().split(/\s+/).slice(0, 4);
+    return words.join(" ") || "Oni Session";
+  };
+
+  const handleBackendEvent = (event, aiMsgId, runProjectId, runConfig, phase) => {
+    appendRunEvent(event);
+    if (event.type === "turn_start") {
+      advancePlanning("intake", { status: "completed", progress: 100 });
+      if (phase === "agent") {
+        advanceAgentRun("inspect", { status: "running", progress: 25 });
+        advanceAgentRun("route", { status: "pending", progress: undefined });
+        advanceAgentRun("execute", { status: "pending", progress: undefined });
+      } else if (phase === "planning") {
+        advancePlanning("spec", { status: "running", progress: 35 });
+        advancePlanning("breakdown", { status: "pending", progress: undefined });
+      } else {
+        advancePlanning("spec", { status: "completed", progress: 100 });
+        advancePlanning("breakdown", { status: "completed", progress: 100 });
+        markImplementationSteps({ status: "running", progress: 30 });
+      }
+      updateAssistantTasks(aiMsgId, [
+        { id: "connect", title: "Connected to Oni", status: "completed" },
+        { id: "turn", title: phase === "agent" ? "Routing local request" : phase === "planning" ? "Writing project spec" : phase === "updating" ? "Applying change request" : "Building from spec", status: "running", progress: 30 },
+        { id: "stream", title: "Streaming response", status: "pending" },
+      ]);
+      return true;
+    }
+    if (event.type === "message_start") {
+      if (phase === "agent") {
+        advanceAgentRun("inspect", { status: "completed", progress: 100 });
+        advanceAgentRun("route", { status: "running", progress: 45 });
+      } else if (phase === "planning") advancePlanning("spec", { status: "running", progress: 55 });
+      else markImplementationSteps({ status: "running", progress: 50 });
+      return true;
+    }
+    if (event.type === "thinking_delta") {
+      if (phase === "agent") {
+        advanceAgentRun("route", { status: "running", progress: 65 });
+        advanceAgentRun("execute", { status: "running", progress: 35 });
+      } else if (phase === "planning") advancePlanning("spec", { status: "running", progress: 70 });
+      else markImplementationSteps({ status: "running", progress: 70 });
+      setPreviewProgress(p => Math.max(p, 35));
+      return true;
+    }
+    if (event.type === "tool_start") {
+      if (phase === "agent") {
+        advanceAgentRun("route", { status: "completed", progress: 100 });
+        advanceAgentRun("execute", { status: "running", progress: 60 });
+      } else if (phase === "planning") advancePlanning("breakdown", { status: "running", progress: 50 });
+      else markImplementationSteps({ status: "running", progress: 65 });
+      updateAssistantTasks(aiMsgId, [
+        { id: "connect", title: "Connected to Oni", status: "completed" },
+        { id: "turn", title: phase === "agent" ? "Executing local request" : phase === "planning" ? "Planning project" : phase === "updating" ? "Updating project" : "Implementing project", status: "running", progress: 65 },
+        { id: `tool-${event.id}`, title: `Tool: ${event.name}`, status: "running", progress: 50 },
+      ]);
+      return true;
+    }
+    if (event.type === "text_delta" && typeof event.text === "string") {
+      if (phase === "agent") {
+        advanceAgentRun("execute", { status: "running", progress: 85 });
+      } else if (phase === "planning") {
+        advancePlanning("spec", { status: "completed", progress: 100 });
+        advancePlanning("breakdown", { status: "running", progress: 80 });
+      } else {
+        markImplementationSteps({ status: "running", progress: 85 });
+      }
+      appendAssistantText(aiMsgId, event.text);
+      setPreviewProgress(p => Math.max(p, 80));
+      updateAssistantTasks(aiMsgId, [
+        { id: "connect", title: "Connected to Oni", status: "completed" },
+        { id: "turn", title: phase === "agent" ? "Agent response received" : phase === "planning" ? "Spec phase response received" : phase === "updating" ? "Update response received" : "Build phase response received", status: "completed" },
+        { id: "stream", title: "Streaming response", status: "running", progress: 80 },
+      ]);
+      return true;
+    }
+    if (event.type === "prompt_error") {
+      appendAssistantText(aiMsgId, `\n\nOni error: ${event.error || "prompt failed"}`);
+      setConnectionStatus("error");
+      setPreviewPhase("error");
+      failActivePlanning();
+      return false;
+    }
+    if (event.type === "turn_end") {
+      if (phase === "agent") {
+        advanceAgentRun("inspect", { status: "completed", progress: 100 });
+        advanceAgentRun("route", { status: "completed", progress: 100 });
+        advanceAgentRun("execute", { status: "completed", progress: 100 });
+        advanceAgentRun("verification", { status: "running", progress: 80 });
+      } else if (phase === "planning") {
+        advancePlanning("spec", { status: "completed", progress: 100 });
+        advancePlanning("breakdown", { status: "completed", progress: 100 });
+      } else {
+        markImplementationSteps({ status: "completed", progress: 100 });
+        advancePlanning("verification", { status: "completed", progress: 100 });
+      }
+      updateAssistantTasks(aiMsgId, [
+        { id: "connect", title: "Connected to Oni", status: "completed" },
+        { id: "turn", title: phase === "agent" ? "Agent run complete" : phase === "planning" ? "Planning phase complete" : phase === "updating" ? "Update complete" : "Build phase complete", status: "completed" },
+        { id: "stream", title: phase === "agent" ? "Result ready" : phase === "planning" ? "Spec files ready" : phase === "updating" ? "Changes applied" : "Generated app ready", status: "completed" },
+      ]);
+      setConnectionStatus("connected");
+      setPreviewPhase("loading");
+      if (runProjectId) {
+        void refreshProjectFiles(runConfig, runProjectId, { final: phase === "building" || phase === "updating" });
+      }
+      if (phase === "building" || phase === "updating") completePlanning();
+      return false;
+    }
+    return true;
+  };
+
+  const runOniPhase = async ({ phase, promptText, phaseSessionId, aiMsgId, runProjectId, runConfig, controller, cwdPath }) => {
+    setRunMode(phase);
+    streamStartedAtRef.current = Date.now();
+    appendRunEvent({
+      type: "phase_start",
+      text: phase === "agent"
+        ? "Agent: deciding whether to open, inspect, update, plan, build, or answer"
+        : phase === "planning"
+        ? "Planning: writing SPEC.md, TASKS.md, and PROJECT_PLAN.json"
+        : phase === "updating"
+          ? "Update: applying requested changes to the existing project"
+          : "Build: implementing from generated spec",
+    });
+    const body = {
+      text: promptText,
+      cwd: cwdPath || joinWorkspacePath(runConfig.workspaceRoot, runProjectId),
+      session_id: phaseSessionId,
+    };
+    const created = await postOniJson(runConfig, "/v1/task", body, controller.signal);
+    setSessionId(created.session_id);
+    setConnectionStatus("streaming");
+    await streamOniEvents(runConfig, created.session_id, controller.signal, (event) =>
+      handleBackendEvent(event, aiMsgId, runProjectId, runConfig, phase)
+    );
+  };
+
+  const handleSend = async () => {
+    const prompt = chatInput.trim();
+    if (!prompt || isStreaming) return;
+    if (!backendConfig.apiKey.trim()) {
+      setTweaksOpen(true);
+      return;
+    }
+    const existingFiles = projectFiles;
+    const activeProjectId = projectId;
+
+    const userMsg = { id: Date.now() + "", type: "user", content: prompt, timestamp: new Date() };
+    const aiMsg = {
+      id: Date.now() + "x",
+      type: "ai",
+      content: "",
+      timestamp: new Date(),
+      tasks: [
+        { id: "connect", title: "Connecting to local Oni", status: "running", progress: 20 },
+        { id: "turn", title: "Starting agent turn", status: "pending" },
+        { id: "stream", title: "Waiting for stream", status: "pending" },
+      ],
+    };
+    setMessages(prev => [...prev, userMsg, aiMsg]);
+    setChatInput("");
+    setHasStarted(true);
+    setIsStreaming(true);
+    setConnectionStatus("connecting");
+    setActiveTab("planning");
+    setPreviewPhase("streaming");
+    setPreviewProgress(15);
+    setProjectName(prev => prev || extractName(prompt, "Oni Session"));
+    const runConfig = { ...backendConfig };
+    const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const beforeProjects = await loadProjectIndex(runConfig).catch(() => []);
+    const beforeProjectSet = new Set(beforeProjects);
+    const activeHasProject = Boolean(activeProjectId && hasExistingProject(existingFiles));
+    const agentRoot = normalizeWorkspacePath(runConfig.agentRoot);
+    const workspaceRoot = normalizeWorkspacePath(runConfig.workspaceRoot);
+    setRunEvents([]);
+    if (!activeHasProject) {
+      setPreviewUrl("");
+      setProjectFiles([]);
+      fileSnapshotRef.current = new Map();
+    } else {
+      fileSnapshotRef.current = new Map(existingFiles.map(f => [f.path, f.content.length]));
+    }
+    streamStartedAtRef.current = Date.now();
+    setRunMode("agent");
+    startPlanning([], "agent");
+
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    try {
+      appendAssistantText(aiMsg.id, "Starting a general local agent run. Oni will decide whether to open, inspect, update, plan, build, or answer.\n\n");
+      await runOniPhase({
+        phase: "agent",
+        promptText: buildAgentPrompt(prompt, {
+          runId,
+          agentRoot,
+          workspaceRoot,
+          activeProjectId,
+          activeProjectName: projectName,
+          activeFiles: existingFiles,
+          knownProjects: beforeProjects,
+        }),
+        phaseSessionId: makeRunSessionId(activeProjectId || "workspace", "agent"),
+        aiMsgId: aiMsg.id,
+        runProjectId: activeProjectId,
+        runConfig,
+        controller,
+        cwdPath: agentRoot,
+      });
+
+      const result = await loadAgentResult(runConfig, runId);
+      const afterProjects = await loadProjectIndex(runConfig).catch(() => []);
+      const newProjects = afterProjects.filter(id => !beforeProjectSet.has(id));
+      const selectedProjectId = normalizeProjectResultId(result?.projectId) || newProjects[0] || activeProjectId || "";
+      if (result?.summary) {
+        appendAssistantText(aiMsg.id, `\n\n---\n${result.summary}\n`);
+      }
+      if (selectedProjectId) {
+        setProjectId(selectedProjectId);
+        setProjectName(result?.projectName || selectedProjectId);
+        setActiveTab("preview");
+        await refreshProjectFiles(runConfig, selectedProjectId, { final: true });
+      } else {
+        advanceAgentRun("verification", { status: "completed", progress: 100 });
+        setPreviewPhase("empty");
+        setPreviewProgress(0);
+      }
+      completePlanning();
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        appendAssistantText(aiMsg.id, `Oni connection failed: ${e.message || String(e)}`);
+        updateAssistantTasks(aiMsg.id, [
+          { id: "connect", title: "Connection failed", status: "completed" },
+        ]);
+        setConnectionStatus("error");
+        setPreviewPhase("error");
+        failActivePlanning();
+      }
+    } finally {
+      streamAbortRef.current = null;
+      streamStartedAtRef.current = 0;
+      setRunMode("idle");
+      setIsStreaming(false);
+    }
+  };
+
+  const abortRun = async () => {
+    streamAbortRef.current?.abort();
+    if (sessionId) {
+      await postOniJson(backendConfig, `/v1/session/${sessionId}/abort`, {}, undefined).catch(() => {});
+    }
+    setIsStreaming(false);
+    setConnectionStatus("aborted");
+    failActivePlanning();
+  };
+
+  return (
+    <>
+      {!hasStarted ? (
+        <Landing
+          value={chatInput}
+          onChange={setChatInput}
+          onSubmit={handleSend}
+          logoVariant={tweaks.logoVariant}
+          connectionStatus={connectionStatus}
+        />
+      ) : (
+        <Workspace
+          projectName={projectName}
+          messages={messages}
+          isStreaming={isStreaming}
+          chatInput={chatInput}
+          setChatInput={setChatInput}
+          onSend={handleSend}
+          showCompactPlanning={showCompactPlanning}
+          planningSteps={planningSteps}
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          isPlanning={isPlanning}
+          previewPhase={previewPhase}
+          previewProgress={previewProgress}
+          previewUrl={previewUrl}
+          projectId={projectId}
+          projectFiles={projectFiles}
+          runEvents={runEvents}
+          onRefreshPreview={() => refreshProjectFiles(backendConfig, projectId)}
+          sidebarWidth={sidebarWidth}
+          onResizeStart={onResizeStart}
+          onSettings={() => setTweaksOpen(true)}
+          connectionStatus={connectionStatus}
+          sessionId={sessionId}
+          onAbort={abortRun}
+          onNewThread={startNewThread}
+          runMode={runMode}
+        />
+      )}
+
+      {tweaksOpen && (
+        <div className="fixed bottom-4 right-4 w-80 bg-ink-800 border border-ink-500 rounded-xl shadow-panel p-4 z-50 text-zinc-200">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <I.Settings size={14} className="text-accent" />
+              <div className="text-[13px] font-semibold">Settings</div>
+            </div>
+            <button onClick={() => { setTweaksOpen(false); try { window.parent.postMessage({type: "__edit_mode_dismissed"}, "*"); } catch {} }} className="text-zinc-500 hover:text-white"><I.X size={14} /></button>
+          </div>
+
+          <div className="space-y-3">
+            <label className="block">
+              <div className="text-[11px] text-zinc-400 mb-1">Oni server</div>
+              <input
+                value={backendConfig.serverUrl}
+                onChange={(e) => updateBackendConfig({ serverUrl: e.target.value })}
+                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white focus:outline-none focus:border-accent/50"
+              />
+            </label>
+            <label className="block">
+              <div className="text-[11px] text-zinc-400 mb-1">Preview server</div>
+              <input
+                value={backendConfig.staticBaseUrl}
+                onChange={(e) => updateBackendConfig({ staticBaseUrl: e.target.value })}
+                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white focus:outline-none focus:border-accent/50"
+              />
+            </label>
+            <label className="block">
+              <div className="text-[11px] text-zinc-400 mb-1">Agent workspace</div>
+              <input
+                value={backendConfig.agentRoot}
+                onChange={(e) => updateBackendConfig({ agentRoot: e.target.value })}
+                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white focus:outline-none focus:border-accent/50"
+              />
+            </label>
+            <label className="block">
+              <div className="text-[11px] text-zinc-400 mb-1">Project workspace</div>
+              <input
+                value={backendConfig.workspaceRoot}
+                onChange={(e) => updateBackendConfig({ workspaceRoot: e.target.value })}
+                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white focus:outline-none focus:border-accent/50"
+              />
+            </label>
+            <label className="block">
+              <div className="text-[11px] text-zinc-400 mb-1">Local API key</div>
+              <input
+                value={backendConfig.apiKey}
+                onChange={(e) => updateBackendConfig({ apiKey: e.target.value })}
+                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white focus:outline-none focus:border-accent/50"
+              />
+            </label>
+            <label className="block">
+              <div className="text-[11px] text-zinc-400 mb-1">Session</div>
+              <input
+                value={sessionId}
+                onChange={(e) => setSessionId(e.target.value)}
+                placeholder="blank creates a new session"
+                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white placeholder:text-zinc-600 focus:outline-none focus:border-accent/50"
+              />
+            </label>
+
+            <div className="pt-2 border-t border-ink-500">
+              <div className="text-[12px] text-zinc-200">Logo on landing</div>
+              <div className="grid grid-cols-3 gap-1.5 mt-2">
+                {[["both","Both"],["wordmark","AP3X"],["orb","Orb"]].map(([k,l]) => (
+                  <button
+                    key={k}
+                    onClick={() => setTweak("logoVariant", k)}
+                    className={"text-[11px] py-1.5 rounded-md border " +
+                      (tweaks.logoVariant === k
+                        ? "bg-accent text-white border-accent"
+                        : "bg-ink-700 text-zinc-400 border-ink-500 hover:text-white")}>
+                    {l}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
