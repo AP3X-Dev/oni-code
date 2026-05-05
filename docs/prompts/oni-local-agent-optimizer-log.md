@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 0
+- **Completed:** 1
 - **Discovered during optimization:** 0
-- **Next item:** #1 - Build an AG3NT browser integration harness
+- **Next item:** #2 - Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API
 
 ## Baseline Audit - 2026-05-05
 
@@ -39,7 +39,7 @@
 
 | # | Block | Title | Priority | Status |
 |---|---|---|---|---|
-| 1 | UI Test Harness | Build an AG3NT browser integration harness | Critical | TODO |
+| 1 | UI Test Harness | Build an AG3NT browser integration harness | Critical | DONE |
 | 2 | UI Contract | Replace directory scraping and `AG3NT_RESULT.json` with a typed project-result API | Critical | TODO |
 | 3 | Routing | Harden agent-chosen route behavior | High | TODO |
 | 4 | Progress | Replace fake progress with event-backed run status | High | TODO |
@@ -59,6 +59,7 @@
 
 | # | Item | Date | Session | Commit | Notes |
 |---|---|---|---|---|---|
+| 1 | Build an AG3NT browser integration harness | 2026-05-05 | local opt session 1 | this commit | Added Playwright harness with fake Oni HTTP/SSE server, calculator fixture, disconnected/auth/task/SSE/open/follow-up/abort coverage, and `npm run ag3nt:harness`. Full gates passed. |
 
 ## Discovered Items
 
@@ -68,6 +69,14 @@
 ## Session History
 
 <!-- Each optimization session appends an entry here. -->
+
+### 2026-05-05 - Local Opt Session 1
+
+- Worked Item #1: built the AG3NT browser integration harness.
+- Added `@playwright/test`, `npm run ag3nt:harness`, a fake Oni HTTP/SSE server, a fixture project, and five browser tests.
+- Harness verifies disconnected backend behavior, bad API key handling without retry storms, `/v1/task` creation, SSE subscription, existing calculator project open, follow-up prompt routing without forced spec planning, and abort endpoint calls.
+- Verification: `npm run typecheck`, `npm run build`, `npm test`, `npm run lint`, and `npm run ag3nt:harness` passed.
+- Next: Item #2, replace static directory scraping and `AG3NT_RESULT.json` with a typed project-result API.
 
 ## Restart Notes
 

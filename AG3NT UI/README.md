@@ -49,3 +49,17 @@ event stream.
 The browser never receives your ChatGPT/OpenAI subscription token. The local
 server calls the installed `codex` CLI, which uses the existing ChatGPT login
 stored under your local Codex configuration.
+
+## Browser Harness
+
+Run the AG3NT browser integration harness from the repository root:
+
+```powershell
+npm run ag3nt:harness
+```
+
+The harness starts a fake Oni HTTP/SSE backend and a static AG3NT server,
+then drives the real browser UI with Playwright. It currently covers
+disconnected state, bad API keys, task creation, SSE subscription,
+open-calculator project loading, follow-up routing without forced spec
+planning, and abort behavior.
