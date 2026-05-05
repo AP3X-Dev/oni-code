@@ -32,6 +32,7 @@ import { parseArgs } from "../cli-args.js";
 import { getConfig } from "../config.js";
 import {
   flattenRegistry,
+  providerRequiresApiKey,
   readModelsConfig,
   mergeProviderRegistries,
   type ProviderRegistryEntry,
@@ -181,8 +182,10 @@ export async function resolveForStartup(
     return baseResolver(providerName, entryForKey);
   };
 
-  const preflight = await dispatchKeyResolver(providerArg, entry);
-  if (!preflight) {
+  const preflight = providerRequiresApiKey(entry)
+    ? await dispatchKeyResolver(providerArg, entry)
+    : "subscription";
+  if (providerRequiresApiKey(entry) && !preflight) {
     const envVarName = `${providerArg.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
     io.stderr.write(
       `oni: No API key configured for ${providerArg}. Run \`oni login ${providerArg}\` or set ${envVarName}.\n`,

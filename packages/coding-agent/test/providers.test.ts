@@ -120,7 +120,7 @@ describe("readModelsConfig", () => {
 describe("mergeProviderRegistries", () => {
   it("returns a copy of built-ins when no user config", () => {
     const r = mergeProviderRegistries();
-    expect(Object.keys(r).sort()).toEqual(["anthropic", "openai", "openrouter"]);
+    expect(Object.keys(r).sort()).toEqual(["anthropic", "codex", "openai", "openrouter"]);
   });
 
   it("user providers override built-in keys and add new ones", () => {
@@ -140,6 +140,7 @@ describe("flattenRegistry", () => {
     const flat = flattenRegistry(BUILTIN_PROVIDERS);
     const ids = flat.map((m) => `${m.provider}/${m.id}`);
     expect(ids).toContain("anthropic/claude-opus-4-6");
+    expect(ids).toContain("codex/default");
     expect(ids).toContain("openai/gpt-4o");
   });
 

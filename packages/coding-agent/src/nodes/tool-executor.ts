@@ -14,6 +14,7 @@ import type { PermissionManager } from "../permissions/manager.js";
 import type { HooksEngine, HookPayload } from "../hooks/index.js";
 import { classifyException, normalizeClass } from "../tool-classification.js";
 import { randomUUID } from "node:crypto";
+import type { StorageHealth } from "../http/storage-health.js";
 
 export type ToolExecutorDeps = {
   toolHost: ToolHost;
@@ -113,6 +114,8 @@ export type ToolExecutorDeps = {
       aborted: boolean;
     };
   }) => void;
+  /** Optional observability sink for best-effort SessionStore write failures. */
+  storageHealth?: StorageHealth;
 };
 
 // S05 — write a permission_decision session entry (best-effort).
@@ -144,7 +147,16 @@ function writePermissionAudit(
         ...(decision.sensitive_hits ? { sensitive_hits: decision.sensitive_hits } : {}),
       },
     });
-  } catch {
+    deps.storageHealth?.record_recovery("session_store.permission_audit", {
+      session_id: threadId,
+      agent_id: state.agent_id,
+    });
+  } catch (err) {
+    deps.storageHealth?.record_failure(
+      "session_store.permission_audit",
+      err as Error,
+      { session_id: threadId, agent_id: state.agent_id },
+    );
     /* best-effort */
   }
 }
@@ -516,7 +528,16 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
                   test_error: truncate(testRes.error ?? "non-zero exit"),
                 },
               });
-            } catch {
+              deps.storageHealth?.record_recovery("session_store.rollback", {
+                session_id: threadId,
+                agent_id: state.agent_id,
+              });
+            } catch (err) {
+              deps.storageHealth?.record_failure(
+                "session_store.rollback",
+                err as Error,
+                { session_id: threadId, agent_id: state.agent_id },
+              );
               /* best-effort */
             }
           }
@@ -569,7 +590,16 @@ export function makeToolExecutorNode(deps: ToolExecutorDeps): NodeFn<CodingAgent
               class: finalClass,
             },
           });
-        } catch {
+          deps.storageHealth?.record_recovery("session_store.tool_result", {
+            session_id: threadId,
+            agent_id: state.agent_id,
+          });
+        } catch (err) {
+          deps.storageHealth?.record_failure(
+            "session_store.tool_result",
+            err as Error,
+            { session_id: threadId, agent_id: state.agent_id },
+          );
           /* best-effort */
         }
       }

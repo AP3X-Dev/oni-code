@@ -9,6 +9,7 @@ import type { makeTimer } from "../timing.js";
 import type { ThinkingLevel, ToolCall } from "../types.js";
 import type { LoopDetector } from "../loop-detector.js";
 import { estimateTokens, shouldCompact } from "../compaction.js";
+import type { StorageHealth } from "../http/storage-health.js";
 
 export type LLMCallDeps = {
   driver: LLMStreamDriver;
@@ -53,6 +54,8 @@ export type LLMCallDeps = {
    * passes a shared instance through the graph deps.
    */
   loopDetector?: LoopDetector;
+  /** Optional observability sink for best-effort SessionStore write failures. */
+  storageHealth?: StorageHealth;
 };
 
 function safeRuntimeThreadId(): string | undefined {
@@ -210,7 +213,16 @@ export function makeLLMCallNode(deps: LLMCallDeps): NodeFn<CodingAgentState> {
                 : {}),
             },
           });
-        } catch {
+          deps.storageHealth?.record_recovery("session_store.assistant_message", {
+            session_id: threadId,
+            agent_id: state.agent_id,
+          });
+        } catch (err) {
+          deps.storageHealth?.record_failure(
+            "session_store.assistant_message",
+            err as Error,
+            { session_id: threadId, agent_id: state.agent_id },
+          );
           /* best-effort */
         }
       }

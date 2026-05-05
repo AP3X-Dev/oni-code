@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgentRuntime, wireRpcContext } from "../src/runtime.js";
 import type { PregelStreamEvent } from "../src/modes/print.js";
 import type { RpcEvent, RpcContext } from "../src/modes/rpc.js";
+import { SessionStore } from "../src/session-store.js";
+import { DefaultStorageHealth } from "../src/http/storage-health.js";
 
 function mockCompiled(events: PregelStreamEvent[][]) {
   let idx = 0;
@@ -74,6 +79,36 @@ describe("AgentRuntime queue events", () => {
     const rt = new AgentRuntime({ compiled: mockCompiled([]), threadId: "t", emit: cap.emit });
     rt.followUpMsg("later");
     expect(rt.queueSnapshot.follow_up[0]?.text).toBe("later");
+  });
+
+  it("records storage degradation when durable queue enqueue fails", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "oni-runtime-storage-"));
+    const store = new SessionStore(join(dir, "s.db"));
+    const session = store.create({ cwd: dir, model: "mock" });
+    const health = new DefaultStorageHealth();
+    const healthEvents: Array<{ type: string; source: string }> = [];
+    health.subscribe((event) => healthEvents.push(event));
+    store.close();
+    try {
+      const cap = captureEmits();
+      const rt = new AgentRuntime({
+        compiled: mockCompiled([]),
+        threadId: session.id,
+        emit: cap.emit,
+        sessionStore: store,
+        storageHealth: health,
+        agentIdProvider: () => "agent-storage-test",
+      });
+      rt.steer("side note");
+      expect(healthEvents).toContainEqual(
+        expect.objectContaining({
+          type: "storage_degraded",
+          source: "session_store.queue_enqueue",
+        }),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("prompt drains the queue into the user message prefix", async () => {

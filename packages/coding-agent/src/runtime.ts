@@ -646,7 +646,9 @@ export class AgentRuntime {
             ledger_size: entries.length,
           },
         });
-      } catch {
+        this._recordStorageRecovery("session_store.rollback", agentId);
+      } catch (err) {
+        this._recordStorageFailure("session_store.rollback", err, agentId);
         /* best-effort */
       }
     }
@@ -667,6 +669,20 @@ export class AgentRuntime {
       type: "queue_update",
       steering: [...this.steering],
       follow_up: [...this.followUp],
+    });
+  }
+
+  private _recordStorageRecovery(source: string, agentId = this._agentId): void {
+    this.deps.storageHealth?.record_recovery(source, {
+      session_id: this.activeThreadId,
+      agent_id: agentId,
+    });
+  }
+
+  private _recordStorageFailure(source: string, err: unknown, agentId = this._agentId): void {
+    this.deps.storageHealth?.record_failure(source, err as Error, {
+      session_id: this.activeThreadId,
+      agent_id: agentId,
     });
   }
 
@@ -705,7 +721,9 @@ export class AgentRuntime {
             turn_index: this.turnIndex,
             agent_id: this._agentId,
           });
-        } catch {
+          this._recordStorageRecovery("session_store.queue_drain");
+        } catch (err) {
+          this._recordStorageFailure("session_store.queue_drain", err);
           /* best-effort */
         }
       }
@@ -731,7 +749,9 @@ export class AgentRuntime {
             turn_index: this.turnIndex,
             agent_id: this._agentId,
           });
-        } catch {
+          this._recordStorageRecovery("session_store.queue_drain");
+        } catch (err) {
+          this._recordStorageFailure("session_store.queue_drain", err);
           /* best-effort */
         }
       }
@@ -878,7 +898,9 @@ export class AgentRuntime {
           kind: "message",
           payload: { role: "user", content: merged },
         });
-      } catch {
+        this._recordStorageRecovery("session_store.user_message");
+      } catch (err) {
+        this._recordStorageFailure("session_store.user_message", err);
         /* best-effort */
       }
     }
@@ -1014,12 +1036,9 @@ export class AgentRuntime {
         item_id: item.id,
         agent_id: this._agentId,
       });
+      this._recordStorageRecovery("session_store.queue_enqueue");
     } catch (err) {
-      this.deps.storageHealth?.record_failure(
-        "session_store.queue_enqueue",
-        err as Error,
-        { session_id: this.activeThreadId, agent_id: this._agentId },
-      );
+      this._recordStorageFailure("session_store.queue_enqueue", err);
       /* best-effort — in-memory queue still accurate */
     }
   }
@@ -1058,7 +1077,9 @@ export class AgentRuntime {
           turn_index: this.turnIndex,
           agent_id: this._agentId,
         });
-      } catch {
+        this._recordStorageRecovery("session_store.queue_drain");
+      } catch (err) {
+        this._recordStorageFailure("session_store.queue_drain", err);
         /* best-effort */
       }
     }
@@ -1336,7 +1357,9 @@ export class AgentRuntime {
             created_at: Date.now(),
           },
         });
-      } catch {
+        this._recordStorageRecovery("session_store.checkpoint");
+      } catch (err) {
+        this._recordStorageFailure("session_store.checkpoint", err);
         /* best-effort — checkpoint is advisory, never fatal */
       }
     }

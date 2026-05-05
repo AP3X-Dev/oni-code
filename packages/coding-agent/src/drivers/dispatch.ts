@@ -1,7 +1,8 @@
 import type { DriverEvent, DriverRequest, LLMStreamDriver } from "../llm-driver.js";
 import type { ProviderRegistryEntry, ProviderApiKind } from "../providers.js";
-import { resolveConfigValue } from "../providers.js";
+import { providerRequiresApiKey, resolveConfigValue } from "../providers.js";
 import { AnthropicDriver, type AnthropicClientLike } from "./anthropic.js";
+import { CodexExecDriver } from "./codex-exec.js";
 import { OpenAIDriver, type OpenAIClientLike } from "./openai.js";
 import { OpenRouterDriver } from "./openrouter.js";
 
@@ -111,15 +112,18 @@ export class DispatchDriver implements LLMStreamDriver {
     const cached = this.cache.get(providerName);
     if (cached) return cached;
 
-    const apiKey = await this.opts.resolveKey(providerName, entry);
-    if (!apiKey) {
+    const needsApiKey = providerRequiresApiKey(entry);
+    const apiKey = needsApiKey
+      ? await this.opts.resolveKey(providerName, entry)
+      : "";
+    if (needsApiKey && !apiKey) {
       throw new Error(
         `dispatch: no API key for provider "${providerName}". ` +
           `Run \`oni login ${providerName}\` or set ${providerName.toUpperCase()}_API_KEY.`,
       );
     }
 
-    const driver = await buildDriverForEntry(apiKey, entry);
+    const driver = await buildDriverForEntry(apiKey ?? "", entry);
     this.cache.set(providerName, driver);
     return driver;
   }
@@ -175,6 +179,11 @@ export async function buildDriverForEntry(
         baseURL: entry.baseUrl ?? "https://openrouter.ai/api/v1",
       });
       return new OpenRouterDriver(client as unknown as OpenAIClientLike);
+    }
+    case "codex-exec": {
+      return new CodexExecDriver({
+        cwd: process.cwd(),
+      });
     }
     default: {
       // Exhaustiveness guard — if a new api kind is added without updating

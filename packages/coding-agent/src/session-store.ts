@@ -134,6 +134,8 @@ export class SessionStore {
 
       CREATE INDEX IF NOT EXISTS session_entries_thread
         ON session_entries(thread_id);
+      CREATE INDEX IF NOT EXISTS session_entries_thread_kind
+        ON session_entries(thread_id, kind);
       CREATE INDEX IF NOT EXISTS session_entries_parent
         ON session_entries(parent_id);
       CREATE INDEX IF NOT EXISTS sessions_updated_at
@@ -531,9 +533,17 @@ export class SessionStore {
    * `retry_tool` strategy can re-extract `name` + `input` for re-invocation.
    */
   getToolCallByUseId(thread_id: string, tool_use_id: string): SessionEntry | null {
-    const entries = this.entries(thread_id);
-    for (const e of entries) {
-      if (e.kind !== "message") continue;
+    const needle = `"id":${JSON.stringify(tool_use_id)}`;
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, parent_id, kind, payload_json, created_at
+           FROM session_entries
+          WHERE thread_id = ? AND kind = 'message' AND instr(payload_json, ?) > 0
+          ORDER BY rowid ASC`,
+      )
+      .all(thread_id, needle) as EntryRow[];
+    for (const row of rows) {
+      const e = rowToEntry(row);
       const content = e.payload.content;
       if (!Array.isArray(content)) continue;
       for (const block of content) {

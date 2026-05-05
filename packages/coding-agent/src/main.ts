@@ -24,6 +24,7 @@ import {
 } from "./setup/bootstrap-session.js";
 import type { Settings } from "./types.js";
 import type { CodingAgentState } from "./state.js";
+import { startLocalServer } from "./http/local-server.js";
 
 export type { ExitCode, MainIO, RunDeps } from "./setup/bootstrap-session.js";
 
@@ -75,6 +76,7 @@ Usage:
   oni [options] [message]
   oni -p "prompt"                 one-shot print mode
   oni --mode rpc                  JSONL protocol over stdio
+  oni serve --port 8787           local HTTP/SSE server
   oni <subcommand> [...]          install | remove | update | list | sessions | fork | config
 
 Flags (see PRP §9 for full semantics):
@@ -566,6 +568,28 @@ export async function run(
 
   // Subcommand dispatch.
   if (args.subcommand) {
+    if (args.subcommand.kind === "serve") {
+      const handle = await startLocalServer({
+        host: args.subcommand.host,
+        port: args.subcommand.port,
+        apiKey: args.subcommand.apiKey,
+        provider: args.subcommand.provider,
+        model: args.subcommand.model,
+        io,
+        deps,
+      });
+      io.stdout.write(
+        `oni serve listening on http://${handle.host}:${handle.port}\n` +
+          `x-api-key: ${handle.apiKey}\n` +
+          `provider: ${args.subcommand.provider ?? "codex"}\n`,
+      );
+      await new Promise<void>((resolve) => {
+        process.once("SIGINT", resolve);
+        process.once("SIGTERM", resolve);
+      });
+      await handle.stop();
+      return 0;
+    }
     const cfg = getConfig();
     const configRoot = cfg.configRoot;
     const store = new SessionStore(join(configRoot, "sessions.db"));

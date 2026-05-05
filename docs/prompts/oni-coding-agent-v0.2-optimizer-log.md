@@ -443,9 +443,27 @@
 The v0.2 hardening audit surfaced six findings. Three (#1 session hijack, #2 session_id validation, #5 silent durability failures) plus #3-partial (seam extraction for `SessionOwnershipStore` / `RateLimitStore` / `ConnectionRegistry`) landed in the `opt/v0.2-http-hardening` slice branch — commits opt(24) / opt(25) / opt(26). The remaining three plus one carry-over sit on the v0.2 backlog:
 
 - **audit-#3-full — multi-instance HTTP backend.** The ownership, rate-limit, and connection-registry interfaces exist (see `docs/ARCHITECTURE.md §"HTTP transport: single-process ownership"`); the missing pieces are the distributed impls (Redis / Postgres / NATS) and a shared API-key loader. Needs an ADR on deployment topology before implementation. ~3–5 sessions once chosen.
-- **audit-#4 — SessionStore O(N) hot-path scans.** `entries()`, `getToolCallByUseId()`, and `detectInterruptedTurns()` walk full threads. Same axis as existing #15 (async journal, benchmark-closed 2026-04-13 as premature); cross-reference, not a new item. Finding remains valid as a future-scale perf floor — revisit when real long-session usage shifts the benchmark.
+- **audit-#4 — SessionStore O(N) hot-path scans.** Completion sweep 2026-05-05 reopened the `getToolCallByUseId()` guard after a full-suite run hit 83 ms at 500 entries, then fixed that lookup by SQL-prefiltering candidate message rows before JSON parse. `entries()` and `detectInterruptedTurns()` remain future-scale scan floors; revisit when real long-session usage shifts the benchmark.
 - **audit-#6 — runtime.ts / tools/index.ts / types.ts split.** Same class as existing #14 (AgentRuntime service extraction, deferred via ADR-0007). `tools/index.ts` + `types.ts` splits are new mentions; group under #14 when it unblocks.
-- **audit-#5 wiring expansion.** `opt(25)` wires `storageHealth.record_failure` at one catch site (`_persistEnqueue`, source `session_store.queue_enqueue`). Remaining best-effort catches (assistant persist, tool result persist, queue drain persist, permission audit write, rollback append) are additive — same pattern, distinct source tags. ~1 session to complete.
+- **audit-#5 wiring expansion.** Completion sweep 2026-05-05 completed the bounded wiring expansion. Runtime and graph nodes now report recovery/failure for queue enqueue/drain, user message, assistant message, tool result, permission audit, rollback, and checkpoint best-effort SessionStore writes when a `StorageHealth` sink is supplied.
+
+### Completion sweep — 2026-05-05
+
+User requested taking the project through to completion. Actions:
+
+- Installed dependencies with `npm ci`; local Node is `20.18.2`, which triggers a transitive `eslint-visitor-keys` engine warning (`^20.19.0 || ^22.13.0 || >=24`) but the toolchain runs.
+- Ran the gates. Initial full-suite failure was `test/session-store/get-tool-call-by-use-id-bench.test.ts` (`83 ms` max vs. `50 ms` ceiling).
+- Fixed `SessionStore.getToolCallByUseId()` by adding a `(thread_id, kind)` index and querying candidate `message` rows with `instr(payload_json, '"id":<json-id>')` before parsing payload JSON.
+- Completed storage-health propagation for the remaining bounded best-effort persistence catches.
+- Added a runtime regression test for storage degradation on failed durable queue enqueue.
+- Ran `npm audit fix`; PostCSS moved from `8.5.9` to `8.5.14`. Production dependency audit is clean. The remaining moderate advisories are dev-only under Vitest/Vite/esbuild and require `npm audit fix --force` to jump to Vitest 4, so that is tracked as a separate breaking dependency upgrade decision.
+
+Gate results after fixes:
+
+- `npm run typecheck` — pass.
+- `npm run build` — pass.
+- `npm test` — 1405 passed, 2 skipped.
+- `npm run lint` — pass, 0 warnings.
 
 ## Status after session 20
 

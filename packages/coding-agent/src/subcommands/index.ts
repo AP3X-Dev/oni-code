@@ -214,6 +214,8 @@ export async function runSubcommand(cmd: Subcommand, ctxIn: SubcommandContext): 
     configRoot: ctxIn.configRoot ?? getConfig().configRoot,
   };
   switch (cmd.kind) {
+    case "serve":
+      return { exitCode: 2, error: "serve is handled by the CLI entry point\n" };
     case "install":
       return runInstall(cmd, ctx);
     case "remove":

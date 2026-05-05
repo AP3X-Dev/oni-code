@@ -20,6 +20,7 @@ import type { PermissionManager } from "./permissions/manager.js";
 import type { EvaluationContext, PermissionDecision } from "./types.js";
 import type { HooksEngine } from "./hooks/index.js";
 import type { SkillRegistry } from "./skills/registry.js";
+import type { StorageHealth } from "./http/storage-health.js";
 
 export type GraphDeps = {
   toolHost: ToolHost;
@@ -136,6 +137,11 @@ export type GraphDeps = {
    */
   skillRegistry?: SkillRegistry;
   /**
+   * HTTP/storage observability sink. Nodes use this only around best-effort
+   * SessionStore writes that would otherwise swallow durability failures.
+   */
+  storageHealth?: StorageHealth;
+  /**
    * S07 — live cwd reader; typically `() => runtime.cwd` so `setCwd()`
    * mutations propagate to the system prompt.
    */
@@ -215,6 +221,7 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.getAutoCompaction ? { getAutoCompaction: deps.getAutoCompaction } : {}),
     ...(deps.getContextWindow ? { getContextWindow: deps.getContextWindow } : {}),
     ...(deps.loopDetector ? { loopDetector: deps.loopDetector } : {}),
+    ...(deps.storageHealth ? { storageHealth: deps.storageHealth } : {}),
   }));
   graph.addNode("tool_executor", makeToolExecutorNode({
     toolHost: deps.toolHost,
@@ -229,6 +236,7 @@ export function buildCodingAgentGraph(deps: GraphDeps): StateGraph<CodingAgentSt
     ...(deps.emitDirect ? { emitDirect: deps.emitDirect } : {}),
     ...(deps.hooksEngine ? { hooksEngine: deps.hooksEngine } : {}),
     ...(deps.emitCheckpoint ? { emitCheckpoint: deps.emitCheckpoint } : {}),
+    ...(deps.storageHealth ? { storageHealth: deps.storageHealth } : {}),
     defaultCwd: deps.cwd,
   }));
   graph.addNode("hitl", makeHITLNode());

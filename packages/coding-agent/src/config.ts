@@ -28,6 +28,8 @@ export type OniConfig = {
   devMode: boolean;
   /** `EDITOR` / `VISUAL` (in that order). */
   editor: string | undefined;
+  /** Local HTTP API key for `oni serve`; defaults are applied by the server. */
+  httpApiKey: string | undefined;
 
   /** Provider API keys (resolved from env; per-provider fallback chain lives in providers.ts). */
   providerKeys: {
@@ -64,6 +66,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): OniConfig {
     clearOnShrink: parseBool(env["ONI_CLEAR_ON_SHRINK"]),
     devMode: parseBool(env["ONI_DEV"]),
     editor: env["VISUAL"] ?? env["EDITOR"],
+    httpApiKey: env["ONI_HTTP_API_KEY"],
     providerKeys: {
       anthropic: env["ANTHROPIC_API_KEY"],
       openai: env["OPENAI_API_KEY"],

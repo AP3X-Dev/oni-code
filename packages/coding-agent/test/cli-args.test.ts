@@ -168,6 +168,29 @@ describe("parseArgs — flag coverage (PRP §9)", () => {
 });
 
 describe("parseArgs — subcommands", () => {
+  it("serve with local HTTP flags", () => {
+    const r = parseArgs([
+      "serve",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "8787",
+      "--api-key",
+      "local",
+      "--provider",
+      "codex",
+      "--model",
+      "codex/default",
+    ]);
+    expect(r.subcommand).toEqual({
+      kind: "serve",
+      host: "127.0.0.1",
+      port: 8787,
+      apiKey: "local",
+      provider: "codex",
+      model: "codex/default",
+    });
+  });
   it("install <source>", () => {
     const r = parseArgs(["install", "@oni.bot/example"]);
     expect(r.subcommand).toEqual({ kind: "install", source: "@oni.bot/example", local: false });

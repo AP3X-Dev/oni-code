@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { getProcessEnvSnapshot } from "./config.js";
 import type { ModelRecord } from "./model-resolver.js";
 
-export type ProviderApiKind = "anthropic" | "openai" | "openai-completions";
+export type ProviderApiKind = "anthropic" | "openai" | "openai-completions" | "codex-exec";
 
 export type ProviderRegistryEntry = {
   api: ProviderApiKind;
@@ -56,7 +56,18 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderRegistryEntry> = {
     authHeader: true,
     models: [],
   },
+  codex: {
+    api: "codex-exec",
+    authHeader: false,
+    models: [
+      { id: "default", contextWindow: 200_000, maxTokens: 100_000, reasoning: true, isAlias: true },
+    ],
+  },
 };
+
+export function providerRequiresApiKey(entry: ProviderRegistryEntry): boolean {
+  return entry.api !== "codex-exec";
+}
 
 /**
  * Resolve a config value through three forms:

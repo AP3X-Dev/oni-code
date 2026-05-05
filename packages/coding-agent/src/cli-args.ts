@@ -4,6 +4,7 @@ export type Mode = "interactive" | "print" | "rpc";
 export type PrintFormat = "text" | "json";
 
 export type SubcommandKind =
+  | "serve"
   | "install"
   | "remove"
   | "update"
@@ -13,6 +14,14 @@ export type SubcommandKind =
   | "config";
 
 export type Subcommand =
+  | {
+      kind: "serve";
+      host?: string;
+      port?: number;
+      apiKey?: string;
+      provider?: string;
+      model?: string;
+    }
   | { kind: "install"; source: string; local: boolean }
   | { kind: "remove"; source: string; local: boolean }
   | { kind: "update"; source?: string }
@@ -64,6 +73,7 @@ export type ParsedArgs = {
 
 const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 const SUBCOMMANDS: SubcommandKind[] = [
+  "serve",
   "install",
   "remove",
   "update",
@@ -367,6 +377,40 @@ function parseSubcommand(
   const stripped = rest.filter((t) => t !== "-l" && t !== "--local");
 
   switch (kind) {
+    case "serve": {
+      const out: Extract<Subcommand, { kind: "serve" }> = { kind };
+      for (let i = 0; i < rest.length; i++) {
+        const token = rest[i] as string;
+        const [name, inlineValue] = token.startsWith("--") && token.includes("=")
+          ? token.slice(2).split(/=(.*)/s, 2)
+          : [token.startsWith("--") ? token.slice(2) : token, undefined];
+        const readValue = (): string | undefined => {
+          if (inlineValue !== undefined) return inlineValue;
+          i += 1;
+          return rest[i];
+        };
+        if (name === "host") {
+          out.host = readValue();
+        } else if (name === "port") {
+          const raw = readValue();
+          const port = raw ? Number(raw) : NaN;
+          if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+            args.errors.push("oni serve: --port must be a number from 1 to 65535");
+          } else {
+            out.port = port;
+          }
+        } else if (name === "api-key") {
+          out.apiKey = readValue();
+        } else if (name === "provider") {
+          out.provider = readValue();
+        } else if (name === "model") {
+          out.model = readValue();
+        } else {
+          args.errors.push(`oni serve: unknown flag ${token}`);
+        }
+      }
+      return out;
+    }
     case "install":
     case "remove": {
       const source = stripped[0];

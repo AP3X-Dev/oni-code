@@ -29,7 +29,7 @@ The agent currently ships four transports, all landing at the same `AgentRuntime
 |---|---|---|
 | Print mode | `main.ts::runPrintTurn` | One-shot; OutputGuard framing (text or JSON lines). |
 | RPC over stdio | `main.ts::runRpcTurn` → `runRpcServer` | Line-delimited JSON-RPC; long-lived. |
-| HTTP REST + SSE | `src/http/server.ts` | `POST /v1/session/:id/message`, `GET /v1/session/:id/events`. |
+| HTTP REST + SSE | `src/http/server.ts`, `src/http/local-server.ts` | `oni serve` local AG3NT UI bridge; `POST /v1/session/:id/message`, `GET /v1/session/:id/events`. |
 | WebSocket | `src/http/server.ts` + `src/http/websocket.ts` | `GET /v1/session/:id/ws` upgrade; same event shape as SSE. |
 
 All four reuse the same `bootstrapSession` factory (v0.2 consolidation). The only mode-specific wiring is the I/O loop and the event-emit routing (OutputGuard vs. RpcContext vs. SessionPool).
@@ -37,6 +37,11 @@ All four reuse the same `bootstrapSession` factory (v0.2 consolidation). The onl
 ## HTTP transport: single-process ownership
 
 **This is the most important architectural boundary to understand for v0.3 planning.** The HTTP server in `src/http/` defaults to single-process. The v0.2 hardening pass (opt(24)–opt(26)) extracted swap-in seams so a v0.3 deploy plugs in Redis / Postgres / NATS impls without touching `createHttpServer`.
+
+For local AG3NT UI use, `oni serve` wraps this embeddable server and defaults
+to the `codex/default` provider. That provider is intentionally server-side:
+the browser only holds an Oni-local API key, while subscription auth remains in
+the installed Codex CLI login used by `codex exec`.
 
 | Concern | Interface | Default impl | Status |
 |---|---|---|---|
@@ -72,7 +77,7 @@ The current posture is intentional: single-process-by-default keeps the failure 
 
 `AgentRuntime` owns the `_subagents` / `_resumableSubagents` / `_scratchpads` / `_coordinators` Maps plus the `_abortListeners` set. Ops are factored out into `src/subagent/subagent-ops.ts` (spawn/resume/wait/sendMessage/prune/list) + `src/subagent/coordinator.ts` + `src/subagent/swarm.ts`. The `_internals()` / `_internalsMut()` boundary (`src/runtime-internals.ts`) is a typed view that replaces the previous `(parent as unknown as { deps: ... })` casts; ops modules consume it, no other callers should.
 
-The next refactor (backlog item #14) splits `AgentRuntime` into composed services (SubagentService / QueueService / PersistenceBridge / AbortCoordinator / HookBridge) and retires the `_internals()` escape hatch. Multi-session work; not started.
+ADR 0007 defers the service split indefinitely. `_internals()` / `_internalsMut()` is the accepted internal ops-module boundary until a concrete driver appears: a new runtime host, cross-process subagents, or SDK consumers that need replaceable runtime services.
 
 ## Graph + state channels
 

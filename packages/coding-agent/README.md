@@ -1,13 +1,13 @@
 # @oni.bot/coding-agent
 
-Coding-agent CLI (`oni`) built on `@oni.bot/core` StateGraph. Multi-provider (Anthropic, OpenAI, custom), session-tree persistence, native subagent/swarm/coordinator orchestration, MCP bridge (stdio + Streamable HTTP), WebSocket transport, permissions + hooks + skills, plan mode, task tracking, auto-retry + auto-compaction.
+Coding-agent CLI (`oni`) built on `@oni.bot/core` StateGraph. Multi-provider (Anthropic, OpenAI, OpenAI-compatible custom providers, and subscription-backed Codex CLI), session-tree persistence, native subagent/swarm/coordinator orchestration, MCP bridge (stdio + Streamable HTTP), WebSocket transport, permissions + hooks + skills, plan mode, task tracking, auto-retry + auto-compaction.
 
 ## Status
 
-Active development. Tracking toward swarm-native multi-agent parity with pi-mono and Claude Code as reference bars.
+Active development. v0.2 parity and HTTP hardening are complete on the current branch; remaining scale-out work is documented as v0.3 deployment wiring.
 
-- 1353 tests passing (vitest, forked worker pool)
-- ~33k source lines across ~144 files
+- 1405 tests passing, 2 skipped (vitest, forked worker pool)
+- ~33k source lines across ~169 source files
 - Strict TypeScript, ESM
 - Typecheck + lint clean
 
@@ -20,6 +20,16 @@ npm install
 npm -w @oni.bot/coding-agent run build
 node packages/coding-agent/dist/cli.js --version
 ```
+
+### Local HTTP server for AG3NT UI
+
+```bash
+node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --api-key oni-local-dev --provider codex --model codex/default
+```
+
+The `codex` provider does not require an OpenAI API key. It shells out to the
+installed `codex exec` command, so ChatGPT subscription auth stays in the local
+Codex login (`codex login status` should report ChatGPT auth).
 
 ### Print mode (one-shot)
 
@@ -38,14 +48,14 @@ oni --rpc
 
 | Area | What's wired |
 |---|---|
-| LLM routing | `DispatchDriver` — Anthropic, OpenAI, custom providers via `models.json`; `--model provider/id` or settings-driven defaults |
+| LLM routing | `DispatchDriver` — Anthropic, OpenAI, custom providers via `models.json`, and `codex/default` via local `codex exec`; `--model provider/id` or settings-driven defaults |
 | Graph | Per-turn StateGraph compiled from `src/graph.ts` — llm-call → tool-executor → optional compaction node |
 | Persistence | Append-only SQLite session tree (`session-store.ts`) with `parent_id` lineage; thread rebinds follow active execution |
 | Subagents | `spawn_subagent` / `abort_subagent` / `send_message` / `wait_subagent` / `list_subagents` / `prune_subagent` / `resume_subagent`; sync / async / worktree execution modes |
 | Swarm | `runSwarm` — parallel, sequential, race, debate topologies |
 | Coordinator | `startCoordinator` with per-worker profiles + shared scratchpad (read/write/append/delete RPC) |
 | MCP | Bridge with deferred tool registry; stdio + Streamable HTTP transports; resources + prompts; server-originated elicitation; multi-runtime pooling via `bridge.view()` |
-| Transports | HTTP server w/ TLS, SSE, hand-rolled RFC 6455 WebSocket on `/v1/session/:id/ws`; scoped API keys + rate limiting + CORS |
+| Transports | `oni serve` local HTTP server plus embeddable HTTP server w/ TLS, SSE, hand-rolled RFC 6455 WebSocket on `/v1/session/:id/ws`; scoped API keys + rate limiting + CORS |
 | Permissions | Per-runtime `PermissionManager` with mode (`allow` / `auto` / `interactive` / `plan` / `deny`); rule storage in `.oni/permissions.json` |
 | Hooks | `createHooksEngine` — pre/post tool, turn start/end, compaction, permission, subagent lifecycle |
 | Skills | `.md` + frontmatter; hot-reload; per-skill tool allowlist; `/skill` slash invocation |
