@@ -69,12 +69,15 @@ const TabBtn = ({ active, onClick, children, badge }) => (
 );
 
 const hasAgentRunSteps = (steps = []) => steps.some(step => step.estimatedTime === "agent");
+const hasPhaseWorkerSteps = (steps = []) => steps.some(step => step.estimatedTime === "worker");
+const isPhaseWorkerMode = (runMode) => ["phase_workers", "planner", "implementer", "reviewer", "tester"].includes(runMode);
 
 const compactPlanningTitle = (steps = []) => (
-  hasAgentRunSteps(steps) ? "AG3NT is running" : "AG3NT is planning"
+  hasPhaseWorkerSteps(steps) ? "AG3NT phase workers" : hasAgentRunSteps(steps) ? "AG3NT is running" : "AG3NT is planning"
 );
 
 const planningPanelTitle = (runMode, steps = []) => {
+  if (hasPhaseWorkerSteps(steps) || isPhaseWorkerMode(runMode)) return "Phase Workers";
   if (hasAgentRunSteps(steps)) return "Agent Run";
   if (runMode === "planning") return "Planning Stage";
   if (runMode === "updating") return "Update Stage";
@@ -151,7 +154,7 @@ const Workspace = ({
           <div className="ml-auto flex items-center gap-2 text-[10px] text-zinc-500 font-mono">
             {previewPhase === "streaming" && (
               <span className="flex items-center gap-1.5">
-                <I.Loader size={11} className="animate-ringSpin text-blue-400" /> {runMode === "agent" ? "running…" : "building…"}
+                <I.Loader size={11} className="animate-ringSpin text-blue-400" /> {runMode === "agent" ? "running…" : isPhaseWorkerMode(runMode) ? "phase workers…" : "building…"}
               </span>
             )}
             {previewPhase === "ready" && (

@@ -88,6 +88,53 @@ const AGENT_RUN_STEPS = [
   },
 ];
 
+const PHASE_WORKER_IDS = ["planner", "implementer", "reviewer", "tester"];
+const PHASE_WORKER_LABELS = {
+  planner: "Planner worker",
+  implementer: "Implementer worker",
+  reviewer: "Reviewer worker",
+  tester: "Tester worker",
+};
+
+const PHASE_WORKER_STEPS = [
+  {
+    id: "route",
+    title: "Route selected",
+    description: "AG3NT selected spec-driven development for this request",
+    estimatedTime: "agent",
+  },
+  {
+    id: "planner",
+    title: "Planner worker",
+    description: "Create the product spec, task plan, and project plan artifacts",
+    estimatedTime: "worker",
+  },
+  {
+    id: "implementer",
+    title: "Implementer worker",
+    description: "Build the application from the written spec and task breakdown",
+    estimatedTime: "worker",
+  },
+  {
+    id: "reviewer",
+    title: "Reviewer worker",
+    description: "Review the implementation and write findings without hiding unresolved risks",
+    estimatedTime: "worker",
+  },
+  {
+    id: "tester",
+    title: "Tester worker",
+    description: "Run local checks where possible and record the release-readiness result",
+    estimatedTime: "worker",
+  },
+  {
+    id: "merge",
+    title: "Merge results",
+    description: "Refresh files, preview the app, and surface the final worker output",
+    estimatedTime: "verify",
+  },
+];
+
 const buildPlanning = (dynamicPhases = []) => [
   ...PLANNING_BASE,
   ...(dynamicPhases.length > 0 ? dynamicPhases : [DEFAULT_BUILD_PHASE]),
@@ -105,6 +152,12 @@ const buildAgentRun = () => AGENT_RUN_STEPS.map(s => ({
   progress: s.progress,
 }));
 
+const buildPhaseWorkerRun = () => PHASE_WORKER_STEPS.map(s => ({
+  ...s,
+  status: s.id === "route" ? "completed" : "pending",
+  progress: s.id === "route" ? 100 : undefined,
+}));
+
 const GENERATED_FILES = [
   "SPEC.md",
   "TASKS.md",
@@ -114,6 +167,8 @@ const GENERATED_FILES = [
   "styles.css",
   "app.js",
   "README.md",
+  "REVIEW.md",
+  "TEST_REPORT.md",
   "package.json",
 ];
 
@@ -183,6 +238,20 @@ function makeRunSessionId(projectId, phase) {
   return `sess-${base}`;
 }
 
+function isPhaseWorker(phase) {
+  return PHASE_WORKER_IDS.includes(phase);
+}
+
+function phaseLabel(phase) {
+  return PHASE_WORKER_LABELS[phase] || (
+    phase === "agent" ? "Agent"
+    : phase === "planning" ? "Planning"
+    : phase === "updating" ? "Update"
+    : phase === "building" ? "Build"
+    : "Worker"
+  );
+}
+
 function joinWorkspacePath(root, projectId) {
   return `${(root || DEFAULT_BACKEND.workspaceRoot).replace(/[\\/]+$/, "")}/${projectId}`;
 }
@@ -244,6 +313,44 @@ function buildImplementationPrompt(prompt) {
     "",
     "When finished, briefly describe what you implemented, what remains, and the files changed.",
   ].join("\n");
+}
+
+function buildReviewerPrompt(prompt) {
+  return [
+    "AG3NT UI reviewer phase.",
+    "You are a separate Oni worker reviewing the project in the current working directory.",
+    "Read SPEC.md, TASKS.md, PROJECT_PLAN.json, README.md, index.html, styles.css, and app.js when present.",
+    "Do not rewrite the app unless a tiny fix is clearly required to make the generated app runnable.",
+    "Write REVIEW.md with: summary, correctness findings, UX/accessibility findings, security/local-file concerns, and unresolved risks.",
+    "If you make a tiny fix, document it in REVIEW.md.",
+    "Keep all edits inside the current working directory.",
+    "",
+    "Original user request:",
+    prompt,
+  ].join("\n");
+}
+
+function buildTesterPrompt(prompt) {
+  return [
+    "AG3NT UI tester phase.",
+    "You are a separate Oni worker validating the project in the current working directory.",
+    "Inspect the generated app files and run lightweight local checks that fit this project. For a static app, at minimum validate that index.html exists and that referenced local CSS/JS files exist.",
+    "Do not invent passing results. If a check cannot be run, record it as not run with a reason.",
+    "Write TEST_REPORT.md with checks run, pass/fail/not-run status, defects found, and release notes.",
+    "Fix only trivial broken references or syntax issues that block the preview, and document any fix in TEST_REPORT.md.",
+    "Keep all edits inside the current working directory.",
+    "",
+    "Original user request:",
+    prompt,
+  ].join("\n");
+}
+
+function buildPhaseWorkerPrompt(workerId, prompt) {
+  if (workerId === "planner") return buildSpecPrompt(prompt);
+  if (workerId === "implementer") return buildImplementationPrompt(prompt);
+  if (workerId === "reviewer") return buildReviewerPrompt(prompt);
+  if (workerId === "tester") return buildTesterPrompt(prompt);
+  return prompt;
 }
 
 function buildChangePrompt(prompt) {
@@ -660,10 +767,16 @@ function App() {
   };
 
   const startPlanning = (dynamicPhases = [], mode = "planning") => {
-    setPlanningSteps(mode === "agent" ? buildAgentRun() : buildPlanning(dynamicPhases));
+    setPlanningSteps(
+      mode === "agent" ? buildAgentRun()
+      : mode === "phase_workers" ? buildPhaseWorkerRun()
+      : buildPlanning(dynamicPhases),
+    );
     setIsPlanning(true);
     setShowCompactPlanning(true);
-    advancePlanning("intake", { status: "running", progress: undefined });
+    if (mode === "agent") advanceAgentRun("intake", { status: "running", progress: undefined });
+    else if (mode === "phase_workers") advancePlanning("planner", { status: "running", progress: undefined });
+    else advancePlanning("intake", { status: "running", progress: undefined });
   };
 
   const completePlanning = () => {
@@ -717,7 +830,7 @@ function App() {
     }
     fileSnapshotRef.current = nextSnapshot;
     setProjectFiles(files);
-    applyGeneratedPlan(files);
+    if (options.applyPlan !== false) applyGeneratedPlan(files);
     const hasIndex = files.some(f => f.path === "index.html");
     const hasSpec = files.some(f => f.path === "SPEC.md");
     const hasTasks = files.some(f => f.path === "TASKS.md" || f.path === "PROJECT_PLAN.json");
@@ -749,7 +862,10 @@ function App() {
     let cancelled = false;
     const poll = async () => {
       if (cancelled) return;
-      await refreshProjectFiles(backendConfig, projectId, { final: false }).catch(() => {});
+      await refreshProjectFiles(backendConfig, projectId, {
+        final: false,
+        applyPlan: runMode !== "phase_workers" && !isPhaseWorker(runMode),
+      }).catch(() => {});
     };
     void poll();
     const id = window.setInterval(() => void poll(), 2000);
@@ -757,7 +873,7 @@ function App() {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [isStreaming, projectId, backendConfig.serverUrl, backendConfig.staticBaseUrl, backendConfig.workspaceRoot]);
+  }, [isStreaming, projectId, runMode, backendConfig.serverUrl, backendConfig.staticBaseUrl, backendConfig.workspaceRoot]);
 
   const updateAssistantTasks = (id, tasks) => {
     setMessages(prev => prev.map(m => m.id === id ? { ...m, tasks } : m));
@@ -785,32 +901,54 @@ function App() {
   };
 
   const handleBackendEvent = (event, aiMsgId, runProjectId, runConfig, phase) => {
+    const workerPhase = isPhaseWorker(phase);
+    const workerTitle = phaseLabel(phase);
     appendRunEvent(event);
     if (event.type === "turn_start") {
       setPreviewProgress(p => Math.max(p, 20));
-      advancePlanning("intake", { status: "completed", progress: 100 });
-      if (phase === "agent") {
-        advanceAgentRun("inspect", { status: "running", progress: 25 });
-        advanceAgentRun("route", { status: "pending", progress: undefined });
-        advanceAgentRun("execute", { status: "pending", progress: undefined });
-      } else if (phase === "planning") {
-        advancePlanning("spec", { status: "running", progress: 35 });
-        advancePlanning("breakdown", { status: "pending", progress: undefined });
+      if (workerPhase) {
+        advancePlanning(phase, { status: "running", progress: 20 });
+        advancePlanning("merge", { status: "pending", progress: undefined });
       } else {
-        advancePlanning("spec", { status: "completed", progress: 100 });
-        advancePlanning("breakdown", { status: "completed", progress: 100 });
-        markImplementationSteps({ status: "running", progress: 30 });
+        advancePlanning("intake", { status: "completed", progress: 100 });
+        if (phase === "agent") {
+          advanceAgentRun("inspect", { status: "running", progress: 25 });
+          advanceAgentRun("route", { status: "pending", progress: undefined });
+          advanceAgentRun("execute", { status: "pending", progress: undefined });
+        } else if (phase === "planning") {
+          advancePlanning("spec", { status: "running", progress: 35 });
+          advancePlanning("breakdown", { status: "pending", progress: undefined });
+        } else {
+          advancePlanning("spec", { status: "completed", progress: 100 });
+          advancePlanning("breakdown", { status: "completed", progress: 100 });
+          markImplementationSteps({ status: "running", progress: 30 });
+        }
       }
       updateAssistantTasks(aiMsgId, [
         { id: "connect", title: "Connected to Oni", status: "completed" },
-        { id: "turn", title: phase === "agent" ? "Routing local request" : phase === "planning" ? "Writing project spec" : phase === "updating" ? "Applying change request" : "Building from spec", status: "running", progress: 30 },
+        {
+          id: "turn",
+          title: workerPhase
+            ? `${workerTitle} running`
+            : phase === "agent"
+              ? "Routing local request"
+              : phase === "planning"
+                ? "Writing project spec"
+                : phase === "updating"
+                  ? "Applying change request"
+                  : "Building from spec",
+          status: "running",
+          progress: 30,
+        },
         { id: "stream", title: "Streaming response", status: "pending" },
       ]);
       return true;
     }
     if (event.type === "message_start") {
       setPreviewProgress(p => Math.max(p, 30));
-      if (phase === "agent") {
+      if (workerPhase) {
+        advancePlanning(phase, { status: "running", progress: 40 });
+      } else if (phase === "agent") {
         advanceAgentRun("inspect", { status: "completed", progress: 100 });
         advanceAgentRun("route", { status: "running", progress: 45 });
       } else if (phase === "planning") advancePlanning("spec", { status: "running", progress: 55 });
@@ -819,7 +957,9 @@ function App() {
     }
     if (event.type === "thinking_delta") {
       setPreviewProgress(p => Math.max(p, 45));
-      if (phase === "agent") {
+      if (workerPhase) {
+        advancePlanning(phase, { status: "running", progress: 55 });
+      } else if (phase === "agent") {
         advanceAgentRun("route", { status: "running", progress: 65 });
         advanceAgentRun("execute", { status: "running", progress: 35 });
       } else if (phase === "planning") advancePlanning("spec", { status: "running", progress: 70 });
@@ -828,21 +968,38 @@ function App() {
     }
     if (event.type === "tool_start") {
       setPreviewProgress(p => Math.max(p, 65));
-      if (phase === "agent") {
+      if (workerPhase) {
+        advancePlanning(phase, { status: "running", progress: 65 });
+      } else if (phase === "agent") {
         advanceAgentRun("route", { status: "completed", progress: 100 });
         advanceAgentRun("execute", { status: "running", progress: 60 });
       } else if (phase === "planning") advancePlanning("breakdown", { status: "running", progress: 50 });
       else markImplementationSteps({ status: "running", progress: 65 });
       updateAssistantTasks(aiMsgId, [
         { id: "connect", title: "Connected to Oni", status: "completed" },
-        { id: "turn", title: phase === "agent" ? "Executing local request" : phase === "planning" ? "Planning project" : phase === "updating" ? "Updating project" : "Implementing project", status: "running", progress: 65 },
+        {
+          id: "turn",
+          title: workerPhase
+            ? `${workerTitle} running`
+            : phase === "agent"
+              ? "Executing local request"
+              : phase === "planning"
+                ? "Planning project"
+                : phase === "updating"
+                  ? "Updating project"
+                  : "Implementing project",
+          status: "running",
+          progress: 65,
+        },
         { id: `tool-${event.id}`, title: `Tool: ${event.name}`, status: "running", progress: 50 },
       ]);
       return true;
     }
     if (event.type === "tool_update") {
       setPreviewProgress(p => Math.max(p, 72));
-      if (phase === "agent") {
+      if (workerPhase) {
+        advancePlanning(phase, { status: "running", progress: 72 });
+      } else if (phase === "agent") {
         advanceAgentRun("execute", { status: "running", progress: 72 });
       } else if (phase === "planning") {
         advancePlanning("breakdown", { status: "running", progress: 72 });
@@ -851,14 +1008,29 @@ function App() {
       }
       updateAssistantTasks(aiMsgId, [
         { id: "connect", title: "Connected to Oni", status: "completed" },
-        { id: "turn", title: phase === "agent" ? "Executing local request" : phase === "planning" ? "Planning project" : phase === "updating" ? "Updating project" : "Implementing project", status: "running", progress: 72 },
+        {
+          id: "turn",
+          title: workerPhase
+            ? `${workerTitle} running`
+            : phase === "agent"
+              ? "Executing local request"
+              : phase === "planning"
+                ? "Planning project"
+                : phase === "updating"
+                  ? "Updating project"
+                  : "Implementing project",
+          status: "running",
+          progress: 72,
+        },
         { id: `tool-${event.id}`, title: `Tool: ${event.name}`, status: "running", progress: 72 },
       ]);
       return true;
     }
     if (event.type === "tool_end") {
       setPreviewProgress(p => Math.max(p, 78));
-      if (phase === "agent") {
+      if (workerPhase) {
+        advancePlanning(phase, { status: "running", progress: 82 });
+      } else if (phase === "agent") {
         advanceAgentRun("execute", { status: "running", progress: 78 });
       } else if (phase === "planning") {
         advancePlanning("breakdown", { status: "running", progress: 78 });
@@ -867,13 +1039,28 @@ function App() {
       }
       updateAssistantTasks(aiMsgId, [
         { id: "connect", title: "Connected to Oni", status: "completed" },
-        { id: "turn", title: phase === "agent" ? "Executing local request" : phase === "planning" ? "Planning project" : phase === "updating" ? "Updating project" : "Implementing project", status: "running", progress: 78 },
+        {
+          id: "turn",
+          title: workerPhase
+            ? `${workerTitle} running`
+            : phase === "agent"
+              ? "Executing local request"
+              : phase === "planning"
+                ? "Planning project"
+                : phase === "updating"
+                  ? "Updating project"
+                  : "Implementing project",
+          status: "running",
+          progress: 78,
+        },
         { id: `tool-${event.id}`, title: `Tool: ${event.name}`, status: event.is_error ? "error" : "completed" },
       ]);
       return true;
     }
     if (event.type === "text_delta" && typeof event.text === "string") {
-      if (phase === "agent") {
+      if (workerPhase) {
+        advancePlanning(phase, { status: "running", progress: 88 });
+      } else if (phase === "agent") {
         advanceAgentRun("execute", { status: "running", progress: 85 });
       } else if (phase === "planning") {
         advancePlanning("spec", { status: "completed", progress: 100 });
@@ -885,12 +1072,25 @@ function App() {
       setPreviewProgress(p => Math.max(p, 80));
       updateAssistantTasks(aiMsgId, [
         { id: "connect", title: "Connected to Oni", status: "completed" },
-        { id: "turn", title: phase === "agent" ? "Agent response received" : phase === "planning" ? "Spec phase response received" : phase === "updating" ? "Update response received" : "Build phase response received", status: "completed" },
+        {
+          id: "turn",
+          title: workerPhase
+            ? `${workerTitle} response received`
+            : phase === "agent"
+              ? "Agent response received"
+              : phase === "planning"
+                ? "Spec phase response received"
+                : phase === "updating"
+                  ? "Update response received"
+                  : "Build phase response received",
+          status: "completed",
+        },
         { id: "stream", title: "Streaming response", status: "running", progress: 80 },
       ]);
       return true;
     }
     if (event.type === "prompt_error") {
+      if (workerPhase) advancePlanning(phase, { status: "error" });
       appendAssistantText(aiMsgId, `\n\nOni error: ${event.error || "prompt failed"}`);
       setConnectionStatus("error");
       setPreviewPhase("error");
@@ -898,7 +1098,12 @@ function App() {
       return false;
     }
     if (event.type === "turn_end") {
-      if (phase === "agent") {
+      if (workerPhase) {
+        advancePlanning(phase, { status: "completed", progress: 100 });
+        const nextWorker = PHASE_WORKER_IDS[PHASE_WORKER_IDS.indexOf(phase) + 1];
+        if (nextWorker) advancePlanning(nextWorker, { status: "running", progress: undefined });
+        else advancePlanning("merge", { status: "running", progress: 80 });
+      } else if (phase === "agent") {
         advanceAgentRun("inspect", { status: "completed", progress: 100 });
         advanceAgentRun("route", { status: "completed", progress: 100 });
         advanceAgentRun("execute", { status: "completed", progress: 100 });
@@ -912,13 +1117,40 @@ function App() {
       }
       updateAssistantTasks(aiMsgId, [
         { id: "connect", title: "Connected to Oni", status: "completed" },
-        { id: "turn", title: phase === "agent" ? "Agent run complete" : phase === "planning" ? "Planning phase complete" : phase === "updating" ? "Update complete" : "Build phase complete", status: "completed" },
-        { id: "stream", title: phase === "agent" ? "Result ready" : phase === "planning" ? "Spec files ready" : phase === "updating" ? "Changes applied" : "Generated app ready", status: "completed" },
+        {
+          id: "turn",
+          title: workerPhase
+            ? `${workerTitle} complete`
+            : phase === "agent"
+              ? "Agent run complete"
+              : phase === "planning"
+                ? "Planning phase complete"
+                : phase === "updating"
+                  ? "Update complete"
+                  : "Build phase complete",
+          status: "completed",
+        },
+        {
+          id: "stream",
+          title: workerPhase
+            ? "Worker output ready"
+            : phase === "agent"
+              ? "Result ready"
+              : phase === "planning"
+                ? "Spec files ready"
+                : phase === "updating"
+                  ? "Changes applied"
+                  : "Generated app ready",
+          status: "completed",
+        },
       ]);
       setConnectionStatus("connected");
-      setPreviewPhase("loading");
+      setPreviewPhase(workerPhase ? "streaming" : "loading");
       if (runProjectId) {
-        void refreshProjectFiles(runConfig, runProjectId, { final: phase === "building" || phase === "updating" });
+        void refreshProjectFiles(runConfig, runProjectId, {
+          final: phase === "building" || phase === "updating" || phase === "tester",
+          applyPlan: !workerPhase,
+        });
       }
       if (phase === "building" || phase === "updating") completePlanning();
       return false;
@@ -930,13 +1162,15 @@ function App() {
     setRunMode(phase);
     appendRunEvent({
       type: "phase_start",
-      text: phase === "agent"
-        ? "Agent: deciding whether to open, inspect, update, plan, build, or answer"
-        : phase === "planning"
-        ? "Planning: writing SPEC.md, TASKS.md, and PROJECT_PLAN.json"
-        : phase === "updating"
-          ? "Update: applying requested changes to the existing project"
-          : "Build: implementing from generated spec",
+      text: isPhaseWorker(phase)
+        ? `${phaseLabel(phase)}: running as a separate Oni task session`
+        : phase === "agent"
+          ? "Agent: deciding whether to open, inspect, update, plan, build, or answer"
+          : phase === "planning"
+            ? "Planning: writing SPEC.md, TASKS.md, and PROJECT_PLAN.json"
+            : phase === "updating"
+              ? "Update: applying requested changes to the existing project"
+              : "Build: implementing from generated spec",
     });
     const body = {
       text: promptText,
@@ -954,6 +1188,44 @@ function App() {
     await streamOniEvents(runConfig, created.session_id, controller.signal, (event) =>
       handleBackendEvent(event, aiMsgId, runProjectId, runConfig, phase)
     );
+  };
+
+  const runAdvancedPhaseWorkers = async ({ prompt, projectId: runProjectId, aiMsgId, runConfig, controller }) => {
+    const workspaceRoot = normalizeWorkspacePath(runConfig.workspaceRoot);
+    const projectCwd = joinWorkspacePath(workspaceRoot, runProjectId);
+    startPlanning([], "phase_workers");
+    setRunMode("phase_workers");
+    setPreviewPhase("streaming");
+    setPreviewProgress(p => Math.max(p, 15));
+    appendRunEvent({
+      type: "phase_workers_start",
+      text: "Launching planner, implementer, reviewer, and tester as separate Oni sessions",
+    });
+    appendAssistantText(aiMsgId, "\n\n---\nStarting spec-driven phase workers: planner, implementer, reviewer, tester.\n");
+
+    for (const workerId of PHASE_WORKER_IDS) {
+      appendAssistantText(aiMsgId, `\n\n${phaseLabel(workerId)} starting.\n`);
+      await runOniPhase({
+        phase: workerId,
+        promptText: buildPhaseWorkerPrompt(workerId, prompt),
+        phaseSessionId: makeRunSessionId(runProjectId, workerId),
+        aiMsgId,
+        runProjectId,
+        runConfig,
+        controller,
+        cwdPath: projectCwd,
+      });
+      await refreshProjectFiles(runConfig, runProjectId, { final: false, applyPlan: false }).catch(() => {});
+    }
+
+    appendRunEvent({
+      type: "phase_workers_merge",
+      text: "Merging phase worker outputs into the project preview",
+    });
+    advancePlanning("merge", { status: "running", progress: 85 });
+    await refreshProjectFiles(runConfig, runProjectId, { final: true, applyPlan: false });
+    advancePlanning("merge", { status: "completed", progress: 100 });
+    completePlanning();
   };
 
   const handleSend = async () => {
@@ -1031,12 +1303,28 @@ function App() {
       const result = await loadAgentResult(runConfig, runId);
       const afterProjects = await loadProjectIndex(runConfig).catch(() => []);
       const newProjects = afterProjects.filter(p => !beforeProjectSet.has(p.id));
-      const selectedProjectId = normalizeProjectResultId(result?.projectId) || newProjects[0]?.id || activeProjectId || "";
+      const route = result?.route || "";
+      const advancedRoute = route === "plan_then_build";
+      const selectedProjectId = normalizeProjectResultId(result?.projectId)
+        || newProjects[0]?.id
+        || (advancedRoute ? makeProjectId(prompt) : activeProjectId || "");
       if (result?.summary) {
-        if (result.route) appendRunEvent({ type: "route_selected", text: result.route });
+        if (route) appendRunEvent({ type: "route_selected", text: route });
         appendAssistantText(aiMsg.id, `\n\n---\n${result.summary}\n`);
       }
-      if (selectedProjectId) {
+      if (advancedRoute && selectedProjectId) {
+        const selectedProject = afterProjects.find(p => p.id === selectedProjectId);
+        setProjectId(selectedProjectId);
+        setProjectName(result?.projectName || selectedProject?.name || extractName(prompt, "Generated App"));
+        setActiveTab("planning");
+        await runAdvancedPhaseWorkers({
+          prompt,
+          projectId: selectedProjectId,
+          aiMsgId: aiMsg.id,
+          runConfig,
+          controller,
+        });
+      } else if (selectedProjectId) {
         const selectedProject = afterProjects.find(p => p.id === selectedProjectId);
         setProjectId(selectedProjectId);
         setProjectName(result?.projectName || selectedProject?.name || selectedProjectId);
@@ -1047,7 +1335,7 @@ function App() {
         setPreviewPhase("empty");
         setPreviewProgress(0);
       }
-      completePlanning();
+      if (!advancedRoute) completePlanning();
     } catch (e) {
       if (!controller.signal.aborted) {
         appendAssistantText(aiMsg.id, `Oni connection failed: ${e.message || String(e)}`);

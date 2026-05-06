@@ -40,12 +40,14 @@ const EmptyPreview = ({ label = "Preview will appear here", detail = "Send a pro
   </div>
 );
 
-const StreamingPreview = ({ progress, events, runMode }) => (
+const StreamingPreview = ({ progress, events, runMode }) => {
+  const isPhaseWorkerMode = ["phase_workers", "planner", "implementer", "reviewer", "tester"].includes(runMode);
+  return (
   <div className="absolute inset-0 bg-zinc-950 text-zinc-200 flex flex-col">
     <div className="h-12 border-b border-zinc-800 px-5 flex items-center gap-3">
       <I.Loader size={12} className="text-accent animate-ringSpin" />
       <div className="text-[12px] text-zinc-300 font-mono">
-        {runMode === "agent" ? "Running local Oni agent" : "Running local Oni build"}
+        {runMode === "agent" ? "Running local Oni agent" : isPhaseWorkerMode ? "Running Oni phase workers" : "Running local Oni build"}
       </div>
       <div className="ml-auto h-1 w-32 rounded-full bg-zinc-800 overflow-hidden">
         <div className="h-full bg-accent transition-all" style={{ width: `${progress}%` }}></div>
@@ -62,7 +64,8 @@ const StreamingPreview = ({ progress, events, runMode }) => (
       ))}
     </div>
   </div>
-);
+  );
+};
 
 const PreviewPane = ({ phase, projectName, projectId, previewProgress, previewUrl, onRefresh, events = [], runMode }) => {
   const url = previewUrl || (projectId ? `local://${projectId}/index.html` : "about:blank");

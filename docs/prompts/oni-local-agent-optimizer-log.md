@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 7
+- **Completed:** 8
 - **Discovered during optimization:** 0
-- **Next item:** #8 - Add Oni-owned phase-worker orchestration for AG3NT advanced runs
+- **Next item:** #9 - Add merge/review policy for multi-worker outputs
 
 ## Baseline Audit - 2026-05-05
 
@@ -46,7 +46,7 @@
 | 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | DONE |
 | 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | DONE |
 | 7 | Config | Add safer local connection config and key handling | Medium | DONE |
-| 8 | Swarm | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | High | TODO |
+| 8 | Swarm | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | High | DONE |
 | 9 | Merge Policy | Add merge/review policy for multi-worker outputs | High | TODO |
 | 10 | UI Build | Convert AG3NT from CDN/Babel prototype to a bundled frontend | High | TODO |
 | 11 | Preview Security | Harden preview iframe sandbox, origin, and redaction | High | TODO |
@@ -66,6 +66,7 @@
 | 5 | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | 2026-05-05 | local opt session 5 | this commit | Added fake Codex subprocess coverage for stdin prompt delivery, argv/cwd/env wiring, JSON and raw stdout streaming, stderr non-zero failures, and abort stop behavior. Full gates passed. |
 | 6 | Add `oni serve` integration tests with fake driver and scoped cwd | 2026-05-05 | local opt session 6 | this commit | Added fake-driver local server coverage for request-scoped task cwd handling, fixed relative cwd resolution to anchor at the local serve root, and rejected cwd traversal with `invalid_cwd`. Full gates passed. |
 | 7 | Add safer local connection config and key handling | 2026-05-05 | local opt session 7 | this commit | Replaced the weak default local key with generated `oni-...` keys, added startup key-source output, made AG3NT browser persistence opt-in, added paste/import connection handling, and redacted key-like text in run event logs. Full gates and AG3NT harness passed. |
+| 8 | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | 2026-05-05 | local opt session 8 | this commit | Added AG3NT `plan_then_build` orchestration that launches planner, implementer, reviewer, and tester as separate Oni task sessions/Codex subprocesses against the project cwd, with worker-specific UI progress and generated review/test artifacts in the Code tab. Full gates and AG3NT harness passed. |
 
 ## Discovered Items
 
@@ -139,6 +140,15 @@
 - Updated AG3NT and package docs to remove the weak default-key flow and explain the local persistence posture.
 - Verification: `npx vitest run test/http/local-server-ag3nt.test.ts`, AG3NT JSX parse check, `npm run ag3nt:harness`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed.
 - Next: Item #8, add Oni-owned phase-worker orchestration for AG3NT advanced runs.
+
+### 2026-05-05 - Local Opt Session 8
+
+- Worked Item #8: added Oni-owned phase-worker orchestration for AG3NT advanced runs.
+- The initial general agent route still decides what to do. When it returns `plan_then_build`, AG3NT now launches separate planner, implementer, reviewer, and tester `/v1/task` sessions against the selected project cwd.
+- Added worker-specific prompts, worker progress steps, phase-worker stream labeling, and `REVIEW.md` / `TEST_REPORT.md` loading in the Code tab.
+- Extended the AG3NT fake backend harness to generate project artifacts across separate worker sessions and verify session order, cwd scoping, worker prompts, final preview, and review/test artifacts.
+- Verification: AG3NT JSX parse checks, `node --check AG3NT UI/tests/ag3nt-harness.spec.mjs`, `npm run ag3nt:harness`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed. The first full `npm test` run hit a transient background-bash retention timing failure; the isolated test and full rerun passed.
+- Next: Item #9, add merge/review policy for multi-worker outputs.
 
 ## Restart Notes
 
