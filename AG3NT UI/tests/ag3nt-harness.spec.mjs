@@ -7,7 +7,14 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const uiRoot = path.resolve(__dirname, "..");
 const fixtureProjectsRoot = path.join(__dirname, "fixtures", "projects");
+const screenshotDir = path.join(__dirname, "screenshots");
 const goodApiKey = "harness-key";
+
+const RESPONSIVE_VIEWPORTS = [
+  { id: "desktop", width: 1440, height: 900, sideBySide: true },
+  { id: "tablet", width: 1024, height: 768, sideBySide: true },
+  { id: "mobile", width: 390, height: 844, sideBySide: false },
+];
 
 function contentTypeFor(filePath) {
   const ext = path.extname(filePath).toLowerCase();
@@ -735,6 +742,75 @@ test("phase worker ownership violations block advanced finalization", async ({ p
 
     await page.getByRole("button", { name: /Planning/ }).click();
     await expect(page.locator('[data-step-id="merge"]')).toHaveAttribute("data-step-status", "error");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("primary controls expose accessible names for screen readers", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await loadUi(page, harness);
+    await expect(page.getByPlaceholder(/Describe a product/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+
+    await sendLandingPrompt(page, "open the calculator");
+    await expect(page.locator("iframe")).toHaveAttribute("src", /calculator-fixture\/index\.html/);
+
+    for (const name of ["Settings", "Preview", "Code", "Planning", "Send"]) {
+      await expect(page.getByRole("button", { name: new RegExp(name) })).toBeVisible();
+    }
+    await expect(page.getByPlaceholder(/Message AG3NT/)).toBeVisible();
+
+    const resizer = page.getByRole("separator", { name: /Resize sidebar/ });
+    await expect(resizer).toHaveAttribute("aria-orientation", "vertical");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("primary controls and panes stay reachable across desktop/tablet/mobile widths", async ({ page }) => {
+  await fs.mkdir(screenshotDir, { recursive: true });
+  const harness = await startHarness();
+  try {
+    for (const viewport of RESPONSIVE_VIEWPORTS) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await loadUi(page, harness);
+      await sendLandingPrompt(page, "open the calculator");
+      await expect(page.locator("iframe")).toHaveAttribute("src", /calculator-fixture\/index\.html/);
+
+      // Header controls and the chat composer must remain reachable at every width.
+      await expect(page.getByRole("button", { name: /Settings/ })).toBeInViewport();
+      const composer = page.getByPlaceholder(/Message AG3NT/);
+      await expect(composer).toBeVisible();
+      await expect(composer).toBeInViewport();
+
+      // Tabs must stay reachable; on narrow widths the layout stacks so the tabs sit below
+      // the chat sidebar — scroll them into view, then assert.
+      const previewTab = page.getByRole("button", { name: /Preview/ });
+      const codeTab = page.getByRole("button", { name: /Code/ });
+      const planningTab = page.getByRole("button", { name: /Planning/ });
+      for (const tab of [previewTab, codeTab, planningTab]) {
+        await tab.scrollIntoViewIfNeeded();
+        await expect(tab).toBeVisible();
+      }
+
+      // On lg+ the sidebar sits beside the main pane; on narrow widths it stacks.
+      const sidebarBox = await page.getByTestId("ag3nt-sidebar").boundingBox();
+      expect(sidebarBox, `sidebar bounding box at ${viewport.id}`).not.toBeNull();
+      if (viewport.sideBySide) {
+        expect(sidebarBox.width).toBeLessThanOrEqual(viewport.width);
+        expect(sidebarBox.height + 8).toBeGreaterThanOrEqual(viewport.height * 0.6);
+      } else {
+        // Stacked: sidebar should not exceed viewport width, and main pane area still reachable.
+        expect(sidebarBox.width).toBeLessThanOrEqual(viewport.width + 1);
+        expect(sidebarBox.height).toBeLessThan(viewport.height);
+      }
+
+      const screenshotPath = path.join(screenshotDir, `${viewport.id}-${viewport.width}x${viewport.height}.png`);
+      await page.screenshot({ path: screenshotPath, fullPage: false });
+      await fs.access(screenshotPath);
+    }
   } finally {
     await harness.close();
   }

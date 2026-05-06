@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 11
+- **Completed:** 12
 - **Discovered during optimization:** 0
-- **Next item:** #12 - Improve responsive and accessibility gates
+- **Next item:** #13 - Implement the first executable crucible harness slices
 
 ## Baseline Audit - 2026-05-05
 
@@ -50,7 +50,7 @@
 | 9 | Merge Policy | Add merge/review policy for multi-worker outputs | High | DONE |
 | 10 | UI Build | Convert AG3NT from CDN/Babel prototype to a bundled frontend | High | DONE |
 | 11 | Preview Security | Harden preview iframe sandbox, origin, and redaction | High | DONE |
-| 12 | UI Quality | Improve responsive and accessibility gates | Medium | TODO |
+| 12 | UI Quality | Improve responsive and accessibility gates | Medium | DONE |
 | 13 | Crucible | Implement the first executable crucible harness slices | High | TODO |
 | 14 | Docs Drift | Update stale docs and release posture | Medium | TODO |
 | 15 | Live Dogfood | Define and run local dogfood scenarios | Medium | TODO |
@@ -70,6 +70,7 @@
 | 9 | Add merge/review policy for multi-worker outputs | 2026-05-05 | local opt session 9 | this commit | Added deterministic worker file ownership, explicit review/test status markers, finalization blocking for reviewer/tester vetoes, merge-policy result events, and AG3NT harness coverage for pass, reviewer rejection, and ownership conflict paths. Full gates and AG3NT harness passed. |
 | 10 | Convert AG3NT from CDN/Babel prototype to a bundled frontend | 2026-05-05 | local opt session 10 | this commit | Replaced Tailwind CDN + in-browser Babel with an esbuild JSX transform pipeline (`AG3NT UI/scripts/build-js.mjs`) and Tailwind CLI (`AG3NT UI/tailwind.config.cjs` + `src/styles.css`), wired `npm run ag3nt:css`/`ag3nt:js`/`ag3nt:build` and folded `ag3nt:build` into the root `npm run build`, slimmed `AG3NT UI.html` to load prebuilt `assets/build/*` assets, added a harness regression test that fails if Tailwind CDN or Babel standalone reappears, and updated AG3NT README to document the bundled-asset flow. Full gates and AG3NT harness (12 tests) passed. |
 | 11 | Harden preview iframe sandbox, origin, and redaction | 2026-05-05 | local opt session 11 | this commit | Dropped `allow-same-origin` from the default preview iframe sandbox, added an opt-in "Trust generated app preview" toggle in Settings that re-adds it (with a `sandboxed`/`trusted` chip in the preview chrome), broadened event-log redaction to cover JWTs, AWS `AKIA...` access keys, GitHub `gh[pousr]_...` tokens, and PEM private-key blocks, and added three Playwright harness tests covering the default sandbox attribute, the trusted-toggle opt-in flow, and the new redaction patterns. Full gates and AG3NT harness (15 tests) passed. |
+| 12 | Improve responsive and accessibility gates | 2026-05-05 | local opt session 12 | this commit | Made the workspace shell responsive — sidebar stacks above the main pane on narrow viewports via `flex-col lg:flex-row` and `lg:w-[var(--ag3nt-sidebar-w)]` so the chat and tabs stay reachable from 390px up; the resize handle hides on narrow widths and gained `role="separator"` + `aria-orientation="vertical"` + `aria-label="Resize sidebar"`. Added two Playwright harness tests: an a11y check that confirms accessible names for Send/Settings/Preview/Code/Planning and the resize separator, and a multi-viewport test that loads the calculator at desktop (1440x900), tablet (1024x768), and mobile (390x844), verifies primary controls remain in viewport, asserts side-by-side vs. stacked layout, and writes screenshot artifacts to `AG3NT UI/tests/screenshots/`. Gitignored the screenshot directory. Full gates and AG3NT harness (17 tests) passed. |
 
 ## Discovered Items
 
@@ -184,6 +185,18 @@
 - Updated `AG3NT UI/README.md` to document the new sandbox posture, trust toggle, and expanded redaction.
 - Verification: `npm run typecheck`, `npm run lint`, `npm run ag3nt:harness` (15 tests), `npm test` (187 files, 1427 passed, 1 skipped), and `npm run build` all passed.
 - Next: Item #12, improve responsive and accessibility gates.
+
+### 2026-05-05 - Local Opt Session 12
+
+- Worked Item #12: added responsive and accessibility gates for the AG3NT shell.
+- Reworked the workspace shell so the chat sidebar stacks above the main pane on narrow viewports: parent flex flips to `flex-col lg:flex-row`, sidebar uses `w-full lg:w-[var(--ag3nt-sidebar-w)]` (CSS variable carries the resizable width on lg+), and `h-[42vh] lg:h-full` clamps sidebar height on stacked layouts so tabs remain reachable.
+- Resize handle is hidden on `<lg` widths and now carries `role="separator"`, `aria-orientation="vertical"`, and a clearer `aria-label="Resize sidebar"`.
+- Added two new Playwright harness tests:
+  - **Accessible names** — confirms Send, Settings, Preview, Code, Planning each expose accessible names and that the resize handle is reachable as a separator.
+  - **Multi-viewport** — runs the open-calculator flow at desktop 1440x900, tablet 1024x768, and mobile 390x844; verifies Settings remains in-viewport, the chat composer stays reachable, the three tabs scroll into view, and the sidebar's bounding box is side-by-side on lg+ but stacked on narrow widths. Writes screenshot artifacts to `AG3NT UI/tests/screenshots/<viewport>-WxH.png` for each width.
+- Added `AG3NT UI/tests/screenshots/` to `.gitignore` so generated screenshots stay out of source control while remaining available for review per session.
+- Verification: `npm run ag3nt:harness` (17 tests), `npm run typecheck`, `npm run lint`, `npm run build`, and `npm test` (187 files, 1427 passed, 1 skipped) all passed. Generated artifacts: `desktop-1440x900.png`, `tablet-1024x768.png`, `mobile-390x844.png`.
+- Next: Item #13, implement the first executable crucible harness slices.
 
 ## Restart Notes
 

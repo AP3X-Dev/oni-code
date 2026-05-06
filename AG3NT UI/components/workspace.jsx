@@ -115,9 +115,13 @@ const Workspace = ({
       previewUrl={previewUrl}
     />
 
-    <div className="flex flex-1 overflow-hidden p-3 gap-3 min-h-0">
-      {/* Chat sidebar */}
-      <div style={{ width: sidebarWidth }} className="relative shrink-0 h-full">
+    <div className="flex flex-col lg:flex-row flex-1 overflow-hidden p-3 gap-3 min-h-0">
+      {/* Chat sidebar — full width with capped height on narrow viewports, resizable column on lg+ */}
+      <div
+        style={{ "--ag3nt-sidebar-w": `${sidebarWidth}px` }}
+        className="relative w-full lg:w-[var(--ag3nt-sidebar-w)] lg:shrink-0 h-[42vh] lg:h-full min-h-0"
+        data-testid="ag3nt-sidebar"
+      >
         <ChatPanel
           messages={messages}
           isStreaming={isStreaming}
@@ -133,8 +137,10 @@ const Workspace = ({
         />
         <div
           onMouseDown={onResizeStart}
-          className="absolute top-0 -right-1.5 w-1.5 h-full cursor-col-resize hover:bg-accent/50 rounded transition-colors"
-          aria-label="Resize"
+          className="hidden lg:block absolute top-0 -right-1.5 w-1.5 h-full cursor-col-resize hover:bg-accent/50 rounded transition-colors"
+          aria-label="Resize sidebar"
+          role="separator"
+          aria-orientation="vertical"
         />
       </div>
 
