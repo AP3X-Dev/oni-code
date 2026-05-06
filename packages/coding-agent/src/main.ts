@@ -76,7 +76,7 @@ Usage:
   oni [options] [message]
   oni -p "prompt"                 one-shot print mode
   oni --mode rpc                  JSONL protocol over stdio
-  oni serve --port 8787           local HTTP/SSE server
+  oni serve --port 8787           local HTTP/SSE server; prints generated x-api-key
   oni <subcommand> [...]          install | remove | update | list | sessions | fork | config
 
 Flags (see PRP §9 for full semantics):
@@ -581,6 +581,7 @@ export async function run(
       io.stdout.write(
         `oni serve listening on http://${handle.host}:${handle.port}\n` +
           `x-api-key: ${handle.apiKey}\n` +
+          `api-key-source: ${handle.apiKeySource}\n` +
           `provider: ${args.subcommand.provider ?? "codex"}\n`,
       );
       await new Promise<void>((resolve) => {

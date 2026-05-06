@@ -212,7 +212,10 @@ function createFakeOniServer(state) {
         return;
       }
       setTimeout(() => send({ type: "message_start" }), 25);
-      setTimeout(() => send({ type: "thinking_delta", text: "routing request" }), 50);
+      setTimeout(() => send({
+        type: "thinking_delta",
+        text: lower.includes("leak-key-event") ? `x-api-key: ${goodApiKey}` : "routing request",
+      }), 50);
       setTimeout(() => send({ type: "text_delta", text: state.agentResult.summary }), 75);
 
       if (lower.includes("slow abort scenario")) {
@@ -319,6 +322,7 @@ async function loadUi(page, harness, overrides = {}) {
     staticBaseUrl: harness.uiUrl,
     agentRoot: ".",
     workspaceRoot: "AG3NT UI/projects",
+    rememberConnection: true,
     ...overrides,
   };
   await page.addInitScript(value => {
@@ -360,6 +364,42 @@ test("bad API keys surface auth errors without retry storms", async ({ page }) =
     await page.waitForTimeout(750);
     expect(harness.state.taskAttempts).toHaveLength(1);
     expect(harness.state.taskRequests).toHaveLength(0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("stored connection settings are opt-in and old keys are ignored", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await page.addInitScript(value => {
+      window.localStorage.setItem("ag3nt.oni.connection", JSON.stringify(value));
+    }, {
+      serverUrl: harness.apiUrl,
+      apiKey: goodApiKey,
+      staticBaseUrl: harness.uiUrl,
+      agentRoot: ".",
+      workspaceRoot: "AG3NT UI/projects",
+    });
+    await page.goto(`${harness.uiUrl}/AG3NT%20UI.html`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByPlaceholder(/Describe a product/)).toBeVisible();
+
+    await sendLandingPrompt(page, "open the calculator");
+    await expect(page.getByText("Settings", { exact: true })).toBeVisible();
+    expect(harness.state.taskAttempts).toHaveLength(0);
+    await expect.poll(() => page.evaluate(() => window.localStorage.getItem("ag3nt.oni.connection"))).toBeNull();
+  } finally {
+    await harness.close();
+  }
+});
+
+test("streamed event logs redact local API keys", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await loadUi(page, harness);
+    await sendLandingPrompt(page, "leak-key-event");
+    await expect(page.getByText(/x-api-key: \[redacted\]/)).toBeVisible();
+    await expect(page.getByText(goodApiKey)).toHaveCount(0);
   } finally {
     await harness.close();
   }

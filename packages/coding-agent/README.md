@@ -24,8 +24,12 @@ node packages/coding-agent/dist/cli.js --version
 ### Local HTTP server for AG3NT UI
 
 ```bash
-node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --api-key oni-local-dev --provider codex --model codex/default
+node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --provider codex --model codex/default
 ```
+
+`oni serve` prints the generated local `x-api-key` on startup. Pass
+`--api-key <key>` or set `ONI_HTTP_API_KEY` only when you need a repeatable
+local key.
 
 The `codex` provider does not require an OpenAI API key. It shells out to the
 installed `codex exec` command, so ChatGPT subscription auth stays in the local

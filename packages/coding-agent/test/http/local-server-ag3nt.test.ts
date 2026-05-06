@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { resetConfigForTests } from "../../src/config.js";
 import { MockDriver, type DriverEvent, type DriverRequest, type LLMStreamDriver } from "../../src/llm-driver.js";
 import { startLocalServer, type LocalServerHandle } from "../../src/http/local-server.js";
 
@@ -57,6 +58,7 @@ afterEach(async () => {
   handle = null;
   if (root) rmSync(root, { recursive: true, force: true });
   root = null;
+  resetConfigForTests();
 });
 
 async function req(base: string, path: string, init: RequestInit = {}): Promise<Response> {
@@ -112,6 +114,40 @@ async function readSseUntil(
 }
 
 describe("oni serve AG3NT project API", () => {
+  it("generates a random local API key when no key is configured", async () => {
+    resetConfigForTests({});
+    root = mkdtempSync(join(tmpdir(), "oni-local-ag3nt-"));
+    const configRoot = join(root, "config");
+    mkdirSync(configRoot, { recursive: true });
+    handle = await startLocalServer({
+      host: "127.0.0.1",
+      port: 0,
+      cwd: root,
+      configRoot,
+      deps: { cwd: root, configRoot, driver: new MockDriver([]) },
+      io: {
+        stdout: { write: () => {} },
+        stderr: { write: () => {} },
+        stdoutIsTTY: false,
+      },
+    });
+
+    const base = `http://${handle.host}:${handle.port}`;
+    expect(handle.apiKey).toMatch(/^oni-[A-Za-z0-9_-]{20,}$/);
+    expect(handle.apiKey).not.toBe("oni-local-dev");
+    expect(handle.apiKeySource).toBe("generated");
+
+    const staleDevKey = await fetch(`${base}/v1/ag3nt/projects`, {
+      headers: { "x-api-key": "oni-local-dev" },
+    });
+    expect(staleDevKey.status).toBe(401);
+
+    const generatedKey = await fetch(`${base}/v1/ag3nt/projects`, {
+      headers: { "x-api-key": handle.apiKey },
+    });
+    expect(generatedKey.status).toBe(200);
+  });
+
   it("lists generated projects as typed JSON", async () => {
     const { base, workspace } = await boot();
     const res = await req(base, `/v1/ag3nt/projects?workspace=${encodeURIComponent(workspace)}`);

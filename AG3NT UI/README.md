@@ -6,17 +6,21 @@ Start the backend from the repository root:
 
 ```powershell
 npm run build
-node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --api-key oni-local-dev --provider codex --model codex/default
+node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --provider codex --model codex/default
 ```
 
-Open `AG3NT UI.html` in a browser. The default UI settings already point at:
+The server prints a generated local `x-api-key` on startup. Open
+`AG3NT UI.html` in a browser, open Settings, and paste the `oni serve`
+connection output or copy the server URL and key into the fields.
 
 ```text
-http://127.0.0.1:8787
-x-api-key: oni-local-dev
-agent workspace: .
-project workspace: AG3NT UI/projects
+oni serve listening on http://127.0.0.1:8787
+x-api-key: oni-...
 ```
+
+For repeatable local development only, you can still pass `--api-key <key>` or
+set `ONI_HTTP_API_KEY`. Do not use the old `oni-local-dev` key for production
+or shared machines.
 
 For generated app previews and code loading, serve this directory too:
 
@@ -58,6 +62,11 @@ longer scrapes the static `/projects/` directory listing.
 The browser never receives your ChatGPT/OpenAI subscription token. The local
 server calls the installed `codex` CLI, which uses the existing ChatGPT login
 stored under your local Codex configuration.
+
+Connection settings are kept in memory by default. Settings has an explicit
+"Remember connection on this browser" option; when enabled, the local server
+URL and `x-api-key` are stored in browser `localStorage`. Treat that as a local
+developer convenience, not a secure shared-browser posture.
 
 ## Browser Harness
 

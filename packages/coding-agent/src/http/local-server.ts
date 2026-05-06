@@ -52,6 +52,7 @@ export interface LocalServerOptions {
 export interface LocalServerHandle {
   server: HttpServerHandle;
   apiKey: string;
+  apiKeySource: "explicit" | "env" | "generated";
   host: string;
   port: number;
   stop(): Promise<void>;
@@ -549,7 +550,13 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     return new LocalHttpRuntime(runtime, () => checkpointer.close());
   }
 
-  const apiKey = options.apiKey ?? cfg.httpApiKey ?? "oni-local-dev";
+  const explicitApiKey = options.apiKey?.trim();
+  const envApiKey = cfg.httpApiKey?.trim();
+  const apiKeySource =
+    explicitApiKey ? "explicit"
+    : envApiKey ? "env"
+    : "generated";
+  const apiKey = explicitApiKey || envApiKey || randomLocalApiKey();
   const server = createHttpServer<LocalHttpRuntime>({
     runtimeFactory,
     pool,
@@ -564,6 +571,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   return {
     server,
     apiKey,
+    apiKeySource,
     host: bound.host,
     port: bound.port,
     async stop() {

@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 6
+- **Completed:** 7
 - **Discovered during optimization:** 0
-- **Next item:** #7 - Add safer local connection config and key handling
+- **Next item:** #8 - Add Oni-owned phase-worker orchestration for AG3NT advanced runs
 
 ## Baseline Audit - 2026-05-05
 
@@ -45,7 +45,7 @@
 | 4 | Progress | Replace fake progress with event-backed run status | High | DONE |
 | 5 | Codex Driver | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | High | DONE |
 | 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | DONE |
-| 7 | Config | Add safer local connection config and key handling | Medium | TODO |
+| 7 | Config | Add safer local connection config and key handling | Medium | DONE |
 | 8 | Swarm | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | High | TODO |
 | 9 | Merge Policy | Add merge/review policy for multi-worker outputs | High | TODO |
 | 10 | UI Build | Convert AG3NT from CDN/Babel prototype to a bundled frontend | High | TODO |
@@ -65,6 +65,7 @@
 | 4 | Replace fake progress with event-backed run status | 2026-05-05 | local opt session 4 | this commit | Removed elapsed-time progress advancement, moved run progress to Oni HTTP/SSE milestones, added tool update/end handling, exposed step status attributes, and added a stalled-stream harness regression. Full gates passed after rerunning one transient Windows bash timeout. |
 | 5 | Add live-ish subprocess lifecycle tests for `CodexExecDriver` | 2026-05-05 | local opt session 5 | this commit | Added fake Codex subprocess coverage for stdin prompt delivery, argv/cwd/env wiring, JSON and raw stdout streaming, stderr non-zero failures, and abort stop behavior. Full gates passed. |
 | 6 | Add `oni serve` integration tests with fake driver and scoped cwd | 2026-05-05 | local opt session 6 | this commit | Added fake-driver local server coverage for request-scoped task cwd handling, fixed relative cwd resolution to anchor at the local serve root, and rejected cwd traversal with `invalid_cwd`. Full gates passed. |
+| 7 | Add safer local connection config and key handling | 2026-05-05 | local opt session 7 | this commit | Replaced the weak default local key with generated `oni-...` keys, added startup key-source output, made AG3NT browser persistence opt-in, added paste/import connection handling, and redacted key-like text in run event logs. Full gates and AG3NT harness passed. |
 
 ## Discovered Items
 
@@ -128,6 +129,16 @@
 - Added local-server coverage that verifies the scoped cwd appears in the permission prompt and that traversal is rejected.
 - Verification: `npx vitest run test/http/local-server-ag3nt.test.ts`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed.
 - Next: Item #7, add safer local connection config and key handling.
+
+### 2026-05-05 - Local Opt Session 7
+
+- Worked Item #7: hardened local connection config and browser key handling.
+- `oni serve` now generates a random `oni-...` local API key when no explicit flag or `ONI_HTTP_API_KEY` is configured, and the handle/startup output reports the key source.
+- AG3NT no longer defaults to `oni-local-dev`; users paste the server output or enter the generated key, and browser `localStorage` persistence is opt-in.
+- Added event-log redaction for local API keys and generic key-like text before rendering run events.
+- Updated AG3NT and package docs to remove the weak default-key flow and explain the local persistence posture.
+- Verification: `npx vitest run test/http/local-server-ag3nt.test.ts`, AG3NT JSX parse check, `npm run ag3nt:harness`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed.
+- Next: Item #8, add Oni-owned phase-worker orchestration for AG3NT advanced runs.
 
 ## Restart Notes
 

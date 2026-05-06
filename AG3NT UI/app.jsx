@@ -6,11 +6,12 @@ const TWEAK_DEFAULS = /*EDITMODE-BEGIN*/{
 const BACKEND_STORAGE_KEY = "ag3nt.oni.connection";
 const DEFAULT_BACKEND = {
   serverUrl: "http://127.0.0.1:8787",
-  apiKey: "oni-local-dev",
+  apiKey: "",
   sessionId: "",
   staticBaseUrl: "http://127.0.0.1:8788",
   agentRoot: ".",
   workspaceRoot: "AG3NT UI/projects",
+  rememberConnection: false,
 };
 
 const PLANNING_BASE = [
@@ -119,10 +120,39 @@ const GENERATED_FILES = [
 function loadBackendConfig() {
   try {
     const raw = window.localStorage.getItem(BACKEND_STORAGE_KEY);
-    return raw ? { ...DEFAULT_BACKEND, ...JSON.parse(raw) } : DEFAULT_BACKEND;
+    if (!raw) return DEFAULT_BACKEND;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.rememberConnection !== true) return DEFAULT_BACKEND;
+    return { ...DEFAULT_BACKEND, ...parsed, rememberConnection: true };
   } catch {
     return DEFAULT_BACKEND;
   }
+}
+
+function redactText(value, secrets = []) {
+  let text = typeof value === "string" ? value : JSON.stringify(value ?? "");
+  if (typeof text !== "string") text = String(value ?? "");
+  for (const secret of secrets) {
+    if (typeof secret === "string" && secret.length >= 4) {
+      text = text.split(secret).join("[redacted]");
+    }
+  }
+  return text
+    .replace(/((?:x-api-key|api[_ -]?key|authorization|bearer)\s*[:=]\s*)(["']?)[^"'\s,}]+/gi, "$1$2[redacted]")
+    .replace(/\boni-[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]");
+}
+
+function parseConnectionPaste(value) {
+  const text = value || "";
+  const patch = {};
+  const url = text.match(/https?:\/\/[^\s)]+/i)?.[0]?.replace(/[.,;]+$/, "");
+  const key = text.match(/x-api-key:\s*([^\s]+)/i)?.[1]
+    || text.match(/api-key:\s*([^\s]+)/i)?.[1]
+    || text.match(/api key:\s*([^\s]+)/i)?.[1];
+  if (url) patch.serverUrl = url;
+  if (key) patch.apiKey = key.replace(/[.,;]+$/, "");
+  return patch;
 }
 
 function normalizeBaseUrl(value) {
@@ -516,6 +546,7 @@ function App() {
   const [tweaks, setTweaks] = React.useState(TWEAK_DEFAULS);
   const [tweaksOpen, setTweaksOpen] = React.useState(false);
   const [backendConfig, setBackendConfig] = React.useState(loadBackendConfig);
+  const [connectionPaste, setConnectionPaste] = React.useState("");
   const [connectionStatus, setConnectionStatus] = React.useState("idle");
   const [sessionId, setSessionId] = React.useState(backendConfig.sessionId || "");
   const streamAbortRef = React.useRef(null);
@@ -523,10 +554,14 @@ function App() {
 
   React.useEffect(() => {
     try {
-      window.localStorage.setItem(
-        BACKEND_STORAGE_KEY,
-        JSON.stringify({ ...backendConfig, sessionId }),
-      );
+      if (backendConfig.rememberConnection) {
+        window.localStorage.setItem(
+          BACKEND_STORAGE_KEY,
+          JSON.stringify({ ...backendConfig, sessionId }),
+        );
+      } else {
+        window.localStorage.removeItem(BACKEND_STORAGE_KEY);
+      }
     } catch {}
   }, [backendConfig, sessionId]);
 
@@ -573,6 +608,12 @@ function App() {
 
   const updateBackendConfig = (patch) => {
     setBackendConfig(prev => ({ ...prev, ...patch }));
+  };
+
+  const importConnectionPaste = (value) => {
+    setConnectionPaste(value);
+    const patch = parseConnectionPaste(value);
+    if (Object.keys(patch).length > 0) updateBackendConfig(patch);
   };
 
   const advancePlanning = (id, patch) => {
@@ -646,12 +687,13 @@ function App() {
 
   const appendRunEvent = (event) => {
     const text = event.text || event.error || event.name || event.type;
+    const safeText = redactText(text, [backendConfig.apiKey]);
     setRunEvents(prev => [
       ...prev.slice(-199),
       {
         id: `${Date.now()}-${prev.length}`,
         type: event.type || "event",
-        text: typeof text === "string" ? text : JSON.stringify(text),
+        text: safeText,
         at: new Date(),
       },
     ]);
@@ -1086,11 +1128,22 @@ function App() {
 
           <div className="space-y-3">
             <label className="block">
+              <div className="text-[11px] text-zinc-400 mb-1">Paste oni serve output</div>
+              <textarea
+                value={connectionPaste}
+                onChange={(e) => importConnectionPaste(e.target.value)}
+                placeholder={"oni serve listening on http://127.0.0.1:8787\nx-api-key: oni-..."}
+                rows={2}
+                spellCheck="false"
+                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white placeholder:text-zinc-600 focus:outline-none focus:border-accent/50 resize-none"
+              />
+            </label>
+            <label className="block">
               <div className="text-[11px] text-zinc-400 mb-1">Oni server</div>
               <input
                 value={backendConfig.serverUrl}
                 onChange={(e) => updateBackendConfig({ serverUrl: e.target.value })}
-                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white focus:outline-none focus:border-accent/50"
+                className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white placeholder:text-zinc-600 focus:outline-none focus:border-accent/50"
               />
             </label>
             <label className="block">
@@ -1120,10 +1173,23 @@ function App() {
             <label className="block">
               <div className="text-[11px] text-zinc-400 mb-1">Local API key</div>
               <input
+                type="password"
                 value={backendConfig.apiKey}
                 onChange={(e) => updateBackendConfig({ apiKey: e.target.value })}
+                autoComplete="off"
+                spellCheck="false"
+                placeholder="x-api-key from oni serve"
                 className="w-full bg-ink-700 border border-ink-500 rounded-md px-2.5 py-2 text-[12px] text-white focus:outline-none focus:border-accent/50"
               />
+            </label>
+            <label className="flex items-center gap-2 rounded-md border border-ink-500 bg-ink-700 px-2.5 py-2">
+              <input
+                type="checkbox"
+                checked={Boolean(backendConfig.rememberConnection)}
+                onChange={(e) => updateBackendConfig({ rememberConnection: e.target.checked })}
+                className="h-3.5 w-3.5 accent-blue-500"
+              />
+              <span className="text-[12px] text-zinc-300">Remember connection on this browser</span>
             </label>
             <label className="block">
               <div className="text-[11px] text-zinc-400 mb-1">Session</div>
