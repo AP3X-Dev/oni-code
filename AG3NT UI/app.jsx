@@ -12,6 +12,7 @@ const DEFAULT_BACKEND = {
   agentRoot: ".",
   workspaceRoot: "AG3NT UI/projects",
   rememberConnection: false,
+  trustedPreview: false,
 };
 
 const PLANNING_BASE = [
@@ -205,7 +206,11 @@ function redactText(value, secrets = []) {
   return text
     .replace(/((?:x-api-key|api[_ -]?key|authorization|bearer)\s*[:=]\s*)(["']?)[^"'\s,}]+/gi, "$1$2[redacted]")
     .replace(/\boni-[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
-    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]");
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[redacted]")
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(/-----BEGIN [A-Z][A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z][A-Z ]+ PRIVATE KEY-----/g, "[redacted]");
 }
 
 function parseConnectionPaste(value) {
@@ -1543,6 +1548,7 @@ function App() {
           onAbort={abortRun}
           onNewThread={startNewThread}
           runMode={runMode}
+          trustedPreview={Boolean(backendConfig.trustedPreview)}
         />
       )}
 
@@ -1620,6 +1626,21 @@ function App() {
                 className="h-3.5 w-3.5 accent-blue-500"
               />
               <span className="text-[12px] text-zinc-300">Remember connection on this browser</span>
+            </label>
+            <label className="flex items-start gap-2 rounded-md border border-ink-500 bg-ink-700 px-2.5 py-2">
+              <input
+                type="checkbox"
+                checked={Boolean(backendConfig.trustedPreview)}
+                onChange={(e) => updateBackendConfig({ trustedPreview: e.target.checked })}
+                className="h-3.5 w-3.5 mt-0.5 accent-amber-500"
+                data-testid="trusted-preview-toggle"
+              />
+              <span className="text-[12px] text-zinc-300">
+                Trust generated app preview (allow same-origin)
+                <span className="block text-[10px] text-amber-300/80 mt-0.5">
+                  Off by default. Only enable for previews you fully trust; same-origin lets the iframe read this page.
+                </span>
+              </span>
             </label>
             <label className="block">
               <div className="text-[11px] text-zinc-400 mb-1">Session</div>

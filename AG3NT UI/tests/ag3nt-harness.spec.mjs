@@ -303,10 +303,19 @@ function createFakeOniServer(state) {
         return;
       }
       setTimeout(() => send({ type: "message_start" }), 25);
-      setTimeout(() => send({
-        type: "thinking_delta",
-        text: lower.includes("leak-key-event") ? `x-api-key: ${goodApiKey}` : "routing request",
-      }), 50);
+      setTimeout(() => {
+        let text = "routing request";
+        if (lower.includes("leak-key-event")) {
+          text = `x-api-key: ${goodApiKey}`;
+        } else if (lower.includes("leak-secrets-event")) {
+          text = [
+            "github token: ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "aws access key: AKIAABCDEFGHIJKLMNOP",
+            "jwt sample: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.signature_part_data_here",
+          ].join("\n");
+        }
+        send({ type: "thinking_delta", text });
+      }, 50);
       setTimeout(() => send({ type: "text_delta", text: workerId ? `${workerId} worker complete.` : state.agentResult.summary }), 75);
 
       if (lower.includes("slow abort scenario")) {
@@ -514,6 +523,72 @@ test("streamed event logs redact local API keys", async ({ page }) => {
     await sendLandingPrompt(page, "leak-key-event");
     await expect(page.getByText(/x-api-key: \[redacted\]/)).toBeVisible();
     await expect(page.getByText(goodApiKey)).toHaveCount(0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("streamed event logs redact JWT, AWS, and GitHub-style secrets", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await loadUi(page, harness);
+    await sendLandingPrompt(page, "leak-secrets-event");
+    await expect(page.getByText(/github token: \[redacted\]/)).toBeVisible();
+    await expect(page.getByText(/aws access key: \[redacted\]/)).toBeVisible();
+    await expect(page.getByText(/jwt sample: \[redacted\]/)).toBeVisible();
+    await expect(page.getByText(/ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/)).toHaveCount(0);
+    await expect(page.getByText(/AKIAABCDEFGHIJKLMNOP/)).toHaveCount(0);
+    await expect(page.getByText(/eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJ1c2VyMTIzIn0\./)).toHaveCount(0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("default preview iframe drops allow-same-origin and shows the sandboxed badge", async ({ page }) => {
+  const harness = await startHarness();
+  const securityWarnings = [];
+  page.on("console", (msg) => {
+    const text = msg.text() || "";
+    if (/sandbox/i.test(text) && /allow-same-origin/i.test(text)) {
+      securityWarnings.push(text);
+    }
+  });
+  try {
+    await loadUi(page, harness);
+    await sendLandingPrompt(page, "open the calculator");
+    const iframe = page.locator("iframe");
+    await expect(iframe).toHaveAttribute("src", /calculator-fixture\/index\.html/);
+    const sandboxAttr = await iframe.getAttribute("sandbox");
+    expect(sandboxAttr).toContain("allow-scripts");
+    expect(sandboxAttr).not.toContain("allow-same-origin");
+    await expect(iframe).toHaveAttribute("data-trusted", "false");
+    await expect(page.getByTestId("preview-sandbox-mode")).toHaveAttribute("data-trusted", "false");
+    await expect(page.getByTestId("preview-sandbox-mode")).toHaveText("sandboxed");
+    expect(securityWarnings, `unexpected sandbox warnings: ${securityWarnings.join(" | ")}`).toHaveLength(0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("trusted preview toggle opts in to allow-same-origin and flags the badge", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await loadUi(page, harness);
+    await sendLandingPrompt(page, "open the calculator");
+    const iframe = page.locator("iframe");
+    await expect(iframe).toHaveAttribute("src", /calculator-fixture\/index\.html/);
+    const initialSandbox = await iframe.getAttribute("sandbox");
+    expect(initialSandbox).not.toContain("allow-same-origin");
+
+    await page.getByRole("button", { name: /Settings/ }).click();
+    await page.getByTestId("trusted-preview-toggle").check();
+
+    await expect(page.getByTestId("preview-sandbox-mode")).toHaveAttribute("data-trusted", "true");
+    await expect(page.getByTestId("preview-sandbox-mode")).toHaveText("trusted");
+    const trustedSandbox = await iframe.getAttribute("sandbox");
+    expect(trustedSandbox).toContain("allow-scripts");
+    expect(trustedSandbox).toContain("allow-same-origin");
+    await expect(iframe).toHaveAttribute("data-trusted", "true");
   } finally {
     await harness.close();
   }

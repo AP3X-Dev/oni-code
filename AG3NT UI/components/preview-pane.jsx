@@ -1,5 +1,11 @@
 // Preview pane — browser-frame placeholder, plus several fill states
-const BrowserChrome = ({ url, children, onRefresh, loading }) => (
+const BASE_PREVIEW_SANDBOX = "allow-scripts allow-forms allow-modals allow-popups";
+const TRUSTED_PREVIEW_SANDBOX = `${BASE_PREVIEW_SANDBOX} allow-same-origin`;
+
+const previewSandboxAttribute = (trustedSameOrigin) =>
+  trustedSameOrigin ? TRUSTED_PREVIEW_SANDBOX : BASE_PREVIEW_SANDBOX;
+
+const BrowserChrome = ({ url, children, onRefresh, loading, trustedSameOrigin }) => (
   <div className="flex flex-col h-full">
     <div className="h-9 bg-ink-700 border-b border-ink-500 flex items-center px-3 gap-3 shrink-0">
       <div className="flex gap-1.5">
@@ -18,7 +24,20 @@ const BrowserChrome = ({ url, children, onRefresh, loading }) => (
         <I.Lock size={11} className="text-emerald-500" />
         <span className="text-[11px] text-zinc-400 font-mono truncate">{url}</span>
       </div>
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1.5">
+        <span
+          data-testid="preview-sandbox-mode"
+          data-trusted={trustedSameOrigin ? "true" : "false"}
+          title={trustedSameOrigin
+            ? "Same-origin allowed: generated app can read this page (localStorage, cookies). Use only with apps you trust."
+            : "Sandboxed: scripts run in an isolated origin. Generated app cannot read this page."}
+          className={"text-[10px] px-1.5 py-0.5 rounded font-mono border " +
+            (trustedSameOrigin
+              ? "border-amber-500/50 text-amber-300 bg-amber-500/10"
+              : "border-emerald-500/40 text-emerald-300 bg-emerald-500/10")}
+        >
+          {trustedSameOrigin ? "trusted" : "sandboxed"}
+        </span>
         <button className="text-[10px] text-zinc-500 hover:text-zinc-300 px-2 py-1 rounded font-mono">Desktop</button>
         <button className="text-[10px] text-zinc-600 hover:text-zinc-300 px-2 py-1 rounded font-mono">Tablet</button>
         <button className="text-[10px] text-zinc-600 hover:text-zinc-300 px-2 py-1 rounded font-mono">Mobile</button>
@@ -67,10 +86,10 @@ const StreamingPreview = ({ progress, events, runMode }) => {
   );
 };
 
-const PreviewPane = ({ phase, projectName, projectId, previewProgress, previewUrl, onRefresh, events = [], runMode }) => {
+const PreviewPane = ({ phase, projectName, projectId, previewProgress, previewUrl, onRefresh, events = [], runMode, trustedSameOrigin = false }) => {
   const url = previewUrl || (projectId ? `local://${projectId}/index.html` : "about:blank");
   return (
-    <BrowserChrome url={url} onRefresh={onRefresh} loading={phase === "streaming"}>
+    <BrowserChrome url={url} onRefresh={onRefresh} loading={phase === "streaming"} trustedSameOrigin={trustedSameOrigin}>
       {phase === "idle" && <EmptyPreview />}
       {phase === "streaming" && <StreamingPreview progress={previewProgress} events={events} runMode={runMode} />}
       {phase === "loading" && <EmptyPreview label="Loading generated files" detail="Refreshing the local project artifact" />}
@@ -78,11 +97,12 @@ const PreviewPane = ({ phase, projectName, projectId, previewProgress, previewUr
       {phase === "error" && <EmptyPreview label="Build failed" detail="Open Planning to inspect the error stream" />}
       {phase === "ready" && previewUrl && (
         <iframe
-          key={previewUrl}
+          key={`${previewUrl}|${trustedSameOrigin ? "trusted" : "sandboxed"}`}
           src={previewUrl}
           title={projectName || "Generated app"}
           className="w-full h-full border-0 bg-white"
-          sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
+          sandbox={previewSandboxAttribute(trustedSameOrigin)}
+          data-trusted={trustedSameOrigin ? "true" : "false"}
         />
       )}
     </BrowserChrome>
@@ -90,3 +110,7 @@ const PreviewPane = ({ phase, projectName, projectId, previewProgress, previewUr
 };
 
 window.PreviewPane = PreviewPane;
+window.__AG3NT_PREVIEW_SANDBOX__ = {
+  base: BASE_PREVIEW_SANDBOX,
+  trusted: TRUSTED_PREVIEW_SANDBOX,
+};

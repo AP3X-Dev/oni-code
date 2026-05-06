@@ -77,6 +77,24 @@ Connection settings are kept in memory by default. Settings has an explicit
 URL and `x-api-key` are stored in browser `localStorage`. Treat that as a local
 developer convenience, not a secure shared-browser posture.
 
+The preview iframe runs sandboxed by default — `allow-scripts allow-forms
+allow-modals allow-popups`, but **not** `allow-same-origin`. The preview chrome
+shows a `sandboxed` badge so the posture is visible. Generated apps that need
+real same-origin access (for example, to read this page's `localStorage`) can be
+opted in via the Settings "Trust generated app preview (allow same-origin)"
+toggle. The toggle defaults to off, the badge flips to `trusted` (amber) when
+on, and the toggle should only be used for previews you fully trust because
+combining `allow-scripts` with `allow-same-origin` lets the iframe read AG3NT's
+DOM and storage.
+
+Streamed event logs are filtered through a redactor before they reach the chat
+panel. The redactor masks the configured local API key, common header forms
+(`x-api-key:`, `authorization:`, `bearer ...`), `oni-` and `sk-` style keys,
+GitHub `ghp_/gho_/ghu_/ghs_/ghr_` tokens, AWS `AKIA...` access keys, JWTs
+(`eyJ...`.`eyJ...`.`...`), and PEM private-key blocks. Redaction happens in
+the browser before the text is rendered, so no leaked secret survives in the
+DOM.
+
 ## Browser Harness
 
 Run the AG3NT browser integration harness from the repository root:

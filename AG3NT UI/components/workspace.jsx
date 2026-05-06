@@ -103,6 +103,7 @@ const Workspace = ({
   onAbort,
   onNewThread,
   runMode,
+  trustedPreview = false,
 }) => (
   <div className="h-screen w-full bg-black text-zinc-200 flex flex-col overflow-hidden" data-screen-label="Workspace">
     <Header
@@ -176,6 +177,7 @@ const Workspace = ({
               onRefresh={onRefreshPreview}
               events={runEvents}
               runMode={runMode}
+              trustedSameOrigin={trustedPreview}
             />
           )}
           {activeTab === "code" && <CodePane phase={previewPhase} files={projectFiles} events={runEvents} />}
