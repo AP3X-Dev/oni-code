@@ -96,6 +96,16 @@ const PHASE_WORKER_LABELS = {
   tester: "Tester worker",
 };
 
+const PHASE_WORKER_FILE_OWNERS = {
+  planner: ["SPEC.md", "TASKS.md", "PROJECT_PLAN.json", "README.md"],
+  implementer: ["index.html", "styles.css", "app.js", "README.md", "package.json"],
+  reviewer: ["REVIEW.md"],
+  tester: ["TEST_REPORT.md"],
+};
+
+const REVIEW_STATUS_PATTERN = /AG3NT_REVIEW_STATUS:\s*(pass|reject|unresolved)/i;
+const TEST_STATUS_PATTERN = /AG3NT_TEST_STATUS:\s*(pass|fail|not_run|unresolved)/i;
+
 const PHASE_WORKER_STEPS = [
   {
     id: "route",
@@ -252,6 +262,57 @@ function phaseLabel(phase) {
   );
 }
 
+function makePolicyError(message) {
+  const error = new Error(message);
+  error.name = "Ag3ntPolicyError";
+  return error;
+}
+
+function snapshotFiles(files = []) {
+  return new Map(files.map(file => [file.path, file.content]));
+}
+
+function changedGeneratedPaths(beforeFiles = [], afterFiles = []) {
+  const before = snapshotFiles(beforeFiles);
+  const after = snapshotFiles(afterFiles);
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .filter(path => before.get(path) !== after.get(path))
+    .sort();
+}
+
+function validateWorkerOwnership(workerId, beforeFiles = [], afterFiles = []) {
+  const allowed = new Set(PHASE_WORKER_FILE_OWNERS[workerId] || []);
+  const changed = changedGeneratedPaths(beforeFiles, afterFiles);
+  const unauthorized = changed.filter(path => !allowed.has(path));
+  return {
+    ok: unauthorized.length === 0,
+    changed,
+    unauthorized,
+  };
+}
+
+function fileContent(files = [], path) {
+  return files.find(file => file.path === path)?.content || "";
+}
+
+function parseReviewStatus(files = []) {
+  const content = fileContent(files, "REVIEW.md");
+  const match = content.match(REVIEW_STATUS_PATTERN);
+  return {
+    status: match?.[1]?.toLowerCase() || (content ? "missing" : "missing_file"),
+    content,
+  };
+}
+
+function parseTestStatus(files = []) {
+  const content = fileContent(files, "TEST_REPORT.md");
+  const match = content.match(TEST_STATUS_PATTERN);
+  return {
+    status: match?.[1]?.toLowerCase() || (content ? "missing" : "missing_file"),
+    content,
+  };
+}
+
 function joinWorkspacePath(root, projectId) {
   return `${(root || DEFAULT_BACKEND.workspaceRoot).replace(/[\\/]+$/, "")}/${projectId}`;
 }
@@ -320,9 +381,10 @@ function buildReviewerPrompt(prompt) {
     "AG3NT UI reviewer phase.",
     "You are a separate Oni worker reviewing the project in the current working directory.",
     "Read SPEC.md, TASKS.md, PROJECT_PLAN.json, README.md, index.html, styles.css, and app.js when present.",
-    "Do not rewrite the app unless a tiny fix is clearly required to make the generated app runnable.",
+    "Do not edit application files in this phase. Record required fixes in REVIEW.md instead.",
     "Write REVIEW.md with: summary, correctness findings, UX/accessibility findings, security/local-file concerns, and unresolved risks.",
-    "If you make a tiny fix, document it in REVIEW.md.",
+    "The first non-heading line of REVIEW.md must be exactly one of: AG3NT_REVIEW_STATUS: pass, AG3NT_REVIEW_STATUS: reject, or AG3NT_REVIEW_STATUS: unresolved.",
+    "Use reject for blocking correctness/security/runtime issues. Use unresolved only when finalization can proceed with a clearly documented residual risk.",
     "Keep all edits inside the current working directory.",
     "",
     "Original user request:",
@@ -337,7 +399,8 @@ function buildTesterPrompt(prompt) {
     "Inspect the generated app files and run lightweight local checks that fit this project. For a static app, at minimum validate that index.html exists and that referenced local CSS/JS files exist.",
     "Do not invent passing results. If a check cannot be run, record it as not run with a reason.",
     "Write TEST_REPORT.md with checks run, pass/fail/not-run status, defects found, and release notes.",
-    "Fix only trivial broken references or syntax issues that block the preview, and document any fix in TEST_REPORT.md.",
+    "The first non-heading line of TEST_REPORT.md must be exactly one of: AG3NT_TEST_STATUS: pass, AG3NT_TEST_STATUS: fail, AG3NT_TEST_STATUS: not_run, or AG3NT_TEST_STATUS: unresolved.",
+    "Do not edit application files in this phase. Record failures in TEST_REPORT.md so the merge policy can decide whether to finalize.",
     "Keep all edits inside the current working directory.",
     "",
     "Original user request:",
@@ -1190,9 +1253,70 @@ function App() {
     );
   };
 
+  const enforcePhaseWorkerPolicy = (workerId, beforeFiles, afterFiles) => {
+    const ownership = validateWorkerOwnership(workerId, beforeFiles, afterFiles);
+    if (!ownership.ok) {
+      const text = `${phaseLabel(workerId)} changed files outside its ownership: ${ownership.unauthorized.join(", ")}`;
+      appendRunEvent({ type: "merge_policy_blocked", text });
+      advancePlanning("merge", { status: "error" });
+      throw makePolicyError(text);
+    }
+    appendRunEvent({
+      type: "merge_policy_check",
+      text: `${phaseLabel(workerId)} ownership ok: ${ownership.changed.length ? ownership.changed.join(", ") : "no generated-file changes"}`,
+    });
+
+    if (workerId === "reviewer") {
+      const review = parseReviewStatus(afterFiles);
+      if (review.status === "missing" || review.status === "missing_file") {
+        const text = "Reviewer blocked finalization: REVIEW.md is missing AG3NT_REVIEW_STATUS";
+        appendRunEvent({ type: "merge_policy_blocked", text });
+        advancePlanning("merge", { status: "error" });
+        throw makePolicyError(text);
+      }
+      if (review.status === "reject") {
+        const text = "Reviewer blocked finalization: REVIEW.md marked AG3NT_REVIEW_STATUS: reject";
+        appendRunEvent({ type: "merge_policy_blocked", text });
+        advancePlanning("merge", { status: "error" });
+        throw makePolicyError(text);
+      }
+      appendRunEvent({
+        type: review.status === "unresolved" ? "merge_policy_unresolved" : "merge_policy_review",
+        text: `Reviewer status: ${review.status}`,
+      });
+      return { reviewStatus: review.status };
+    }
+
+    if (workerId === "tester") {
+      const test = parseTestStatus(afterFiles);
+      if (test.status === "missing" || test.status === "missing_file") {
+        const text = "Tester blocked finalization: TEST_REPORT.md is missing AG3NT_TEST_STATUS";
+        appendRunEvent({ type: "merge_policy_blocked", text });
+        advancePlanning("merge", { status: "error" });
+        throw makePolicyError(text);
+      }
+      if (test.status === "fail") {
+        const text = "Tester blocked finalization: TEST_REPORT.md marked AG3NT_TEST_STATUS: fail";
+        appendRunEvent({ type: "merge_policy_blocked", text });
+        advancePlanning("merge", { status: "error" });
+        throw makePolicyError(text);
+      }
+      appendRunEvent({
+        type: test.status === "pass" ? "merge_policy_test" : "merge_policy_unresolved",
+        text: `Tester status: ${test.status}`,
+      });
+      return { testStatus: test.status };
+    }
+
+    return {};
+  };
+
   const runAdvancedPhaseWorkers = async ({ prompt, projectId: runProjectId, aiMsgId, runConfig, controller }) => {
     const workspaceRoot = normalizeWorkspacePath(runConfig.workspaceRoot);
     const projectCwd = joinWorkspacePath(workspaceRoot, runProjectId);
+    let currentFiles = await loadProjectFiles(runConfig, runProjectId).catch(() => []);
+    let reviewStatus = "not_run";
+    let testStatus = "not_run";
     startPlanning([], "phase_workers");
     setRunMode("phase_workers");
     setPreviewPhase("streaming");
@@ -1204,6 +1328,7 @@ function App() {
     appendAssistantText(aiMsgId, "\n\n---\nStarting spec-driven phase workers: planner, implementer, reviewer, tester.\n");
 
     for (const workerId of PHASE_WORKER_IDS) {
+      const beforeFiles = currentFiles;
       appendAssistantText(aiMsgId, `\n\n${phaseLabel(workerId)} starting.\n`);
       await runOniPhase({
         phase: workerId,
@@ -1215,7 +1340,11 @@ function App() {
         controller,
         cwdPath: projectCwd,
       });
-      await refreshProjectFiles(runConfig, runProjectId, { final: false, applyPlan: false }).catch(() => {});
+      const afterFiles = await refreshProjectFiles(runConfig, runProjectId, { final: false, applyPlan: false }).catch(() => beforeFiles);
+      const policy = enforcePhaseWorkerPolicy(workerId, beforeFiles, afterFiles || []);
+      if (policy.reviewStatus) reviewStatus = policy.reviewStatus;
+      if (policy.testStatus) testStatus = policy.testStatus;
+      currentFiles = afterFiles || [];
     }
 
     appendRunEvent({
@@ -1225,6 +1354,11 @@ function App() {
     advancePlanning("merge", { status: "running", progress: 85 });
     await refreshProjectFiles(runConfig, runProjectId, { final: true, applyPlan: false });
     advancePlanning("merge", { status: "completed", progress: 100 });
+    appendRunEvent({
+      type: "merge_policy_result",
+      text: `Finalized with review=${reviewStatus}, tests=${testStatus}`,
+    });
+    appendAssistantText(aiMsgId, `\n\nMerge policy complete: review=${reviewStatus}, tests=${testStatus}.`);
     completePlanning();
   };
 
@@ -1314,6 +1448,7 @@ function App() {
       }
       if (advancedRoute && selectedProjectId) {
         const selectedProject = afterProjects.find(p => p.id === selectedProjectId);
+        setRunMode("phase_workers");
         setProjectId(selectedProjectId);
         setProjectName(result?.projectName || selectedProject?.name || extractName(prompt, "Generated App"));
         setActiveTab("planning");
@@ -1338,9 +1473,10 @@ function App() {
       if (!advancedRoute) completePlanning();
     } catch (e) {
       if (!controller.signal.aborted) {
-        appendAssistantText(aiMsg.id, `Oni connection failed: ${e.message || String(e)}`);
+        const prefix = e?.name === "Ag3ntPolicyError" ? "AG3NT run blocked" : "Oni connection failed";
+        appendAssistantText(aiMsg.id, `${prefix}: ${e.message || String(e)}`);
         updateAssistantTasks(aiMsg.id, [
-          { id: "connect", title: "Connection failed", status: "completed" },
+          { id: "connect", title: e?.name === "Ag3ntPolicyError" ? "Run blocked" : "Connection failed", status: "completed" },
         ]);
         setConnectionStatus("error");
         setPreviewPhase("error");

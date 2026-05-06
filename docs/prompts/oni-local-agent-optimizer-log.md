@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 8
+- **Completed:** 9
 - **Discovered during optimization:** 0
-- **Next item:** #9 - Add merge/review policy for multi-worker outputs
+- **Next item:** #10 - Convert AG3NT from CDN/Babel prototype to a bundled frontend
 
 ## Baseline Audit - 2026-05-05
 
@@ -47,7 +47,7 @@
 | 6 | Local Server | Add `oni serve` integration tests with fake driver and scoped cwd | High | DONE |
 | 7 | Config | Add safer local connection config and key handling | Medium | DONE |
 | 8 | Swarm | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | High | DONE |
-| 9 | Merge Policy | Add merge/review policy for multi-worker outputs | High | TODO |
+| 9 | Merge Policy | Add merge/review policy for multi-worker outputs | High | DONE |
 | 10 | UI Build | Convert AG3NT from CDN/Babel prototype to a bundled frontend | High | TODO |
 | 11 | Preview Security | Harden preview iframe sandbox, origin, and redaction | High | TODO |
 | 12 | UI Quality | Improve responsive and accessibility gates | Medium | TODO |
@@ -67,6 +67,7 @@
 | 6 | Add `oni serve` integration tests with fake driver and scoped cwd | 2026-05-05 | local opt session 6 | this commit | Added fake-driver local server coverage for request-scoped task cwd handling, fixed relative cwd resolution to anchor at the local serve root, and rejected cwd traversal with `invalid_cwd`. Full gates passed. |
 | 7 | Add safer local connection config and key handling | 2026-05-05 | local opt session 7 | this commit | Replaced the weak default local key with generated `oni-...` keys, added startup key-source output, made AG3NT browser persistence opt-in, added paste/import connection handling, and redacted key-like text in run event logs. Full gates and AG3NT harness passed. |
 | 8 | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | 2026-05-05 | local opt session 8 | this commit | Added AG3NT `plan_then_build` orchestration that launches planner, implementer, reviewer, and tester as separate Oni task sessions/Codex subprocesses against the project cwd, with worker-specific UI progress and generated review/test artifacts in the Code tab. Full gates and AG3NT harness passed. |
+| 9 | Add merge/review policy for multi-worker outputs | 2026-05-05 | local opt session 9 | this commit | Added deterministic worker file ownership, explicit review/test status markers, finalization blocking for reviewer/tester vetoes, merge-policy result events, and AG3NT harness coverage for pass, reviewer rejection, and ownership conflict paths. Full gates and AG3NT harness passed. |
 
 ## Discovered Items
 
@@ -149,6 +150,16 @@
 - Extended the AG3NT fake backend harness to generate project artifacts across separate worker sessions and verify session order, cwd scoping, worker prompts, final preview, and review/test artifacts.
 - Verification: AG3NT JSX parse checks, `node --check AG3NT UI/tests/ag3nt-harness.spec.mjs`, `npm run ag3nt:harness`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed. The first full `npm test` run hit a transient background-bash retention timing failure; the isolated test and full rerun passed.
 - Next: Item #9, add merge/review policy for multi-worker outputs.
+
+### 2026-05-05 - Local Opt Session 9
+
+- Worked Item #9: added a merge/review policy for multi-worker AG3NT outputs.
+- Defined per-worker generated-file ownership for planner, implementer, reviewer, and tester phases.
+- Reviewer and tester phases now require explicit status markers in `REVIEW.md` and `TEST_REPORT.md`; `reject` and `fail` block finalization, while `unresolved`/`not_run` can proceed with visible policy events.
+- The phase-worker orchestrator now checks ownership after every worker, blocks unauthorized generated-file edits, blocks reviewer/tester vetoes before final preview, and emits a final `merge_policy_result`.
+- Extended the AG3NT harness to verify the happy path, reviewer rejection blocking before tester runs, and ownership-conflict blocking.
+- Verification: AG3NT JSX parse check, `node --check AG3NT UI/tests/ag3nt-harness.spec.mjs`, `npm run ag3nt:harness`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed.
+- Next: Item #10, convert AG3NT from CDN/Babel prototype to a bundled frontend.
 
 ## Restart Notes
 

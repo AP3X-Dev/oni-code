@@ -85,9 +85,16 @@ function populateWorkerArtifacts(state, sessionId, body) {
     writeGeneratedProjectFile(state, projectId, "styles.css", "body{margin:0;font-family:Inter,sans-serif;background:#101114;color:#f4f4f5}main{min-height:100vh;display:grid;place-items:center;gap:16px}button{border:0;border-radius:8px;padding:10px 14px}");
     writeGeneratedProjectFile(state, projectId, "app.js", "document.getElementById('action').textContent='Built by implementer worker';\n");
   } else if (workerId === "reviewer") {
-    writeGeneratedProjectFile(state, projectId, "REVIEW.md", "# Review\n\nNo blocking harness findings.\n");
+    if (projectId.includes("review-rejection")) {
+      writeGeneratedProjectFile(state, projectId, "REVIEW.md", "# Review\n\nAG3NT_REVIEW_STATUS: reject\n\nBlocking runtime issue found by the reviewer.\n");
+    } else {
+      writeGeneratedProjectFile(state, projectId, "REVIEW.md", "# Review\n\nAG3NT_REVIEW_STATUS: pass\n\nNo blocking harness findings.\n");
+    }
+    if (projectId.includes("ownership-conflict")) {
+      writeGeneratedProjectFile(state, projectId, "app.js", "document.body.dataset.reviewerMutatedApp='true';\n");
+    }
   } else if (workerId === "tester") {
-    writeGeneratedProjectFile(state, projectId, "TEST_REPORT.md", "# Test Report\n\n- PASS: index.html exists.\n- PASS: local CSS and JS references exist.\n");
+    writeGeneratedProjectFile(state, projectId, "TEST_REPORT.md", "# Test Report\n\nAG3NT_TEST_STATUS: pass\n\n- PASS: index.html exists.\n- PASS: local CSS and JS references exist.\n");
   }
 }
 
@@ -134,6 +141,30 @@ function makeAgentResult(prompt, body) {
       previewPath: "index.html",
       planningUsed: false,
       summary: "Applied the requested polish to the active calculator fixture.",
+    };
+  }
+  if (lower.includes("review rejection")) {
+    return {
+      runId,
+      route: "plan_then_build",
+      action: "planned_project",
+      projectId: "review-rejection-app",
+      projectName: "Review Rejection App",
+      previewPath: "index.html",
+      planningUsed: true,
+      summary: "Selected spec-driven development with a reviewer rejection fixture.",
+    };
+  }
+  if (lower.includes("ownership conflict")) {
+    return {
+      runId,
+      route: "plan_then_build",
+      action: "planned_project",
+      projectId: "ownership-conflict-app",
+      projectName: "Ownership Conflict App",
+      previewPath: "index.html",
+      planningUsed: true,
+      summary: "Selected spec-driven development with an ownership conflict fixture.",
     };
   }
   if (lower.includes("full spec app") || lower.includes("phase workers")) {
@@ -576,9 +607,48 @@ test("advanced plan_then_build launches separate phase worker sessions", async (
 
     await page.getByRole("button", { name: /Preview/ }).click();
     await expect(page.locator("iframe")).toHaveAttribute("src", /phase-worker-app\/index\.html/);
+    await expect(page.getByText(/Merge policy complete: review=pass, tests=pass/)).toBeVisible();
     await page.getByRole("button", { name: /Code/ }).click();
     await expect(page.getByText("REVIEW.md").first()).toBeVisible();
     await expect(page.getByText("TEST_REPORT.md").first()).toBeVisible();
+  } finally {
+    await harness.close();
+  }
+});
+
+test("reviewer rejection blocks advanced finalization before tester runs", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await loadUi(page, harness);
+    await sendLandingPrompt(page, "build a full spec app with review rejection");
+
+    await expect(page.getByText(/AG3NT run blocked: Reviewer blocked finalization/)).toBeVisible();
+    await expect.poll(() => harness.state.taskRequests.length).toBe(4);
+    expect(harness.state.taskRequests.some(req => req.sessionId.includes("-tester-"))).toBe(false);
+
+    await page.getByRole("button", { name: /Planning/ }).click();
+    await expect(page.locator('[data-step-id="reviewer"]')).toHaveAttribute("data-step-status", "completed");
+    await expect(page.locator('[data-step-id="tester"]')).toHaveAttribute("data-step-status", "error");
+    await expect(page.locator('[data-step-id="merge"]')).toHaveAttribute("data-step-status", "error");
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(page.locator("iframe")).toHaveCount(0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("phase worker ownership violations block advanced finalization", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await loadUi(page, harness);
+    await sendLandingPrompt(page, "build a full spec app with ownership conflict");
+
+    await expect(page.getByText(/changed files outside its ownership: app\.js/).first()).toBeVisible();
+    await expect.poll(() => harness.state.taskRequests.length).toBe(4);
+    expect(harness.state.taskRequests.some(req => req.sessionId.includes("-tester-"))).toBe(false);
+
+    await page.getByRole("button", { name: /Planning/ }).click();
+    await expect(page.locator('[data-step-id="merge"]')).toHaveAttribute("data-step-status", "error");
   } finally {
     await harness.close();
   }
