@@ -419,6 +419,12 @@ Pass criteria:
 
 Purpose: expose UX and reliability issues the harness will miss.
 
+The local R1 short-form dogfood protocol — six AG3NT + Codex scenarios with
+oracle questions, severity model, and a per-session report template — lives
+at [`docs/reports/dogfood/README.md`](reports/dogfood/README.md). Use it
+between R1 and R2 promotion attempts. The longer R3 protocol below
+generalizes that flow across multiple weeks and repos.
+
 Protocol:
 
 - Two weeks minimum for R3.

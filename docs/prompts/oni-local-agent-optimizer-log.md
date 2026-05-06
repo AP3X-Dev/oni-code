@@ -9,8 +9,9 @@
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
 - **Completed:** 14
+- **Awaits user execution:** 1 (Item #15 — live dogfood scenarios; harness/template ready)
 - **Discovered during optimization:** 0
-- **Next item:** #15 - Define and run local dogfood scenarios
+- **Next item:** none. Loop halted on Stop Condition: only remaining item requires the user's local Codex/ChatGPT subscription to drive live scenarios.
 
 ## Baseline Audit - 2026-05-05
 
@@ -53,7 +54,7 @@
 | 12 | UI Quality | Improve responsive and accessibility gates | Medium | DONE |
 | 13 | Crucible | Implement the first executable crucible harness slices | High | DONE |
 | 14 | Docs Drift | Update stale docs and release posture | Medium | DONE |
-| 15 | Live Dogfood | Define and run local dogfood scenarios | Medium | TODO |
+| 15 | Live Dogfood | Define and run local dogfood scenarios | Medium | DEFINE-DONE / RUN-AWAITS-USER |
 
 ## Completed Items
 
@@ -221,6 +222,16 @@
 - `docs/prompts/oni-local-agent-intent-summary.md`: refreshed the Source Documents table (CRUCIBLE/ARCHITECTURE rows now read Active, AG3NT README description matches the bundled posture, optimizer prompt/log and crucible README are listed), updated the Current Reality counters (188/1431/1 skipped, harness 17 scenarios, crucible R1 8/8), rewrote each Contradictions And Drift row with its resolution, and replaced the Completion Matrix with current evidence rows for the bundled frontend, agent-chosen route protocol, event-backed run status, local key handling, phase workers, merge policy, sandbox/redaction, responsive/a11y, and crucible R1 harness.
 - Verification: re-ran `npm run crucible:r1` from the repo root — 8/8 gates passed (typecheck, build, lint, test, pack-dry-run, optional audit, cli-version, cli-help). Docs-only changes; no behavior moved.
 - Next: Item #15, define and run local dogfood scenarios.
+
+### 2026-05-05 - Local Opt Session 15
+
+- Worked Item #15: define-and-template portion only. The acceptance ("a timestamped dogfood report exists with pass/fail, screenshots or transcripts, run against the live Codex subscription path") fundamentally requires a human operator with the local ChatGPT/Codex login. The autonomous loop authored the prerequisites the user needs to execute that run.
+- Added `docs/reports/dogfood/README.md`: protocol, when-to-run trigger list, pre-flight checklist, six required scenarios L01-L06 (open existing calculator, polish existing app UI, build simple new app directly, build complex app with planning, abort/retry long-running run, two sessions with scope isolation) — each with prompt, expected route, observable signals, and an oracle. Severity model copied from `docs/CRUCIBLE.md`. Promotion criteria spelled out for R1→R2.
+- Added `docs/reports/dogfood/REPORT_TEMPLATE.md`: a fillable per-session report covering metadata (date/operator/branch/commit/CLI versions/crucible R1 result), pre-flight checks, per-scenario verdict + severity + artifacts + backlog-item slots, an aggregate pass/partial/fail counter, a decision block, and an operator-notes section.
+- Added `crucible/dogfood/start.mjs` with root npm script `dogfood:start` — scaffolds `docs/reports/dogfood/sessions/<YYYY-MM-DD>-<tag>/REPORT.md` (copy of the template), `screenshots/`, `transcripts/`. Refuses to overwrite an existing directory. Sanity-checked the script and removed the smoke-test scaffold before committing.
+- Updated `docs/CRUCIBLE.md` Phase 8 (Human Dogfood Burn-In) to point at the short-form local protocol under `docs/reports/dogfood/README.md` for R1→R2 promotion attempts; the R3 long-form burn-in still lives in CRUCIBLE.md proper.
+- Verification: `npm run crucible:r1` (8/8 gates) and `npm run ag3nt:harness` (17/17) both passed after the docs/scaffolder additions. No source behavior moved.
+- Stop Condition reached: only Item #15's live-execution leg remains, and it cannot be done by an autonomous loop. Loop halted (cron job `ee3ac6db` cancelled). User decisions left: (a) run the L01-L06 dogfood with `npm run dogfood:start <tag>` and commit the resulting `docs/reports/dogfood/sessions/<date>-<tag>/REPORT.md`, (b) merge the productionization branch into the integration branch, (c) push or open a PR.
 
 ## Restart Notes
 

@@ -16,7 +16,8 @@
     "ag3nt:build": "npm run ag3nt:css && npm run ag3nt:js",
     "ag3nt:harness": "npm run ag3nt:build && playwright test --config \"AG3NT UI/tests/playwright.config.mjs\"",
     "crucible": "node crucible/runner/run-crucible.mjs",
-    "crucible:r1": "node crucible/runner/run-crucible.mjs crucible/manifests/local-r1.json"
+    "crucible:r1": "node crucible/runner/run-crucible.mjs crucible/manifests/local-r1.json",
+    "dogfood:start": "node crucible/dogfood/start.mjs"
   },
   "engines": {
     "node": ">=20.0.0"
