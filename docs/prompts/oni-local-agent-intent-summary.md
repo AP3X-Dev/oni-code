@@ -17,29 +17,33 @@ The strategic goal remains broader than a Codex wrapper: Oni should keep its own
 |---|---|---|---|
 | `CLAUDE.md` | Active | Clean-room coding agent, multi-provider, session-tree persistence, swarm-native parity. | AMP config and project priors remain authoritative. |
 | `packages/coding-agent/CLAUDE.md` | Active | Core package entity map, quality gates, swarm-native invariants. | Baseline says v0.2 optimizer is complete; current loop should not reopen closed v0.2 items without evidence. |
-| `docs/ARCHITECTURE.md` | Mostly active | HTTP, WS, storage, subagent, graph, and local `oni serve` map. | Already updated to mention Codex-backed local AG3NT bridge. |
-| `docs/CRUCIBLE.md` | Partly stale | R0-R4 readiness program and AG3NT UI integration crucible. | Its Phase 6b still describes AG3NT as mock-only/no direct fetch, which was true before the recent UI bridge work and now needs revision. |
-| `AG3NT UI/README.md` | Active but prototype-grade | Static UI talks to local Oni server, generated apps under `AG3NT UI/projects`. | Describes new general agent-run behavior and AG3NT_RESULT handoff. |
+| `docs/ARCHITECTURE.md` | Active | HTTP, WS, storage, subagent, graph, and local `oni serve` + AG3NT bundled-frontend map. | Updated to describe the typed `/v1/ag3nt/*` helpers and `plan_then_build` phase-worker orchestration. |
+| `docs/CRUCIBLE.md` | Active | R0-R4 readiness program and AG3NT UI integration crucible. | Phase 6b now reflects the bundled AG3NT + `/v1/task`/SSE wiring and the existing Playwright harness; Phase 0 + Phase 1 are executable through `crucible/runner/run-crucible.mjs`. |
+| `AG3NT UI/README.md` | Active | Bundled UI talks to local Oni server, generated apps under `AG3NT UI/projects`. | Documents the agent-chosen route protocol, typed `/v1/ag3nt/*` API, sandboxed-by-default preview iframe with opt-in trusted toggle, redactor, and `npm run ag3nt:harness`. |
 | `docs/prompts/oni-coding-agent-v0.2-optimizer-log.md` | Historical plus carry-over | v0.2 hardening completion, HTTP audit carry-overs, gate results. | Core runtime is green; remaining risks are integration/productization and v0.3-scale deployment seams. |
+| `docs/prompts/oni-local-agent-optimizer.md` + `-log.md` | Active loop | Local-agent productionization backlog (Items 1-15). | Items 1-13 done as of 2026-05-05; Items 14-15 remaining. |
+| `crucible/README.md` | Active | Executable crucible runner usage. | Slice corresponds to local R1; later phases extend the same manifest/runner pair. |
 
 ## Current Reality
 
 - `npm run typecheck` passes.
-- `npm run build` passes.
+- `npm run build` passes (workspace tsc emit + AG3NT bundled assets via Tailwind CLI + esbuild).
 - `npm run lint` passes.
-- `npm test` passes: 185 test files, 1411 tests, 2 skipped.
-- AG3NT JSX parse checks pass through esbuild.
+- `npm test` passes: 188 test files, 1431 tests, 1 skipped.
+- `npm run ag3nt:harness` passes: 17 Playwright scenarios driving the bundled UI against a fake Oni backend.
+- `npm run crucible:r1` (from the repo root) passes: 8/8 R1 gates in roughly a minute.
 - The current branch for this pass is `opt/oni-local-agent-productionization`.
-- The worktree is dirty from active local-agent/UI development. Do not revert unrelated changes.
+- The worktree may still carry in-progress AG3NT/local-agent edits between sessions. Do not revert unrelated changes.
 
 ## Contradictions And Drift
 
-| Topic | Older Source Says | Current Reality | Resolution |
+| Topic | Older Source Said | Current Reality | Resolution |
 |---|---|---|---|
-| AG3NT UI backend | `docs/CRUCIBLE.md` says UI has no direct `/v1/task` integration and uses mock states. | AG3NT now calls local Oni `/v1/task` and streams `/v1/session/:id/events`, but still has prototype build/runtime issues. | Update crucible wording and add executable UI integration tests. |
-| First prompt behavior | Earlier AG3NT flow forced spec planning for brand-new prompts. | User clarified local agent must decide open/inspect/update/plan/build/answer. | Optimizer must harden the new general agent-run route and remove forced project lifecycle assumptions. |
-| Codex relationship | There was ambiguity whether Oni was "just Codex under the hood." | Current path uses Oni for HTTP/session/SSE/file display and Codex CLI as model worker; native Oni swarm/coordinator is not yet explicitly used by AG3NT runs. | Add backlog for Oni-owned phase workers/swarm orchestration above Codex subprocesses. |
-| UI production posture | Static HTML can run in browser. | It uses Tailwind CDN, Babel standalone, no bundled app, no automated browser tests, and iframe sandbox has a known warning. | Productionize the UI as a real built frontend with testable client contract. |
+| AG3NT UI backend | `docs/CRUCIBLE.md` once said the UI had no direct `/v1/task` integration and used mock states. | AG3NT bundles JSX/CSS ahead of time and calls local Oni `/v1/task` + SSE through typed `/v1/ag3nt/*` helpers. | CRUCIBLE Phase 6b updated to describe the bundled UI and the existing Playwright harness. |
+| First prompt behavior | Earlier AG3NT flow forced spec planning for brand-new prompts. | The general agent prompt now picks `answer`, `open_project`, `update_project`, `create_direct`, `plan_then_build`, or `local_task`, surfaced in typed run results. | Done — harness asserts no forced-spec regression. |
+| Codex relationship | There was ambiguity whether Oni was "just Codex under the hood." | Oni owns HTTP/session/SSE/file/preview and the `plan_then_build` route launches separate planner / implementer / reviewer / tester Oni sessions, each with a Codex subprocess. Merge policy enforces file ownership and reviewer/tester veto before final preview. | Done — `AG3NT UI/app.jsx` orchestrator + harness coverage. |
+| UI production posture | Static HTML with Tailwind CDN + in-browser Babel + iframe sandbox warning. | Bundled `AG3NT UI/assets/build/` with esbuild + Tailwind CLI; iframe defaults to `allow-scripts allow-forms allow-modals allow-popups` with an opt-in trusted toggle for `allow-same-origin`; event log redactor masks API keys, GitHub/AWS tokens, JWTs, and PEM blocks. | Done — harness regression tests for each invariant. |
+| Crucible posture | "Documented only — no runner." | Phase 0 + Phase 1 of the local R1 manifest are executable through `crucible/runner/run-crucible.mjs` with structured per-gate logs and a `failures.md` report. | Done — `npm run crucible:r1` and `crucible/README.md`. |
 
 ## Completion Matrix
 
@@ -47,10 +51,15 @@ The strategic goal remains broader than a Codex wrapper: Oni should keep its own
 |---|---|---|
 | Core coding-agent gates | Green | `npm run typecheck`, `npm run build`, `npm run lint`, `npm test`. |
 | HTTP/SSE/WS runtime transport | Implemented and tested | `packages/coding-agent/src/http/*`, `test/http/*`, `test/integration/slice-20-*`. |
-| Codex subscription-backed driver | Implemented, lightly tested | `src/drivers/codex-exec.ts`, `test/drivers/codex-exec.test.ts`. Needs live/subprocess hardening. |
-| `oni serve` local bridge | Implemented | `src/http/local-server.ts`, CLI `serve` path. Needs local-server integration tests and lifecycle checks. |
-| AG3NT real backend connection | Implemented but prototype-grade | `AG3NT UI/app.jsx` fetch/SSE flow. Needs automated browser and fake-backend tests. |
-| Agent-chosen planning route | Implemented in prompt/UI only | General agent prompt and `AG3NT_RESULT.json` handoff. Needs contract tests and backend-owned route metadata. |
-| Oni-owned swarm/fan-out from AG3NT | Not yet implemented | Native swarm/coordinator exists, but AG3NT path launches one Codex-backed session per run. |
-| Crucible harness | Documented only | `docs/CRUCIBLE.md`; no executable `crucible/` harness yet. |
-| Frontend production bundle | Not implemented | Tailwind CDN and Babel standalone warnings in browser console. |
+| Codex subscription-backed driver | Implemented and tested | `src/drivers/codex-exec.ts` plus subprocess-lifecycle coverage in `test/drivers/codex-exec.test.ts`. |
+| `oni serve` local bridge | Implemented and tested | `src/http/local-server.ts`, CLI `serve` path, fake-driver integration tests with cwd-traversal guard. |
+| AG3NT bundled frontend | Implemented and tested | esbuild + Tailwind CLI build pipeline, `npm run ag3nt:build`, harness regression that fails on Tailwind CDN / Babel reappearance. |
+| AG3NT real backend connection | Implemented and tested | `AG3NT UI/app.jsx` fetch/SSE flow, typed `/v1/ag3nt/projects` + `/v1/ag3nt/result` API, per-run `.ag3nt/results/<run-id>.json`, full Playwright harness. |
+| Agent-chosen route protocol | Implemented and tested | `answer` / `open_project` / `update_project` / `create_direct` / `plan_then_build` / `local_task` enforced server-side and verified by harness. |
+| Event-backed run status | Implemented and tested | UI progress derived from real `turn_start` / `tool_start` / `tool_update` / `tool_end` / `text_delta` events with stalled-stream regression coverage. |
+| Local API key handling | Hardened | `oni serve` generates a random `oni-...` key when none is configured, browser persistence is opt-in, harness asserts redaction in event logs. |
+| Oni-owned phase workers from AG3NT | Implemented and tested | `plan_then_build` runs separate planner / implementer / reviewer / tester Oni sessions; harness verifies session order, cwd scoping, worker prompts, generated artifacts. |
+| Multi-worker merge policy | Implemented and tested | Per-worker file ownership, reviewer/tester veto, harness coverage for happy path, reviewer rejection, and ownership conflict. |
+| Preview iframe sandbox + redaction | Hardened | Default sandbox drops `allow-same-origin`, opt-in trusted toggle, expanded redactor (JWT/AKIA/`gh*_`/PEM), harness coverage. |
+| Responsive layout + a11y gates | Implemented | `flex-col lg:flex-row` workspace shell, accessible-name harness assertions, multi-viewport screenshot artifacts under `AG3NT UI/tests/screenshots/`. |
+| Crucible harness | R1 executable | `crucible/manifest.schema.json`, `crucible/manifests/local-r1.json`, `crucible/runner/run-crucible.mjs`, `npm run crucible:r1`, Vitest coverage in `packages/coding-agent/test/crucible-runner.test.ts`. |

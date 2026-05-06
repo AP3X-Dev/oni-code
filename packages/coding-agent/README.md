@@ -4,12 +4,17 @@ Coding-agent CLI (`oni`) built on `@oni.bot/core` StateGraph. Multi-provider (An
 
 ## Status
 
-Active development. v0.2 parity and HTTP hardening are complete on the current branch; remaining scale-out work is documented as v0.3 deployment wiring.
+Active development. v0.2 parity and HTTP hardening are complete; the
+`opt/oni-local-agent-productionization` branch carries the local-agent
+productionization sweep (AG3NT bundled frontend, Codex-backed local server,
+Oni-owned phase-worker orchestration, executable crucible R1 harness).
+Scale-out work is still documented as v0.3 deployment wiring.
 
-- 1405 tests passing, 2 skipped (vitest, forked worker pool)
+- 1431 tests passing, 1 skipped across 188 test files (vitest, forked worker pool)
 - ~33k source lines across ~169 source files
 - Strict TypeScript, ESM
 - Typecheck + lint clean
+- Crucible R1 (`npm run crucible:r1` from the repo root) passes 8/8 gates
 
 For the full Settings field reference see [docs/SETTINGS.md](./docs/SETTINGS.md).
 

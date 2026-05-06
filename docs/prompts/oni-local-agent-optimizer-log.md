@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 13
+- **Completed:** 14
 - **Discovered during optimization:** 0
-- **Next item:** #14 - Update stale docs and release posture
+- **Next item:** #15 - Define and run local dogfood scenarios
 
 ## Baseline Audit - 2026-05-05
 
@@ -52,7 +52,7 @@
 | 11 | Preview Security | Harden preview iframe sandbox, origin, and redaction | High | DONE |
 | 12 | UI Quality | Improve responsive and accessibility gates | Medium | DONE |
 | 13 | Crucible | Implement the first executable crucible harness slices | High | DONE |
-| 14 | Docs Drift | Update stale docs and release posture | Medium | TODO |
+| 14 | Docs Drift | Update stale docs and release posture | Medium | DONE |
 | 15 | Live Dogfood | Define and run local dogfood scenarios | Medium | TODO |
 
 ## Completed Items
@@ -72,6 +72,7 @@
 | 11 | Harden preview iframe sandbox, origin, and redaction | 2026-05-05 | local opt session 11 | this commit | Dropped `allow-same-origin` from the default preview iframe sandbox, added an opt-in "Trust generated app preview" toggle in Settings that re-adds it (with a `sandboxed`/`trusted` chip in the preview chrome), broadened event-log redaction to cover JWTs, AWS `AKIA...` access keys, GitHub `gh[pousr]_...` tokens, and PEM private-key blocks, and added three Playwright harness tests covering the default sandbox attribute, the trusted-toggle opt-in flow, and the new redaction patterns. Full gates and AG3NT harness (15 tests) passed. |
 | 12 | Improve responsive and accessibility gates | 2026-05-05 | local opt session 12 | this commit | Made the workspace shell responsive — sidebar stacks above the main pane on narrow viewports via `flex-col lg:flex-row` and `lg:w-[var(--ag3nt-sidebar-w)]` so the chat and tabs stay reachable from 390px up; the resize handle hides on narrow widths and gained `role="separator"` + `aria-orientation="vertical"` + `aria-label="Resize sidebar"`. Added two Playwright harness tests: an a11y check that confirms accessible names for Send/Settings/Preview/Code/Planning and the resize separator, and a multi-viewport test that loads the calculator at desktop (1440x900), tablet (1024x768), and mobile (390x844), verifies primary controls remain in viewport, asserts side-by-side vs. stacked layout, and writes screenshot artifacts to `AG3NT UI/tests/screenshots/`. Gitignored the screenshot directory. Full gates and AG3NT harness (17 tests) passed. |
 | 13 | Implement the first executable crucible harness slices | 2026-05-05 | local opt session 13 | this commit | Built the crucible scaffolding: `crucible/manifest.schema.json` (JSON Schema 2020-12), `crucible/manifests/local-r1.json` covering Phase 0 (typecheck/build/lint/test/pack-dry-run + optional prod audit) and Phase 1 (cli-version/cli-help) gates, and a zero-dep Node 20+ runner at `crucible/runner/run-crucible.mjs` with manifest validation, env capture, per-gate stdout/stderr capture, exit-code/regex/contains expectations, optional gates, skip-by-id and only-phase filters, and per-run report directories under `crucible-reports/<id>-<iso-stamp>/` (`manifest.json`, `environment.json`, `gate-results.json`, `failures.md`, `logs/<phase>/<gate>.std{out,err}.log`). Added a Vitest end-to-end test for the runner (validation, arg parsing, mixed-status pass run, and a failing run with non-empty failures.md), plus root npm scripts `crucible` and `crucible:r1`, a `crucible/README.md`, and gitignored `crucible-reports/`. Verification: full crucible R1 run (8/8 gates passed in 68.57s) plus `npm run typecheck`, `npm run lint`, `npm test` (188 files, 1431 passed, 1 skipped), `npm run build`. Report artifact: `crucible-reports/local-r1-2026-05-06T01-45-13-179Z/`. |
+| 14 | Update stale docs and release posture | 2026-05-05 | local opt session 14 | this commit | Rewrote `docs/CRUCIBLE.md` Phase 6b inspection note to describe the bundled AG3NT frontend, `/v1/task` + SSE wiring, typed `/v1/ag3nt/*` helpers, `plan_then_build` phase-worker orchestration with merge policy, and the existing Playwright harness coverage; added an "Implementation status" subsection under "Recommended Harness Shape" describing the live R1 manifest/runner. Refreshed `docs/ARCHITECTURE.md` HTTP transport row with the AG3NT bundled-frontend contract and added cross-references to the local-agent optimizer prompt, the crucible harness, and the AG3NT browser surface. Updated `packages/coding-agent/README.md` test counts (1431 / 1 skipped across 188 files) and posture (productionization branch, crucible R1 passing). Refreshed `docs/prompts/oni-local-agent-intent-summary.md` source-document table, current-reality block, contradictions/drift table (each row marked Done with evidence), and completion matrix to reflect Items #1-#13 shipping. No behavior changes — verified by re-running `npm run crucible:r1` to 8/8 green. |
 
 ## Discovered Items
 
@@ -210,6 +211,16 @@
 - Added root npm scripts `crucible` and `crucible:r1`, a `crucible/README.md` walkthrough, and gitignored `crucible-reports/`.
 - Verification: full crucible R1 run from the repo root (`node crucible/runner/run-crucible.mjs crucible/manifests/local-r1.json`) — 8/8 gates passed in 68.57s, report at `crucible-reports/local-r1-2026-05-06T01-45-13-179Z/`. `npm run crucible:r1 -- --only-phase phase-1` also passed (2/2 gates). `npm run typecheck`, `npm run lint`, `npm test` (188 files, 1431 passed, 1 skipped), and `npm run build` all passed.
 - Next: Item #14, update stale docs and release posture.
+
+### 2026-05-05 - Local Opt Session 14
+
+- Worked Item #14: docs sweep for stale local-agent / AG3NT / crucible posture.
+- `docs/CRUCIBLE.md`: rewrote Phase 6b "Current inspection note" to describe the bundled AG3NT frontend (esbuild + Tailwind CLI, no CDN/Babel), `/v1/task` + SSE plus typed `/v1/ag3nt/projects` and `/v1/ag3nt/result` wiring, `plan_then_build` phase-worker orchestration with file-ownership merge policy, and the Playwright harness coverage that already exercises sandbox/redaction/responsive/a11y invariants. Added an "Implementation status" subsection under "Recommended Harness Shape" naming the live `crucible/manifest.schema.json`, `crucible/manifests/local-r1.json`, runner, vitest test, and `npm run crucible:r1` script.
+- `docs/ARCHITECTURE.md`: extended the `oni serve` AG3NT row with the typed local helpers, `plan_then_build` worker fan-out, and harness reference; expanded the Cross-reference list with the local-agent optimizer prompt, crucible harness, and AG3NT browser surface.
+- `packages/coding-agent/README.md`: updated test counts to 1431 passing / 1 skipped across 188 files, broadened the Status block to call out the productionization branch and the executable crucible R1 gates.
+- `docs/prompts/oni-local-agent-intent-summary.md`: refreshed the Source Documents table (CRUCIBLE/ARCHITECTURE rows now read Active, AG3NT README description matches the bundled posture, optimizer prompt/log and crucible README are listed), updated the Current Reality counters (188/1431/1 skipped, harness 17 scenarios, crucible R1 8/8), rewrote each Contradictions And Drift row with its resolution, and replaced the Completion Matrix with current evidence rows for the bundled frontend, agent-chosen route protocol, event-backed run status, local key handling, phase workers, merge policy, sandbox/redaction, responsive/a11y, and crucible R1 harness.
+- Verification: re-ran `npm run crucible:r1` from the repo root — 8/8 gates passed (typecheck, build, lint, test, pack-dry-run, optional audit, cli-version, cli-help). Docs-only changes; no behavior moved.
+- Next: Item #15, define and run local dogfood scenarios.
 
 ## Restart Notes
 

@@ -302,11 +302,29 @@ Pass criteria:
 Purpose: prove the browser UI at `AG3NT UI/AG3NT UI.html` is a real client of
 the Oni runtime, not only a visual prototype.
 
-Current inspection note: the UI folder is a static React/Babel app. It currently
-uses `window.claude.complete(...)` and scripted planning/preview/code states; no
-direct `fetch`, `EventSource`, `WebSocket`, `/v1/task`, or `/v1/session/*`
-integration is present in the UI files. Treat it as the target shell until a
-backend adapter is added.
+Current state (as of `opt/oni-local-agent-productionization`): AG3NT is a
+bundled frontend — esbuild compiles the JSX, the Tailwind CLI compiles
+`AG3NT UI/src/styles.css`, and `AG3NT UI/AG3NT UI.html` loads the precompiled
+artifacts under `AG3NT UI/assets/build/`. There is no Tailwind CDN and no
+in-browser Babel. The UI calls the local Oni server over `fetch` + `EventSource`:
+`POST /v1/task`, `GET /v1/session/:id/events`, `POST /v1/session/:id/abort`,
+plus the typed local helpers `GET /v1/ag3nt/projects` and `POST /v1/ag3nt/result`.
+The `plan_then_build` route launches separate planner / implementer / reviewer /
+tester sessions through the same local server, and a merge-policy step blocks
+finalization on reviewer or tester veto. Phase-worker artifacts (`SPEC.md`,
+`TASKS.md`, `REVIEW.md`, `TEST_REPORT.md`) appear in the Code tab as they land.
+A Playwright harness (`AG3NT UI/tests/ag3nt-harness.spec.mjs`,
+`npm run ag3nt:harness`) drives the bundled UI against a fake Oni backend and
+covers the production shell, disconnect/auth/task/SSE paths, project listing,
+follow-up routing, phase-worker orchestration, merge-policy blocks (reviewer
+rejection and ownership conflicts), abort, redaction (API key, GitHub/AWS/JWT
+patterns), the default sandboxed iframe posture, the trusted-preview opt-in,
+the accessible-name contract for primary controls, and screenshot evidence at
+desktop / tablet / mobile widths.
+
+Treat the contract below as the target for live-server runs against an actual
+`oni serve` + Codex login. The harness above already proves the UI invariants
+deterministically; live runs prove the server side.
 
 Required client contract:
 
@@ -459,6 +477,30 @@ crucible/
   oracles/
   reports/
 ```
+
+### Implementation status
+
+The R1 slice of this layout is live:
+
+- `crucible/manifest.schema.json` — JSON Schema 2020-12.
+- `crucible/manifests/local-r1.json` — Phase 0 (typecheck/build/lint/test/pack
+  + optional prod-audit) and Phase 1 (CLI version + help) gates.
+- `crucible/runner/run-crucible.mjs` — zero-dep Node 20+ runner with named
+  exports for tests, expectation matchers (exit code / stdout contains /
+  stdout matches / stderr contains), optional gates, `--skip-gate`,
+  `--only-phase`, `--report-base`, and `--report-dir` flags. Writes
+  `manifest.json`, `environment.json`, `gate-results.json`, `failures.md`,
+  and per-gate `logs/<phase>/<gate>.std{out,err}.log` to
+  `crucible-reports/<id>-<iso-stamp>/`.
+- `npm run crucible:r1` from the repo root executes the local R1 manifest.
+- `packages/coding-agent/test/crucible-runner.test.ts` exercises the runner in
+  Vitest (validation, argv parsing, mixed-status pass run, required-failure
+  run with populated `failures.md`).
+
+Subsequent slices (golden coding tasks, safety/adversarial fixtures,
+crash/resume injection, transport scenarios, AG3NT UI integration scenarios,
+long-session soak, and the dogfood protocol) build on the same manifest /
+runner pair.
 
 Scenario manifest sketch:
 

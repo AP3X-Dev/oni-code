@@ -41,7 +41,15 @@ All four reuse the same `bootstrapSession` factory (v0.2 consolidation). The onl
 For local AG3NT UI use, `oni serve` wraps this embeddable server and defaults
 to the `codex/default` provider. That provider is intentionally server-side:
 the browser only holds an Oni-local API key, while subscription auth remains in
-the installed Codex CLI login used by `codex exec`.
+the installed Codex CLI login used by `codex exec`. AG3NT is a bundled
+frontend (esbuild + Tailwind CLI) that talks to `oni serve` over `fetch` +
+`EventSource` — `POST /v1/task`, `GET /v1/session/:id/events`, the typed
+local helpers `GET /v1/ag3nt/projects` + `POST /v1/ag3nt/result`, and a per-run
+`.ag3nt/results/<run-id>.json` handoff. The `plan_then_build` route launches
+separate planner / implementer / reviewer / tester sessions through the same
+local server with file-ownership and reviewer/tester veto enforced before
+final preview. A Playwright harness drives the bundled UI against a fake
+backend (`npm run ag3nt:harness`).
 
 | Concern | Interface | Default impl | Status |
 |---|---|---|---|
@@ -87,5 +95,8 @@ ADR 0007 defers the service split indefinitely. `_internals()` / `_internalsMut(
 
 - Per-slice PRPs: `clean-room/parity/` (gitignored).
 - ADRs: `docs/adr/`.
-- Optimizer loop: `docs/prompts/oni-coding-agent-v0.2-optimizer.md` + `-log.md`.
+- v0.2 optimizer (core runtime): `docs/prompts/oni-coding-agent-v0.2-optimizer.md` + `-log.md`.
+- Local agent productionization optimizer (AG3NT + Codex + crucible): `docs/prompts/oni-local-agent-optimizer.md` + `-log.md`.
+- Crucible harness: `docs/CRUCIBLE.md`, executable runner under `crucible/`.
+- AG3NT browser surface: `AG3NT UI/README.md` + `AG3NT UI/tests/ag3nt-harness.spec.mjs`.
 - Parity roadmap: `clean-room/parity/PARITY_GAPS.md`.
