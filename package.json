@@ -7,16 +7,21 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present && npm run ag3nt:build",
     "test": "npm test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
-    "ag3nt:harness": "playwright test --config \"AG3NT UI/tests/playwright.config.mjs\""
+    "ag3nt:css": "tailwindcss -c \"AG3NT UI/tailwind.config.cjs\" -i \"AG3NT UI/src/styles.css\" -o \"AG3NT UI/assets/build/ag3nt.css\" --minify",
+    "ag3nt:js": "node \"AG3NT UI/scripts/build-js.mjs\"",
+    "ag3nt:build": "npm run ag3nt:css && npm run ag3nt:js",
+    "ag3nt:harness": "npm run ag3nt:build && playwright test --config \"AG3NT UI/tests/playwright.config.mjs\""
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.59.1"
+    "@playwright/test": "^1.59.1",
+    "esbuild": "^0.21.5",
+    "tailwindcss": "^3.4.17"
   }
 }

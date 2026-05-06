@@ -445,6 +445,17 @@ async function sendWorkspacePrompt(page, prompt) {
   await page.getByRole("button", { name: "Send" }).click();
 }
 
+test("production shell uses prebuilt assets instead of Tailwind CDN or Babel", async () => {
+  const html = await fs.readFile(path.join(uiRoot, "AG3NT UI.html"), "utf8");
+  expect(html).toContain("assets/build/ag3nt.css");
+  expect(html).toContain("assets/build/app.js");
+  expect(html).not.toContain("cdn.tailwindcss.com");
+  expect(html).not.toContain("@babel/standalone");
+  expect(html).not.toContain('type="text/babel"');
+  await fs.access(path.join(uiRoot, "assets", "build", "ag3nt.css"));
+  await fs.access(path.join(uiRoot, "assets", "build", "app.js"));
+});
+
 test("shows a disconnected state when the backend is unavailable", async ({ page }) => {
   const harness = await startHarness();
   try {
@@ -600,6 +611,7 @@ test("advanced plan_then_build launches separate phase worker sessions", async (
     expect(workerRequests[2].body.text).toContain("AG3NT UI reviewer phase");
     expect(workerRequests[3].body.text).toContain("AG3NT UI tester phase");
 
+    await expect(page.getByText(/Merge policy complete: review=pass, tests=pass/)).toBeVisible();
     await page.getByRole("button", { name: /Planning/ }).click();
     for (const stepId of ["planner", "implementer", "reviewer", "tester", "merge"]) {
       await expect(page.locator(`[data-step-id="${stepId}"]`)).toHaveAttribute("data-step-status", "completed");
@@ -607,7 +619,6 @@ test("advanced plan_then_build launches separate phase worker sessions", async (
 
     await page.getByRole("button", { name: /Preview/ }).click();
     await expect(page.locator("iframe")).toHaveAttribute("src", /phase-worker-app\/index\.html/);
-    await expect(page.getByText(/Merge policy complete: review=pass, tests=pass/)).toBeVisible();
     await page.getByRole("button", { name: /Code/ }).click();
     await expect(page.getByText("REVIEW.md").first()).toBeVisible();
     await expect(page.getByText("TEST_REPORT.md").first()).toBeVisible();

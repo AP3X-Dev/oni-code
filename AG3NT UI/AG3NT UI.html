@@ -7,175 +7,21 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-<script src="https://cdn.tailwindcss.com"></script>
-<script>
-  tailwind.config = {
-    theme: {
-      extend: {
-        colors: {
-          ink: {
-            900: "#000000",
-            850: "#070707",
-            800: "#0a0a0a",
-            750: "#0f0f0f",
-            700: "#111111",
-            600: "#151515",
-            500: "#1a1a1a",
-            450: "#1f1f1f",
-            400: "#222222",
-            300: "#2a2a2a",
-            200: "#333333",
-          },
-          accent: {
-            DEFAULT: "#ff2d2d",
-            soft: "#ff5c5c",
-            hot: "#ff0d0d",
-          },
-        },
-        fontFamily: {
-          sans: ["Geist", "Inter", "ui-sans-serif", "system-ui"],
-          mono: ["Geist Mono", "ui-monospace", "SFMono-Regular"],
-        },
-        boxShadow: {
-          glow: "0 0 24px -4px rgba(255,45,45,0.45)",
-          panel: "0 1px 0 0 rgba(255,255,255,0.04) inset, 0 0 0 1px rgba(255,255,255,0.04), 0 8px 24px rgba(0,0,0,0.4)",
-        },
-        keyframes: {
-          pulseDot: {
-            "0%, 100%": { opacity: "1", transform: "scale(1)" },
-            "50%": { opacity: ".6", transform: "scale(.92)" },
-          },
-          shimmer: {
-            "0%": { backgroundPosition: "-200% 0" },
-            "100%": { backgroundPosition: "200% 0" },
-          },
-          ringSpin: {
-            to: { transform: "rotate(360deg)" },
-          },
-          orbBreath: {
-            "0%, 100%": { boxShadow: "0 0 32px 4px rgba(255,30,30,0.55), inset 0 0 24px rgba(0,0,0,0.6)" },
-            "50%":     { boxShadow: "0 0 60px 8px rgba(255,30,30,0.85), inset 0 0 24px rgba(0,0,0,0.6)" },
-          },
-        },
-        animation: {
-          pulseDot: "pulseDot 1.6s ease-in-out infinite",
-          shimmer: "shimmer 2.4s linear infinite",
-          ringSpin: "ringSpin 1s linear infinite",
-          orbBreath: "orbBreath 3.4s ease-in-out infinite",
-        },
-      },
-    },
-  };
-</script>
-<style>
-  html, body, #root { height: 100%; }
-  body {
-    background: #000;
-    color: #e5e5e5;
-    font-family: "Geist", "Inter", system-ui, -apple-system, sans-serif;
-    -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
-  }
-  ::selection { background: rgba(255,45,45,.35); color: white; }
-
-  /* Scrollbars — ultra-thin, dark */
-  .nice-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
-  .nice-scroll::-webkit-scrollbar-track { background: transparent; }
-  .nice-scroll::-webkit-scrollbar-thumb { background: #1f1f1f; border-radius: 8px; }
-  .nice-scroll::-webkit-scrollbar-thumb:hover { background: #2a2a2a; }
-  .scroll-hide::-webkit-scrollbar { display: none; }
-
-  /* The grid background used on landing */
-  .grid-bg {
-    background-image:
-      radial-gradient(ellipse 60% 40% at 50% 50%, rgba(255,30,30,0.08) 0%, transparent 60%),
-      linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
-    background-size: auto, 48px 48px, 48px 48px;
-    background-position: center, center, center;
-  }
-
-  /* AP3X wordmark — chromatic aberration look (white AP3, red X) */
-  .ap3x {
-    font-family: "Geist", system-ui;
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    color: white;
-    text-shadow:
-      -1.5px 0 0 rgba(0, 240, 255, 0.85),
-       1.5px 0 0 rgba(255, 60, 200, 0.85);
-  }
-  .ap3x .x {
-    color: #ff2d2d;
-    text-shadow:
-      -1.5px 0 0 rgba(255, 120, 80, 0.7),
-       1.5px 0 0 rgba(255, 0, 80, 0.85);
-  }
-
-  /* The Orb — red eye nested inside dark triangle */
-  .orb-shell {
-    background: radial-gradient(circle at 50% 45%, #1a1a1a 0%, #050505 70%);
-  }
-  .orb-eye {
-    background: radial-gradient(circle at 35% 30%, #ffb0b0 0%, #ff2020 22%, #8a0000 70%, #2a0000 100%);
-  }
-
-  /* Code lines shimmer when "streaming" */
-  .shimmer {
-    background: linear-gradient(90deg, #1a1a1a 0%, #2a2a2a 50%, #1a1a1a 100%);
-    background-size: 200% 100%;
-    animation: shimmer 1.6s linear infinite;
-  }
-
-  /* Status bar dot pulse */
-  .live-dot { box-shadow: 0 0 0 0 rgba(34,197,94,0.6); animation: pulseDot 1.8s ease-in-out infinite; }
-
-  /* tab indicator */
-  .tab-active {
-    background: #1a1a1a;
-    color: #fff;
-  }
-
-  /* Subtle dotted divider */
-  .dotted-y {
-    background-image: radial-gradient(rgba(255,255,255,0.08) 1px, transparent 1px);
-    background-size: 1px 6px;
-    background-repeat: repeat-y;
-  }
-
-  /* Browser frame chrome */
-  .browser-shadow { box-shadow: 0 30px 60px -20px rgba(0,0,0,0.8), 0 0 0 1px rgba(255,255,255,0.04); }
-
-  /* Inline edit caret */
-  .blink-caret::after {
-    content: "";
-    display: inline-block;
-    width: 7px; height: 16px;
-    background: #ff2d2d;
-    margin-left: 2px;
-    vertical-align: -3px;
-    animation: pulseDot 1s steps(2) infinite;
-  }
-
-  /* Tweaks panel */
-  .tweak-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding: 10px 0; border-bottom: 1px solid #1a1a1a; }
-  .tweak-row:last-child { border-bottom: none; }
-</style>
+<link rel="stylesheet" href="assets/build/ag3nt.css?v=10" />
 </head>
 <body class="bg-black text-zinc-200 antialiased">
 <div id="root"></div>
 
-<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
-<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
-<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
 
-<script type="text/babel" src="components/icons.jsx?v=7"></script>
-<script type="text/babel" src="components/landing.jsx?v=7"></script>
-<script type="text/babel" src="components/chat-panel.jsx?v=7"></script>
-<script type="text/babel" src="components/planning-panel.jsx?v=7"></script>
-<script type="text/babel" src="components/preview-pane.jsx?v=7"></script>
-<script type="text/babel" src="components/code-pane.jsx?v=7"></script>
-<script type="text/babel" src="components/workspace.jsx?v=7"></script>
-<script type="text/babel" src="app.jsx?v=7"></script>
+<script src="assets/build/components/icons.js?v=10"></script>
+<script src="assets/build/components/landing.js?v=10"></script>
+<script src="assets/build/components/chat-panel.js?v=10"></script>
+<script src="assets/build/components/planning-panel.js?v=10"></script>
+<script src="assets/build/components/preview-pane.js?v=10"></script>
+<script src="assets/build/components/code-pane.js?v=10"></script>
+<script src="assets/build/components/workspace.js?v=10"></script>
+<script src="assets/build/app.js?v=10"></script>
 </body>
 </html>

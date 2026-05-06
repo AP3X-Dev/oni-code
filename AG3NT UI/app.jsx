@@ -721,6 +721,7 @@ function App() {
   const [sessionId, setSessionId] = React.useState(backendConfig.sessionId || "");
   const streamAbortRef = React.useRef(null);
   const fileSnapshotRef = React.useRef(new Map());
+  const phaseWorkerProjectRef = React.useRef("");
 
   React.useEffect(() => {
     try {
@@ -893,7 +894,7 @@ function App() {
     }
     fileSnapshotRef.current = nextSnapshot;
     setProjectFiles(files);
-    if (options.applyPlan !== false) applyGeneratedPlan(files);
+    if (options.applyPlan !== false && phaseWorkerProjectRef.current !== id) applyGeneratedPlan(files);
     const hasIndex = files.some(f => f.path === "index.html");
     const hasSpec = files.some(f => f.path === "SPEC.md");
     const hasTasks = files.some(f => f.path === "TASKS.md" || f.path === "PROJECT_PLAN.json");
@@ -927,7 +928,7 @@ function App() {
       if (cancelled) return;
       await refreshProjectFiles(backendConfig, projectId, {
         final: false,
-        applyPlan: runMode !== "phase_workers" && !isPhaseWorker(runMode),
+        applyPlan: phaseWorkerProjectRef.current !== projectId && runMode !== "phase_workers" && !isPhaseWorker(runMode),
       }).catch(() => {});
     };
     void poll();
@@ -944,6 +945,7 @@ function App() {
 
   const startNewThread = () => {
     streamAbortRef.current?.abort();
+    phaseWorkerProjectRef.current = "";
     setMessages([]);
     setSessionId("");
     setProjectId("");
@@ -1371,6 +1373,7 @@ function App() {
     }
     const existingFiles = projectFiles;
     const activeProjectId = projectId;
+    phaseWorkerProjectRef.current = "";
 
     const userMsg = { id: Date.now() + "", type: "user", content: prompt, timestamp: new Date() };
     const aiMsg = {
@@ -1448,6 +1451,7 @@ function App() {
       }
       if (advancedRoute && selectedProjectId) {
         const selectedProject = afterProjects.find(p => p.id === selectedProjectId);
+        phaseWorkerProjectRef.current = selectedProjectId;
         setRunMode("phase_workers");
         setProjectId(selectedProjectId);
         setProjectName(result?.projectName || selectedProject?.name || extractName(prompt, "Generated App"));
@@ -1528,7 +1532,9 @@ function App() {
           projectId={projectId}
           projectFiles={projectFiles}
           runEvents={runEvents}
-          onRefreshPreview={() => refreshProjectFiles(backendConfig, projectId)}
+          onRefreshPreview={() => refreshProjectFiles(backendConfig, projectId, {
+            applyPlan: phaseWorkerProjectRef.current !== projectId,
+          })}
           sidebarWidth={sidebarWidth}
           onResizeStart={onResizeStart}
           onSettings={() => setTweaksOpen(true)}

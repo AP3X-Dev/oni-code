@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 9
+- **Completed:** 10
 - **Discovered during optimization:** 0
-- **Next item:** #10 - Convert AG3NT from CDN/Babel prototype to a bundled frontend
+- **Next item:** #11 - Harden preview iframe sandbox, origin, and redaction
 
 ## Baseline Audit - 2026-05-05
 
@@ -48,7 +48,7 @@
 | 7 | Config | Add safer local connection config and key handling | Medium | DONE |
 | 8 | Swarm | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | High | DONE |
 | 9 | Merge Policy | Add merge/review policy for multi-worker outputs | High | DONE |
-| 10 | UI Build | Convert AG3NT from CDN/Babel prototype to a bundled frontend | High | TODO |
+| 10 | UI Build | Convert AG3NT from CDN/Babel prototype to a bundled frontend | High | DONE |
 | 11 | Preview Security | Harden preview iframe sandbox, origin, and redaction | High | TODO |
 | 12 | UI Quality | Improve responsive and accessibility gates | Medium | TODO |
 | 13 | Crucible | Implement the first executable crucible harness slices | High | TODO |
@@ -68,6 +68,7 @@
 | 7 | Add safer local connection config and key handling | 2026-05-05 | local opt session 7 | this commit | Replaced the weak default local key with generated `oni-...` keys, added startup key-source output, made AG3NT browser persistence opt-in, added paste/import connection handling, and redacted key-like text in run event logs. Full gates and AG3NT harness passed. |
 | 8 | Add Oni-owned phase-worker orchestration for AG3NT advanced runs | 2026-05-05 | local opt session 8 | this commit | Added AG3NT `plan_then_build` orchestration that launches planner, implementer, reviewer, and tester as separate Oni task sessions/Codex subprocesses against the project cwd, with worker-specific UI progress and generated review/test artifacts in the Code tab. Full gates and AG3NT harness passed. |
 | 9 | Add merge/review policy for multi-worker outputs | 2026-05-05 | local opt session 9 | this commit | Added deterministic worker file ownership, explicit review/test status markers, finalization blocking for reviewer/tester vetoes, merge-policy result events, and AG3NT harness coverage for pass, reviewer rejection, and ownership conflict paths. Full gates and AG3NT harness passed. |
+| 10 | Convert AG3NT from CDN/Babel prototype to a bundled frontend | 2026-05-05 | local opt session 10 | this commit | Replaced Tailwind CDN + in-browser Babel with an esbuild JSX transform pipeline (`AG3NT UI/scripts/build-js.mjs`) and Tailwind CLI (`AG3NT UI/tailwind.config.cjs` + `src/styles.css`), wired `npm run ag3nt:css`/`ag3nt:js`/`ag3nt:build` and folded `ag3nt:build` into the root `npm run build`, slimmed `AG3NT UI.html` to load prebuilt `assets/build/*` assets, added a harness regression test that fails if Tailwind CDN or Babel standalone reappears, and updated AG3NT README to document the bundled-asset flow. Full gates and AG3NT harness (12 tests) passed. |
 
 ## Discovered Items
 
@@ -160,6 +161,17 @@
 - Extended the AG3NT harness to verify the happy path, reviewer rejection blocking before tester runs, and ownership-conflict blocking.
 - Verification: AG3NT JSX parse check, `node --check AG3NT UI/tests/ag3nt-harness.spec.mjs`, `npm run ag3nt:harness`, `npm run typecheck`, `npm run build`, `npm test`, and `npm run lint` passed.
 - Next: Item #10, convert AG3NT from CDN/Babel prototype to a bundled frontend.
+
+### 2026-05-05 - Local Opt Session 10
+
+- Worked Item #10: converted AG3NT from a CDN/Babel prototype to a bundled frontend.
+- Added `esbuild` and `tailwindcss` devDeps; created `AG3NT UI/tailwind.config.cjs`, `AG3NT UI/src/styles.css` (Tailwind base/components/utilities + the global CSS that previously lived inline), and `AG3NT UI/scripts/build-js.mjs` (esbuild JSX transform across the seven `components/*.jsx` files plus `app.jsx`).
+- Wired root scripts `ag3nt:css`, `ag3nt:js`, and `ag3nt:build`; `npm run build` now runs `ag3nt:build` after the workspace builds.
+- `AG3NT UI.html` no longer loads Tailwind CDN or Babel standalone. It loads precompiled `assets/build/ag3nt.css` and the prebuilt `assets/build/components/*.js` + `app.js` outputs. React UMD remains for now; the acceptance criterion (no Tailwind CDN, no Babel standalone in production HTML) is met.
+- Updated `AG3NT UI/README.md` to document `npm run ag3nt:build` as a prerequisite to opening the UI and to remove stale CDN-asset wording.
+- The Playwright harness (`AG3NT UI/tests/ag3nt-harness.spec.mjs`) now also asserts the production shell does not reference Tailwind CDN or Babel standalone, so a regression flips the gate immediately.
+- Verification: `npm run typecheck`, `npm run build` (which produced fresh `assets/build/ag3nt.css` and 8 JS bundles), `npm test` (187 files, 1427 passed, 1 skipped), `npm run lint`, and `npm run ag3nt:harness` (12 tests) all passed.
+- Next: Item #11, harden preview iframe sandbox, origin, and redaction.
 
 ## Restart Notes
 

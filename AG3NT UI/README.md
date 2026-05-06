@@ -2,6 +2,15 @@
 
 This UI talks to the local Oni HTTP/SSE server.
 
+Build the browser assets from the repository root before serving the UI:
+
+```powershell
+npm run ag3nt:build
+```
+
+The production shell in `AG3NT UI.html` loads prebuilt files from
+`AG3NT UI/assets/build/`. It does not use the Tailwind CDN or in-browser Babel.
+
 Start the backend from the repository root:
 
 ```powershell
@@ -76,8 +85,9 @@ Run the AG3NT browser integration harness from the repository root:
 npm run ag3nt:harness
 ```
 
-The harness starts a fake Oni HTTP/SSE backend and a static AG3NT server,
-then drives the real browser UI with Playwright. It currently covers
-disconnected state, bad API keys, task creation, SSE subscription,
-open-calculator project loading, follow-up routing without forced spec
-planning, and abort behavior.
+The harness builds AG3NT first, starts a fake Oni HTTP/SSE backend and a static
+AG3NT server, then drives the real browser UI with Playwright. It currently
+covers the production shell, disconnected state, bad API keys, task creation,
+SSE subscription, open-calculator project loading, follow-up routing without
+forced spec planning, phase-worker orchestration and merge-policy blocks, and
+abort behavior.
