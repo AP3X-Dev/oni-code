@@ -24,6 +24,7 @@ import { buildAgentStack } from "../setup/agent-stack.js";
 import {
   createHttpServer,
   type HttpExtraRouteContext,
+  type HttpPreAuthRouteContext,
   type HttpServerHandle,
   type HttpServerPromptingRuntime,
   type HttpRuntimeFactoryArgs,
@@ -311,6 +312,182 @@ function createAg3ntRoutes(cwd: string): (ctx: HttpExtraRouteContext) => Promise
   };
 }
 
+const LOOPBACK_REMOTE_RE = /^(?:::1|::ffff:127\.|127\.)/;
+
+function isLoopbackRemote(remote: string | null | undefined): boolean {
+  if (!remote) return false;
+  return LOOPBACK_REMOTE_RE.test(remote);
+}
+
+const ALLOWED_ORIGIN_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+export function isAllowedConnectOrigin(originRaw: string): boolean {
+  if (originRaw === "null") return true; // sandboxed/file:// pages report "null"
+  let parsed: URL;
+  try {
+    parsed = new URL(originRaw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "file:") return true;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  return ALLOWED_ORIGIN_HOSTS.has(parsed.hostname);
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function renderConnectPage(args: {
+  serverUrl: string;
+  apiKey: string;
+  apiKeySource: "explicit" | "env" | "generated";
+  origin: string | null;
+  originAllowed: boolean;
+}): string {
+  const safeOrigin = args.origin ? escapeHtml(args.origin) : "(unknown)";
+  const safeUrl = escapeHtml(args.serverUrl);
+  const safeKeyForCopy = JSON.stringify(args.apiKey);
+  const safeUrlForCopy = JSON.stringify(args.serverUrl);
+  const safeOriginForJs = JSON.stringify(args.origin ?? "");
+  const sourceNote = args.apiKeySource === "generated"
+    ? "Auto-generated this session."
+    : args.apiKeySource === "env"
+      ? "From ONI_HTTP_API_KEY."
+      : "Set explicitly via --api-key.";
+  const blocked = !args.origin || !args.originAllowed;
+  const blockedMessage = !args.origin
+    ? "No origin parameter was supplied. Open this page from AG3NT's Connect button."
+    : "The requesting origin is not localhost. Refusing to send the api key.";
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Authorize AG3NT to connect</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0a0a0a; color: #f4f4f5; min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+  .card { background: #111; border: 1px solid #1f1f1f; border-radius: 12px; padding: 24px; max-width: 460px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,.6); }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p { color: #a1a1aa; line-height: 1.5; font-size: 13px; margin: 8px 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #1a1a1a; padding: 1px 6px; border-radius: 4px; font-size: 12px; color: #fafafa; }
+  .row { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-bottom: 1px solid #1a1a1a; }
+  .row:last-of-type { border-bottom: none; }
+  .label { font-size: 11px; color: #71717a; text-transform: uppercase; letter-spacing: .05em; }
+  .value { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
+  button { width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid #2a2a2a; background: linear-gradient(180deg,#ef4444,#b91c1c); color: white; font-weight: 600; font-size: 14px; cursor: pointer; margin-top: 12px; }
+  button:hover { filter: brightness(1.1); }
+  button[disabled] { opacity: .4; cursor: not-allowed; }
+  .secondary { background: transparent; border: 1px solid #27272a; color: #a1a1aa; }
+  .warning { background: #2a1d1d; border: 1px solid #5a2222; color: #fda4a4; padding: 10px 12px; border-radius: 8px; font-size: 12px; margin: 12px 0; }
+  .ok { color: #4ade80; }
+  .footer { font-size: 11px; color: #52525b; margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Authorize AG3NT to connect to <span class="ok">oni serve</span></h1>
+  <p>Click <strong>Authorize</strong> to send this server's URL and api key back to the AG3NT browser tab that opened this window. Only do this if you started the popup yourself.</p>
+  <div class="row">
+    <span class="label">Server URL</span>
+    <span class="value">${safeUrl}</span>
+  </div>
+  <div class="row">
+    <span class="label">Requesting AG3NT origin</span>
+    <span class="value">${safeOrigin}</span>
+  </div>
+  <div class="row">
+    <span class="label">API key source</span>
+    <span class="value">${sourceNote}</span>
+  </div>
+  ${blocked ? `<div class="warning" id="blocked">${escapeHtml(blockedMessage)}</div>` : ""}
+  <button id="authorize" ${blocked ? "disabled" : ""}>Authorize this AG3NT instance</button>
+  <button id="cancel" class="secondary">Cancel</button>
+  <div class="footer">Closing this window without authorizing keeps the api key on this machine.</div>
+</div>
+<script>
+(function () {
+  var ORIGIN = ${safeOriginForJs};
+  var URL_VALUE = ${safeUrlForCopy};
+  var KEY_VALUE = ${safeKeyForCopy};
+  var BLOCKED = ${blocked ? "true" : "false"};
+
+  var authorize = document.getElementById("authorize");
+  var cancel = document.getElementById("cancel");
+
+  if (cancel) {
+    cancel.addEventListener("click", function () {
+      try { if (window.opener) window.opener.postMessage({ type: "oni-connect-cancelled" }, ORIGIN || "*"); } catch (e) { /* noop */ }
+      window.close();
+    });
+  }
+
+  if (authorize && !BLOCKED) {
+    authorize.addEventListener("click", function () {
+      authorize.disabled = true;
+      try {
+        if (window.opener) {
+          window.opener.postMessage({
+            type: "oni-connect-result",
+            url: URL_VALUE,
+            apiKey: KEY_VALUE,
+          }, ORIGIN);
+        }
+      } catch (e) {
+        /* noop */
+      }
+      setTimeout(function () { window.close(); }, 50);
+    });
+  }
+})();
+</script>
+</body>
+</html>
+`;
+}
+
+interface CreateConnectRouteOptions {
+  getApiKey(): string;
+  getApiKeySource(): "explicit" | "env" | "generated";
+  getServerUrl(): string;
+}
+
+function createConnectRoute(options: CreateConnectRouteOptions): (ctx: HttpPreAuthRouteContext) => boolean {
+  return (ctx) => {
+    if (ctx.method !== "GET" || ctx.pathname !== "/v1/connect") return false;
+    if (!isLoopbackRemote(ctx.req.socket.remoteAddress)) {
+      ctx.res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+      ctx.res.end("oni serve /v1/connect is only available to localhost requests.");
+      return true;
+    }
+    const origin = ctx.searchParams.get("origin");
+    const trimmedOrigin = origin?.trim() || null;
+    const originAllowed = trimmedOrigin ? isAllowedConnectOrigin(trimmedOrigin) : false;
+    const html = renderConnectPage({
+      serverUrl: options.getServerUrl(),
+      apiKey: options.getApiKey(),
+      apiKeySource: options.getApiKeySource(),
+      origin: trimmedOrigin,
+      originAllowed,
+    });
+    ctx.res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    });
+    ctx.res.end(html);
+    return true;
+  };
+}
+
 function resolveRuntimeCwd(baseCwd: string, requestedCwd: string | undefined): string {
   const base = resolve(baseCwd);
   const requested = requestedCwd?.trim();
@@ -557,6 +734,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     : envApiKey ? "env"
     : "generated";
   const apiKey = explicitApiKey || envApiKey || randomLocalApiKey();
+  let resolvedServerUrl = `http://${options.host ?? "127.0.0.1"}:${options.port ?? 8787}`;
   const server = createHttpServer<LocalHttpRuntime>({
     runtimeFactory,
     pool,
@@ -565,8 +743,14 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     ownershipStore: store.ownershipStore(),
     storageHealth,
     extraRoutes: createAg3ntRoutes(cwd),
+    preAuthRoutes: createConnectRoute({
+      getApiKey: () => apiKey,
+      getApiKeySource: () => apiKeySource,
+      getServerUrl: () => resolvedServerUrl,
+    }),
   });
   const bound = await server.start(options.port ?? 8787, options.host ?? "127.0.0.1");
+  resolvedServerUrl = `http://${bound.host}:${bound.port}`;
 
   return {
     server,

@@ -792,6 +792,66 @@ function App() {
     if (Object.keys(patch).length > 0) updateBackendConfig(patch);
   };
 
+  const [connectStatus, setConnectStatus] = React.useState({ kind: "idle", message: "" });
+
+  const startConnectFlow = React.useCallback(() => {
+    const candidateUrl = (backendConfig.serverUrl || "").trim().replace(/\/+$/, "");
+    if (!candidateUrl) {
+      setConnectStatus({ kind: "error", message: "Set the Oni server URL first (default http://127.0.0.1:8787)." });
+      return;
+    }
+    let candidateOrigin;
+    try {
+      candidateOrigin = new URL(candidateUrl).origin;
+    } catch {
+      setConnectStatus({ kind: "error", message: "Server URL is not a valid URL." });
+      return;
+    }
+    setConnectStatus({ kind: "pending", message: "Authorize this AG3NT instance in the popup window." });
+
+    const handshakeUrl = `${candidateUrl}/v1/connect?origin=${encodeURIComponent(window.location.origin)}`;
+    const popup = window.open(handshakeUrl, "oni-connect", "width=520,height=620");
+    if (!popup) {
+      setConnectStatus({ kind: "error", message: "Popup was blocked. Allow popups for this page or paste the connection details manually." });
+      return;
+    }
+
+    let resolved = false;
+    const onMessage = (event) => {
+      if (event.origin !== candidateOrigin) return;
+      const data = event.data;
+      if (!data || typeof data !== "object") return;
+      if (data.type === "oni-connect-result") {
+        if (typeof data.url === "string" && typeof data.apiKey === "string" && data.apiKey.length >= 8) {
+          updateBackendConfig({ serverUrl: data.url, apiKey: data.apiKey });
+          setConnectStatus({ kind: "ok", message: "Connected. Connection details have been filled in below." });
+          resolved = true;
+        } else {
+          setConnectStatus({ kind: "error", message: "Handshake response was malformed." });
+        }
+        cleanup();
+      } else if (data.type === "oni-connect-cancelled") {
+        setConnectStatus({ kind: "idle", message: "" });
+        cleanup();
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener("message", onMessage);
+      window.clearInterval(pollHandle);
+    };
+    const pollHandle = window.setInterval(() => {
+      if (popup.closed) {
+        if (!resolved) {
+          setConnectStatus(prev => prev.kind === "pending"
+            ? { kind: "idle", message: "Connect window closed before authorizing." }
+            : prev);
+        }
+        cleanup();
+      }
+    }, 400);
+    window.addEventListener("message", onMessage);
+  }, [backendConfig.serverUrl]);
+
   const advancePlanning = (id, patch) => {
     setPlanningSteps(prev => prev.map(s => s.id === id ? { ...s, ...patch } : s));
   };
@@ -1553,7 +1613,7 @@ function App() {
       )}
 
       {tweaksOpen && (
-        <div className="fixed bottom-4 right-4 w-80 bg-ink-800 border border-ink-500 rounded-xl shadow-panel p-4 z-50 text-zinc-200">
+        <div className="fixed bottom-4 right-4 w-80 max-h-[90vh] overflow-y-auto nice-scroll bg-ink-800 border border-ink-500 rounded-xl shadow-panel p-4 z-50 text-zinc-200">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
               <I.Settings size={14} className="text-accent" />
@@ -1563,8 +1623,36 @@ function App() {
           </div>
 
           <div className="space-y-3">
+            <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+              <div className="text-[12px] text-emerald-200 font-semibold mb-1">Connect to local oni serve</div>
+              <div className="text-[11px] text-emerald-200/80 mb-2 leading-snug">
+                One click — opens an authorization page from your local <code className="text-[10px]">oni serve</code> and fills in the URL + key automatically.
+              </div>
+              <button
+                type="button"
+                onClick={startConnectFlow}
+                data-testid="connect-local-oni"
+                className="w-full text-[12px] py-2 px-3 rounded-md bg-emerald-500 hover:bg-emerald-400 text-black font-semibold"
+              >
+                Connect to local oni serve
+              </button>
+              {connectStatus.message ? (
+                <div
+                  data-testid="connect-status"
+                  data-status-kind={connectStatus.kind}
+                  className={
+                    "mt-2 text-[11px] " +
+                    (connectStatus.kind === "ok" ? "text-emerald-200"
+                      : connectStatus.kind === "error" ? "text-red-300"
+                      : "text-zinc-300")
+                  }
+                >
+                  {connectStatus.message}
+                </div>
+              ) : null}
+            </div>
             <label className="block">
-              <div className="text-[11px] text-zinc-400 mb-1">Paste oni serve output</div>
+              <div className="text-[11px] text-zinc-400 mb-1">Or paste oni serve output</div>
               <textarea
                 value={connectionPaste}
                 onChange={(e) => importConnectionPaste(e.target.value)}

@@ -127,6 +127,14 @@ export interface HttpServerOpts<R extends HttpServerPromptingRuntime> {
    * while preserving the core auth, CORS, and rate-limit gates here.
    */
   extraRoutes?: (ctx: HttpExtraRouteContext) => boolean | Promise<boolean>;
+  /**
+   * Optional unauthenticated route extension point. Runs before the
+   * api-key gate, so the handler is responsible for any access control
+   * (typically a localhost check). Used by `oni serve` for the
+   * `/v1/connect` consent-screen handshake that AG3NT uses to fetch the
+   * generated api key without copy-paste.
+   */
+  preAuthRoutes?: (ctx: HttpPreAuthRouteContext) => boolean | Promise<boolean>;
 }
 
 export interface HttpExtraRouteContext {
@@ -138,6 +146,14 @@ export interface HttpExtraRouteContext {
   apiKey: string;
   readJsonBody(): Promise<Record<string, unknown> | { tooLarge: true } | null>;
   sendJson(status: number, body: unknown): void;
+}
+
+export interface HttpPreAuthRouteContext {
+  req: IncomingMessage;
+  res: ServerResponse;
+  method: string;
+  pathname: string;
+  searchParams: URLSearchParams;
 }
 
 export interface HttpServerHandle {
@@ -340,6 +356,18 @@ export function createHttpServer<R extends HttpServerPromptingRuntime>(
       res.writeHead(204);
       res.end();
       return;
+    }
+
+    if (opts.preAuthRoutes) {
+      const preParsed = new URL(req.url ?? "/", "http://127.0.0.1");
+      const preHandled = await opts.preAuthRoutes({
+        req,
+        res,
+        method,
+        pathname: preParsed.pathname,
+        searchParams: preParsed.searchParams,
+      });
+      if (preHandled) return;
     }
 
     const apiKey = req.headers["x-api-key"];

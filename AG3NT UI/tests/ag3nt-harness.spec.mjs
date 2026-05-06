@@ -212,6 +212,33 @@ function createFakeOniServer(state) {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/v1/connect") {
+      const origin = url.searchParams.get("origin") || "";
+      const safeOrigin = JSON.stringify(origin);
+      const safeServerUrl = JSON.stringify(`http://127.0.0.1:${state.connectPort}`);
+      const safeApiKey = JSON.stringify(goodApiKey);
+      const blocked = !origin;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><body>
+<button id="authorize" data-testid="connect-page-authorize" ${blocked ? "disabled" : ""}>Authorize</button>
+<button id="cancel" data-testid="connect-page-cancel">Cancel</button>
+<script>
+  var ORIGIN=${safeOrigin}, URL_VALUE=${safeServerUrl}, KEY_VALUE=${safeApiKey};
+  document.getElementById('authorize').addEventListener('click', function () {
+    if (window.opener) {
+      window.opener.postMessage({ type: 'oni-connect-result', url: URL_VALUE, apiKey: KEY_VALUE }, ORIGIN);
+    }
+    setTimeout(function(){ window.close(); }, 30);
+  });
+  document.getElementById('cancel').addEventListener('click', function () {
+    if (window.opener) { window.opener.postMessage({ type: 'oni-connect-cancelled' }, ORIGIN || '*'); }
+    window.close();
+  });
+</script>
+</body></html>`);
+      return;
+    }
+
     if (url.pathname.startsWith("/v1/ag3nt/") && req.headers["x-api-key"] !== goodApiKey) {
       writeJson(res, 401, { error: "bad api key" });
       return;
@@ -421,6 +448,7 @@ function listen(server) {
 async function startHarness() {
   const state = createState();
   const apiServer = await listen(createFakeOniServer(state));
+  state.connectPort = apiServer.port;
   const uiServer = await listen(createStaticServer(state));
   return {
     state,
@@ -518,6 +546,61 @@ test("stored connection settings are opt-in and old keys are ignored", async ({ 
     await expect(page.getByText("Settings", { exact: true })).toBeVisible();
     expect(harness.state.taskAttempts).toHaveLength(0);
     await expect.poll(() => page.evaluate(() => window.localStorage.getItem("ag3nt.oni.connection"))).toBeNull();
+  } finally {
+    await harness.close();
+  }
+});
+
+test("Connect to local oni serve auto-fills the api key from the consent popup", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    // Land in a "no api key configured" state — Send would normally open Settings.
+    await loadUi(page, harness, { apiKey: "" });
+
+    // Trigger the auto-Settings flow the user described: type a prompt, click Send, Settings opens.
+    await sendLandingPrompt(page, "build a small app");
+    await expect(page.getByTestId("connect-local-oni")).toBeVisible();
+
+    const [popup] = await Promise.all([
+      page.waitForEvent("popup"),
+      page.getByTestId("connect-local-oni").click(),
+    ]);
+    await popup.waitForLoadState("domcontentloaded");
+
+    // The popup is served by the fake oni server and authorizes via window.opener.postMessage.
+    await popup.getByTestId("connect-page-authorize").click();
+
+    await expect(page.getByTestId("connect-status")).toHaveAttribute("data-status-kind", "ok");
+
+    // The api-key field reflects the handshake response.
+    const apiKeyInput = page.locator('input[type="password"]');
+    await expect(apiKeyInput).toHaveValue(goodApiKey);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("Connect popup cancel clears the pending status and leaves the api key untouched", async ({ page }) => {
+  const harness = await startHarness();
+  try {
+    await loadUi(page, harness, { apiKey: "" });
+    await sendLandingPrompt(page, "build a small app");
+    await expect(page.getByTestId("connect-local-oni")).toBeVisible();
+
+    const [popup] = await Promise.all([
+      page.waitForEvent("popup"),
+      page.getByTestId("connect-local-oni").click(),
+    ]);
+    await popup.waitForLoadState("domcontentloaded");
+
+    await popup.getByTestId("connect-page-cancel").click();
+    // The popup posts cancelled then closes itself. AG3NT either: receives the message
+    // (status -> idle/empty, element disappears) or detects window.closed (status ->
+    // idle "Connect window closed before authorizing."). Either way it leaves "pending".
+    await expect.poll(() => page.locator('[data-testid="connect-status"][data-status-kind="pending"]').count())
+      .toBe(0);
+    const apiKeyInput = page.locator('input[type="password"]');
+    await expect(apiKeyInput).toHaveValue("");
   } finally {
     await harness.close();
   }

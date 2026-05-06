@@ -18,9 +18,21 @@ npm run build
 node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --provider codex --model codex/default
 ```
 
-The server prints a generated local `x-api-key` on startup. Open
-`AG3NT UI.html` in a browser, open Settings, and paste the `oni serve`
-connection output or copy the server URL and key into the fields.
+The server prints a generated local `x-api-key` on startup. To connect from
+AG3NT, you have two options:
+
+1. **One-click handshake (recommended).** Open `AG3NT UI.html`, type any
+   prompt and hit Send. Settings will open because no key is configured.
+   Click **Connect to local oni serve**. A consent popup is served from
+   `oni serve` itself at `GET /v1/connect`; click **Authorize this AG3NT
+   instance** in that popup and the URL + key are sent back via
+   `postMessage` and filled in for you. The popup only renders for
+   localhost requests and only sends the key when the requesting AG3NT
+   origin is also on localhost.
+
+2. **Manual paste.** Copy the `oni serve` startup output and paste it into
+   the "Or paste oni serve output" textarea, or fill the URL and key
+   fields directly.
 
 ```text
 oni serve listening on http://127.0.0.1:8787
