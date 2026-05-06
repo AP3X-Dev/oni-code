@@ -1,0 +1,75 @@
+{
+  "$schema": "../manifest.schema.json",
+  "id": "local-r1",
+  "name": "Local R1 Static + CLI Smoke",
+  "description": "Phase 0 static release gate plus Phase 1 install/CLI smoke for the local R1 readiness rating.",
+  "targetRating": "R1",
+  "createdFor": "Item #13 of docs/prompts/oni-local-agent-optimizer.md",
+  "phases": [
+    {
+      "id": "phase-0",
+      "name": "Static Release Gate",
+      "description": "Confirm the repo is internally coherent before agent behavior is judged.",
+      "gates": [
+        {
+          "id": "typecheck",
+          "description": "Workspace TypeScript typecheck.",
+          "kind": "command",
+          "command": "npm run typecheck"
+        },
+        {
+          "id": "build",
+          "description": "Workspace build, including AG3NT bundled assets.",
+          "kind": "command",
+          "command": "npm run build"
+        },
+        {
+          "id": "lint",
+          "description": "ESLint across workspace sources and tests.",
+          "kind": "command",
+          "command": "npm run lint"
+        },
+        {
+          "id": "test",
+          "description": "Vitest workspace test suite.",
+          "kind": "command",
+          "command": "npm test"
+        },
+        {
+          "id": "pack-dry-run",
+          "description": "Verify the published @oni.bot/coding-agent tarball includes dist + README without surprises.",
+          "kind": "command",
+          "command": "npm pack --dry-run --workspace @oni.bot/coding-agent"
+        },
+        {
+          "id": "audit-prod",
+          "description": "Production-only audit at moderate severity. Optional because dev audit findings are tracked separately.",
+          "kind": "command",
+          "command": "npm audit --omit=dev --audit-level=moderate",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "phase-1",
+      "name": "Install And CLI Smoke",
+      "description": "Prove the built oni binary responds to baseline CLI flags.",
+      "gates": [
+        {
+          "id": "cli-version",
+          "description": "oni --version prints package version and exits 0.",
+          "kind": "command",
+          "command": "node packages/coding-agent/dist/cli.js --version",
+          "expectStdoutMatches": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+        },
+        {
+          "id": "cli-help",
+          "description": "oni --help prints usage and exits 0.",
+          "kind": "command",
+          "command": "node packages/coding-agent/dist/cli.js --help",
+          "expectStdoutContains": "Usage"
+        }
+      ]
+    }
+  ]
+}

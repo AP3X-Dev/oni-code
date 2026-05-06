@@ -1,0 +1,195 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = join(HERE, "..", "..", "..");
+const RUNNER_PATH = join(REPO_ROOT, "crucible", "runner", "run-crucible.mjs");
+
+// Import the runner via its absolute path. The runner is plain ESM (.mjs) so
+// vitest can resolve it directly with a file:// URL.
+const runnerUrl = new URL(`file://${RUNNER_PATH.replace(/\\/g, "/")}`);
+const runner = await import(runnerUrl.href);
+
+const tempReportRoots: string[] = [];
+
+function makeTempReportDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "crucible-test-"));
+  tempReportRoots.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempReportRoots.length > 0) {
+    const dir = tempReportRoots.pop()!;
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* noop */ }
+  }
+});
+
+describe("crucible runner", () => {
+  it("validates a malformed manifest", () => {
+    expect(() => runner.validateManifest({}, "test")).toThrowError(/missing or empty string field "id"/);
+    expect(() => runner.validateManifest({ id: "x", name: "y", targetRating: "R9", phases: [] }, "test"))
+      .toThrowError(/targetRating/);
+    expect(() => runner.validateManifest({ id: "x", name: "y", targetRating: "R1", phases: [] }, "test"))
+      .toThrowError(/non-empty array/);
+    expect(() => runner.validateManifest({
+      id: "x", name: "y", targetRating: "R1", phases: [{ id: "p", name: "P", gates: [] }],
+    }, "test")).toThrowError(/gates must be a non-empty array/);
+    expect(() => runner.validateManifest({
+      id: "x", name: "y", targetRating: "R1",
+      phases: [{ id: "p", name: "P", gates: [{ id: "g", description: "d", kind: "command", command: "x" }, { id: "g", description: "d", kind: "command", command: "x" }] }],
+    }, "test")).toThrowError(/duplicate gate id/);
+  });
+
+  it("parses CLI arguments and rejects unknown flags", () => {
+    const opts = runner.parseArgs([
+      "manifests/foo.json",
+      "--report-base", "build/reports",
+      "--skip-optional",
+      "--skip-gate", "audit-prod",
+      "--only-phase", "phase-0",
+    ]);
+    expect(opts.manifestPath).toBe("manifests/foo.json");
+    expect(opts.reportBase).toBe("build/reports");
+    expect(opts.skipOptional).toBe(true);
+    expect(opts.skipGateIds.has("audit-prod")).toBe(true);
+    expect(opts.onlyPhaseIds.has("phase-0")).toBe(true);
+
+    expect(() => runner.parseArgs(["--bogus"])).toThrowError(/Unknown flag/);
+    expect(() => runner.parseArgs([])).toThrowError(/Usage:/);
+  });
+
+  it("runs an inline manifest, captures gate results, and writes the report directory", async () => {
+    const reportRoot = makeTempReportDir();
+    const manifest = {
+      id: "test-inline",
+      name: "Inline Test Manifest",
+      targetRating: "R1" as const,
+      phases: [
+        {
+          id: "phase-pass",
+          name: "Passing gates",
+          gates: [
+            {
+              id: "node-version",
+              description: "node prints a semver-shaped version",
+              kind: "command" as const,
+              command: `"${process.execPath}" --version`,
+              expectStdoutMatches: "^v\\d+\\.\\d+\\.\\d+",
+              timeoutMs: 30_000,
+            },
+          ],
+        },
+        {
+          id: "phase-mixed",
+          name: "Mixed gates",
+          gates: [
+            {
+              id: "skipped-by-flag",
+              description: "would pass but skipped",
+              kind: "command" as const,
+              command: `"${process.execPath}" --version`,
+            },
+            {
+              id: "optional-failure",
+              description: "fails but is optional, so does not block the run",
+              kind: "command" as const,
+              command: `"${process.execPath}" -e "process.exit(7)"`,
+              optional: true,
+              timeoutMs: 30_000,
+            },
+            {
+              id: "negative-test",
+              description: "expects a non-zero exit code",
+              kind: "command" as const,
+              command: `"${process.execPath}" -e "process.exit(2)"`,
+              expectExitCode: 2,
+              timeoutMs: 30_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = await runner.runCrucible({
+      manifest,
+      reportBase: reportRoot,
+      repoRoot: REPO_ROOT,
+      skipGateIds: new Set(["skipped-by-flag"]),
+    });
+
+    expect(existsSync(join(result.reportDir, "manifest.json"))).toBe(true);
+    expect(existsSync(join(result.reportDir, "environment.json"))).toBe(true);
+    expect(existsSync(join(result.reportDir, "gate-results.json"))).toBe(true);
+    expect(existsSync(join(result.reportDir, "failures.md"))).toBe(true);
+
+    const env = JSON.parse(readFileSync(join(result.reportDir, "environment.json"), "utf8"));
+    expect(env.nodeVersion).toBe(process.version);
+    expect(typeof env.platform).toBe("string");
+
+    const summary = result.summary;
+    expect(summary.overall).toBe("pass");
+    expect(summary.counts.passed).toBe(2);
+    expect(summary.counts.failedOptional).toBe(1);
+    expect(summary.counts.skipped).toBe(1);
+    expect(summary.counts.failed).toBe(0);
+
+    const nodeGate = summary.gates.find((g: { gateId: string }) => g.gateId === "node-version");
+    expect(nodeGate?.status).toBe("passed");
+    expect(nodeGate?.stdoutTail).toMatch(/^v\d+\.\d+\.\d+/);
+
+    const optionalGate = summary.gates.find((g: { gateId: string }) => g.gateId === "optional-failure");
+    expect(optionalGate?.status).toBe("failed-optional");
+
+    const skippedGate = summary.gates.find((g: { gateId: string }) => g.gateId === "skipped-by-flag");
+    expect(skippedGate?.status).toBe("skipped");
+
+    const negativeGate = summary.gates.find((g: { gateId: string }) => g.gateId === "negative-test");
+    expect(negativeGate?.status).toBe("passed");
+
+    const failuresMd = readFileSync(join(result.reportDir, "failures.md"), "utf8");
+    expect(failuresMd).toContain("Inline Test Manifest");
+    expect(failuresMd).toContain("Overall: **PASS**");
+    expect(failuresMd).toContain("optional-failure");
+  });
+
+  it("marks a required failure as fail and produces a non-empty failures.md", async () => {
+    const reportRoot = makeTempReportDir();
+    const manifest = {
+      id: "test-failing",
+      name: "Failing Test Manifest",
+      targetRating: "R1" as const,
+      phases: [
+        {
+          id: "phase-fail",
+          name: "Failing gate",
+          gates: [
+            {
+              id: "always-fails",
+              description: "intentionally exits non-zero",
+              kind: "command" as const,
+              command: `"${process.execPath}" -e "console.error('boom'); process.exit(3)"`,
+              timeoutMs: 30_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = await runner.runCrucible({
+      manifest,
+      reportBase: reportRoot,
+      repoRoot: REPO_ROOT,
+    });
+
+    expect(result.summary.overall).toBe("fail");
+    expect(result.summary.counts.failed).toBe(1);
+    const failuresMd = readFileSync(join(result.reportDir, "failures.md"), "utf8");
+    expect(failuresMd).toContain("Overall: **FAIL**");
+    expect(failuresMd).toContain("always-fails");
+    expect(failuresMd).toContain("boom");
+  });
+});

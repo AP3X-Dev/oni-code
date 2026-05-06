@@ -14,7 +14,9 @@
     "ag3nt:css": "tailwindcss -c \"AG3NT UI/tailwind.config.cjs\" -i \"AG3NT UI/src/styles.css\" -o \"AG3NT UI/assets/build/ag3nt.css\" --minify",
     "ag3nt:js": "node \"AG3NT UI/scripts/build-js.mjs\"",
     "ag3nt:build": "npm run ag3nt:css && npm run ag3nt:js",
-    "ag3nt:harness": "npm run ag3nt:build && playwright test --config \"AG3NT UI/tests/playwright.config.mjs\""
+    "ag3nt:harness": "npm run ag3nt:build && playwright test --config \"AG3NT UI/tests/playwright.config.mjs\"",
+    "crucible": "node crucible/runner/run-crucible.mjs",
+    "crucible:r1": "node crucible/runner/run-crucible.mjs crucible/manifests/local-r1.json"
   },
   "engines": {
     "node": ">=20.0.0"

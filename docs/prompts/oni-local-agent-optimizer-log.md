@@ -8,9 +8,9 @@
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
-- **Completed:** 12
+- **Completed:** 13
 - **Discovered during optimization:** 0
-- **Next item:** #13 - Implement the first executable crucible harness slices
+- **Next item:** #14 - Update stale docs and release posture
 
 ## Baseline Audit - 2026-05-05
 
@@ -51,7 +51,7 @@
 | 10 | UI Build | Convert AG3NT from CDN/Babel prototype to a bundled frontend | High | DONE |
 | 11 | Preview Security | Harden preview iframe sandbox, origin, and redaction | High | DONE |
 | 12 | UI Quality | Improve responsive and accessibility gates | Medium | DONE |
-| 13 | Crucible | Implement the first executable crucible harness slices | High | TODO |
+| 13 | Crucible | Implement the first executable crucible harness slices | High | DONE |
 | 14 | Docs Drift | Update stale docs and release posture | Medium | TODO |
 | 15 | Live Dogfood | Define and run local dogfood scenarios | Medium | TODO |
 
@@ -71,6 +71,7 @@
 | 10 | Convert AG3NT from CDN/Babel prototype to a bundled frontend | 2026-05-05 | local opt session 10 | this commit | Replaced Tailwind CDN + in-browser Babel with an esbuild JSX transform pipeline (`AG3NT UI/scripts/build-js.mjs`) and Tailwind CLI (`AG3NT UI/tailwind.config.cjs` + `src/styles.css`), wired `npm run ag3nt:css`/`ag3nt:js`/`ag3nt:build` and folded `ag3nt:build` into the root `npm run build`, slimmed `AG3NT UI.html` to load prebuilt `assets/build/*` assets, added a harness regression test that fails if Tailwind CDN or Babel standalone reappears, and updated AG3NT README to document the bundled-asset flow. Full gates and AG3NT harness (12 tests) passed. |
 | 11 | Harden preview iframe sandbox, origin, and redaction | 2026-05-05 | local opt session 11 | this commit | Dropped `allow-same-origin` from the default preview iframe sandbox, added an opt-in "Trust generated app preview" toggle in Settings that re-adds it (with a `sandboxed`/`trusted` chip in the preview chrome), broadened event-log redaction to cover JWTs, AWS `AKIA...` access keys, GitHub `gh[pousr]_...` tokens, and PEM private-key blocks, and added three Playwright harness tests covering the default sandbox attribute, the trusted-toggle opt-in flow, and the new redaction patterns. Full gates and AG3NT harness (15 tests) passed. |
 | 12 | Improve responsive and accessibility gates | 2026-05-05 | local opt session 12 | this commit | Made the workspace shell responsive — sidebar stacks above the main pane on narrow viewports via `flex-col lg:flex-row` and `lg:w-[var(--ag3nt-sidebar-w)]` so the chat and tabs stay reachable from 390px up; the resize handle hides on narrow widths and gained `role="separator"` + `aria-orientation="vertical"` + `aria-label="Resize sidebar"`. Added two Playwright harness tests: an a11y check that confirms accessible names for Send/Settings/Preview/Code/Planning and the resize separator, and a multi-viewport test that loads the calculator at desktop (1440x900), tablet (1024x768), and mobile (390x844), verifies primary controls remain in viewport, asserts side-by-side vs. stacked layout, and writes screenshot artifacts to `AG3NT UI/tests/screenshots/`. Gitignored the screenshot directory. Full gates and AG3NT harness (17 tests) passed. |
+| 13 | Implement the first executable crucible harness slices | 2026-05-05 | local opt session 13 | this commit | Built the crucible scaffolding: `crucible/manifest.schema.json` (JSON Schema 2020-12), `crucible/manifests/local-r1.json` covering Phase 0 (typecheck/build/lint/test/pack-dry-run + optional prod audit) and Phase 1 (cli-version/cli-help) gates, and a zero-dep Node 20+ runner at `crucible/runner/run-crucible.mjs` with manifest validation, env capture, per-gate stdout/stderr capture, exit-code/regex/contains expectations, optional gates, skip-by-id and only-phase filters, and per-run report directories under `crucible-reports/<id>-<iso-stamp>/` (`manifest.json`, `environment.json`, `gate-results.json`, `failures.md`, `logs/<phase>/<gate>.std{out,err}.log`). Added a Vitest end-to-end test for the runner (validation, arg parsing, mixed-status pass run, and a failing run with non-empty failures.md), plus root npm scripts `crucible` and `crucible:r1`, a `crucible/README.md`, and gitignored `crucible-reports/`. Verification: full crucible R1 run (8/8 gates passed in 68.57s) plus `npm run typecheck`, `npm run lint`, `npm test` (188 files, 1431 passed, 1 skipped), `npm run build`. Report artifact: `crucible-reports/local-r1-2026-05-06T01-45-13-179Z/`. |
 
 ## Discovered Items
 
@@ -197,6 +198,18 @@
 - Added `AG3NT UI/tests/screenshots/` to `.gitignore` so generated screenshots stay out of source control while remaining available for review per session.
 - Verification: `npm run ag3nt:harness` (17 tests), `npm run typecheck`, `npm run lint`, `npm run build`, and `npm test` (187 files, 1427 passed, 1 skipped) all passed. Generated artifacts: `desktop-1440x900.png`, `tablet-1024x768.png`, `mobile-390x844.png`.
 - Next: Item #13, implement the first executable crucible harness slices.
+
+### 2026-05-05 - Local Opt Session 13
+
+- Worked Item #13: scaffolded the executable crucible harness for local R1 readiness.
+- Added `crucible/manifest.schema.json` (JSON Schema 2020-12) describing manifests, phases, and gates with shared expectation fields (`expectExitCode`, `expectStdoutContains`, `expectStdoutMatches`, `expectStderrContains`), `optional` gates, env injection, cwd override, and timeouts.
+- Authored `crucible/manifests/local-r1.json` defining Phase 0 (typecheck, build, lint, test, pack-dry-run, optional prod audit) and Phase 1 (`oni --version` semver match, `oni --help` usage assertion) gates.
+- Built `crucible/runner/run-crucible.mjs` — zero-dep Node 20+ ESM runner with named exports for tests (`parseArgs`, `validateManifest`, `loadManifest`, `runCrucible`, `renderFailuresMarkdown`, `buildEnvironment`) and a CLI entry that exits 0 on pass, 1 on required failure, 2 on runner crash. Each run writes `manifest.json`, `environment.json`, `gate-results.json`, `failures.md`, and per-gate `logs/<phase>/<gate>.std{out,err}.log` under `crucible-reports/<id>-<iso-stamp>/`.
+- Runner supports `--report-base`, `--report-dir`, `--skip-optional`, repeatable `--skip-gate <id>` and `--only-phase <id>`, and `--repo-root`. Captures git commit/dirty/branch, OS, Node, npm, and platform metadata into `environment.json`.
+- Added a Vitest test (`packages/coding-agent/test/crucible-runner.test.ts`) that exercises validation errors, argv parsing, an inline mixed-status manifest with passing/skipped/optional-failed/negative-test gates, and a failing manifest that writes a non-empty `failures.md`.
+- Added root npm scripts `crucible` and `crucible:r1`, a `crucible/README.md` walkthrough, and gitignored `crucible-reports/`.
+- Verification: full crucible R1 run from the repo root (`node crucible/runner/run-crucible.mjs crucible/manifests/local-r1.json`) — 8/8 gates passed in 68.57s, report at `crucible-reports/local-r1-2026-05-06T01-45-13-179Z/`. `npm run crucible:r1 -- --only-phase phase-1` also passed (2/2 gates). `npm run typecheck`, `npm run lint`, `npm test` (188 files, 1431 passed, 1 skipped), and `npm run build` all passed.
+- Next: Item #14, update stale docs and release posture.
 
 ## Restart Notes
 

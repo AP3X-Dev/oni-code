@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oni.bot/crucible/manifest.schema.json",
+  "title": "Oni Crucible Manifest",
+  "description": "Declarative description of a single crucible run: which phases to execute, which gates to run inside each phase, and how to judge their outcome.",
+  "type": "object",
+  "required": ["id", "name", "targetRating", "phases"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "targetRating": { "enum": ["R0", "R1", "R2", "R3", "R4"] },
+    "createdFor": { "type": "string", "description": "Free-form note about what this manifest was authored for." },
+    "phases": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/phase" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "phase": {
+      "type": "object",
+      "required": ["id", "name", "gates"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "gates": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/gate" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "gate": {
+      "type": "object",
+      "required": ["id", "description", "kind", "command"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["command"] },
+        "command": { "type": "string", "minLength": 1, "description": "Shell command line. Executed via the system shell so npm/node/.cmd resolution works on Windows." },
+        "cwd": { "type": "string", "description": "Optional working directory relative to the repo root. Defaults to the repo root." },
+        "env": {
+          "type": "object",
+          "description": "Extra environment variables to set for this gate. Merged on top of the runner's environment.",
+          "additionalProperties": { "type": "string" }
+        },
+        "optional": { "type": "boolean", "default": false, "description": "When true, a non-zero exit does not fail the overall crucible run." },
+        "expectExitCode": { "type": "integer", "default": 0, "description": "Required exit code. Set to a different integer when the gate is asserting an error path." },
+        "expectStdoutContains": { "type": "string", "description": "When set, the gate fails unless stdout contains this substring." },
+        "expectStdoutMatches": { "type": "string", "description": "When set, the gate fails unless stdout matches this JavaScript regular expression." },
+        "expectStderrContains": { "type": "string", "description": "When set, the gate fails unless stderr contains this substring." },
+        "timeoutMs": { "type": "integer", "minimum": 1000, "default": 600000 }
+      },
+      "additionalProperties": false
+    }
+  }
+}
