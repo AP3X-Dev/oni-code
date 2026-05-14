@@ -1,6 +1,6 @@
 # @oni.bot/coding-agent
 
-Coding-agent CLI (`oni`) built on `@oni.bot/core` StateGraph. Multi-provider (Anthropic, OpenAI, OpenAI-compatible custom providers, and subscription-backed Codex CLI), session-tree persistence, native subagent/swarm/coordinator orchestration, MCP bridge (stdio + Streamable HTTP), WebSocket transport, permissions + hooks + skills, plan mode, task tracking, auto-retry + auto-compaction.
+Coding-agent CLI (`oni`) built on `@oni.bot/core` StateGraph. Multi-provider (Anthropic, OpenAI, OpenAI-compatible custom providers, and subscription-backed Codex / Claude Code CLIs), session-tree persistence, native subagent/swarm/coordinator orchestration, MCP bridge (stdio + Streamable HTTP), WebSocket transport, permissions + hooks + skills, plan mode, task tracking, auto-retry + auto-compaction.
 
 ## Status
 
@@ -30,15 +30,16 @@ node packages/coding-agent/dist/cli.js --version
 
 ```bash
 node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --provider codex --model codex/default
+node packages/coding-agent/dist/cli.js serve --host 127.0.0.1 --port 8787 --provider claude-code --model claude-code/default
 ```
 
 `oni serve` prints the generated local `x-api-key` on startup. Pass
 `--api-key <key>` or set `ONI_HTTP_API_KEY` only when you need a repeatable
 local key.
 
-The `codex` provider does not require an OpenAI API key. It shells out to the
-installed `codex exec` command, so ChatGPT subscription auth stays in the local
-Codex login (`codex login status` should report ChatGPT auth).
+The `codex` and `claude-code` providers do not require host API keys. They shell
+out to the installed local CLIs, so subscription auth stays in the local Codex or
+Claude Code login (`codex login status` / `claude auth status`).
 
 ### Print mode (one-shot)
 
@@ -57,7 +58,7 @@ oni --rpc
 
 | Area | What's wired |
 |---|---|
-| LLM routing | `DispatchDriver` — Anthropic, OpenAI, custom providers via `models.json`, and `codex/default` via local `codex exec`; `--model provider/id` or settings-driven defaults |
+| LLM routing | `DispatchDriver` — Anthropic, OpenAI, custom providers via `models.json`, `codex/default` via local `codex exec`, and `claude-code/default` / `claude-code/sonnet` / `claude-code/opus` via local Claude Code; `--model provider/id` or settings-driven defaults |
 | Graph | Per-turn StateGraph compiled from `src/graph.ts` — llm-call → tool-executor → optional compaction node |
 | Persistence | Append-only SQLite session tree (`session-store.ts`) with `parent_id` lineage; thread rebinds follow active execution |
 | Subagents | `spawn_subagent` / `abort_subagent` / `send_message` / `wait_subagent` / `list_subagents` / `prune_subagent` / `resume_subagent`; sync / async / worktree execution modes |

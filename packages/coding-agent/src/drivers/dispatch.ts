@@ -2,6 +2,7 @@ import type { DriverEvent, DriverRequest, LLMStreamDriver } from "../llm-driver.
 import type { ProviderRegistryEntry, ProviderApiKind } from "../providers.js";
 import { providerRequiresApiKey, resolveConfigValue } from "../providers.js";
 import { AnthropicDriver, type AnthropicClientLike } from "./anthropic.js";
+import { ClaudeCodeDriver } from "./claude-code.js";
 import { CodexExecDriver } from "./codex-exec.js";
 import { OpenAIDriver, type OpenAIClientLike } from "./openai.js";
 import { OpenRouterDriver } from "./openrouter.js";
@@ -146,9 +147,8 @@ function parseModel(
 }
 
 /**
- * Build the right SDK driver for a registry entry. Supports the three API
- * kinds that ship in v1 (`anthropic`, `openai`, `openai-completions`).
- * Respects `entry.baseUrl` for custom endpoints (models.json can point at
+ * Build the right SDK or local CLI driver for a registry entry. Respects
+ * `entry.baseUrl` for custom endpoints (models.json can point at
  * OpenRouter-compatible gateways, self-hosted llama.cpp, etc.).
  */
 export async function buildDriverForEntry(
@@ -182,6 +182,11 @@ export async function buildDriverForEntry(
     }
     case "codex-exec": {
       return new CodexExecDriver({
+        cwd: process.cwd(),
+      });
+    }
+    case "claude-code": {
+      return new ClaudeCodeDriver({
         cwd: process.cwd(),
       });
     }

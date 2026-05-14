@@ -7,6 +7,7 @@
  */
 
 import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export type OniConfig = {
@@ -51,26 +52,82 @@ function defaultConfigRoot(env: NodeJS.ProcessEnv): string {
   return join(homedir(), ".oni", "agent");
 }
 
+export type ReadConfigOptions = {
+  /**
+   * Directory containing a local `.env` file. `false` disables `.env` loading.
+   *
+   * Normal runtime calls load from `process.cwd()`; tests can pass a temp dir
+   * explicitly without mutating the real process environment.
+   */
+  dotEnvCwd?: string | false;
+};
+
+function parseDotEnv(raw: string): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const idx = line.indexOf("=");
+    if (idx <= 0) continue;
+    const name = line.slice(0, idx).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+    let value = line.slice(idx + 1).trim();
+    if (
+      value.length >= 2 &&
+      ((value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'")))
+    ) {
+      value = value.slice(1, -1);
+    }
+    out[name] = value;
+  }
+  return out;
+}
+
+function readDotEnv(cwd: string): NodeJS.ProcessEnv {
+  try {
+    return parseDotEnv(readFileSync(join(cwd, ".env"), "utf8"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw e;
+  }
+}
+
+function mergeDotEnvDefaults(
+  env: NodeJS.ProcessEnv,
+  options: ReadConfigOptions | undefined,
+): NodeJS.ProcessEnv {
+  if (options?.dotEnvCwd === false) return env;
+  const shouldLoadDotEnv = options?.dotEnvCwd !== undefined || env === process.env;
+  if (!shouldLoadDotEnv) return env;
+  const cwd = options?.dotEnvCwd ?? process.cwd();
+  return { ...readDotEnv(cwd), ...env };
+}
+
 /**
  * Read configuration from a ProcessEnv snapshot. Passing `env` explicitly makes
  * this testable without mutating the real `process.env`.
  */
-export function readConfig(env: NodeJS.ProcessEnv = process.env): OniConfig {
+export function readConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  options?: ReadConfigOptions,
+): OniConfig {
+  const mergedEnv = mergeDotEnvDefaults(env, options);
   return {
-    configRoot: defaultConfigRoot(env),
-    offline: parseBool(env["ONI_OFFLINE"]),
-    skipVersionCheck: parseBool(env["ONI_SKIP_VERSION_CHECK"]),
-    packageDir: env["ONI_PACKAGE_DIR"],
-    timing: parseBool(env["ONI_TIMING"]),
-    hardwareCursor: parseBool(env["ONI_HARDWARE_CURSOR"]),
-    clearOnShrink: parseBool(env["ONI_CLEAR_ON_SHRINK"]),
-    devMode: parseBool(env["ONI_DEV"]),
-    editor: env["VISUAL"] ?? env["EDITOR"],
-    httpApiKey: env["ONI_HTTP_API_KEY"],
+    configRoot: defaultConfigRoot(mergedEnv),
+    offline: parseBool(mergedEnv["ONI_OFFLINE"]),
+    skipVersionCheck: parseBool(mergedEnv["ONI_SKIP_VERSION_CHECK"]),
+    packageDir: mergedEnv["ONI_PACKAGE_DIR"],
+    timing: parseBool(mergedEnv["ONI_TIMING"]),
+    hardwareCursor: parseBool(mergedEnv["ONI_HARDWARE_CURSOR"]),
+    clearOnShrink: parseBool(mergedEnv["ONI_CLEAR_ON_SHRINK"]),
+    devMode: parseBool(mergedEnv["ONI_DEV"]),
+    editor: mergedEnv["VISUAL"] ?? mergedEnv["EDITOR"],
+    httpApiKey: mergedEnv["ONI_HTTP_API_KEY"],
     providerKeys: {
-      anthropic: env["ANTHROPIC_API_KEY"],
-      openai: env["OPENAI_API_KEY"],
-      openrouter: env["OPENROUTER_API_KEY"],
+      anthropic: mergedEnv["ANTHROPIC_API_KEY"],
+      openai: mergedEnv["OPENAI_API_KEY"],
+      openrouter: mergedEnv["OPENROUTER_API_KEY"],
     },
   };
 }

@@ -34,6 +34,7 @@ import { DefaultStorageHealth } from "./storage-health.js";
 import type { RpcEvent } from "../modes/rpc.js";
 import type { ThinkingLevel } from "../types.js";
 import type { LLMStreamDriver } from "../llm-driver.js";
+import { ClaudeCodeDriver } from "../drivers/claude-code.js";
 import { CodexExecDriver } from "../drivers/codex-exec.js";
 
 export interface LocalServerOptions {
@@ -501,6 +502,26 @@ function resolveRuntimeCwd(baseCwd: string, requestedCwd: string | undefined): s
   return candidate;
 }
 
+function isLocalCliProvider(provider: string): provider is "codex" | "claude-code" {
+  return provider === "codex" || provider === "claude-code";
+}
+
+function createLocalCliDriver(provider: "codex" | "claude-code", cwd: string): LLMStreamDriver {
+  if (provider === "codex") {
+    return new CodexExecDriver({ cwd, sandbox: "workspace-write" });
+  }
+  return new ClaudeCodeDriver({ cwd });
+}
+
+function defaultServeModel(
+  provider: string,
+  providers: Awaited<ReturnType<typeof loadMergedRegistry>>,
+): string {
+  const entry = providers[provider];
+  const model = entry?.models.find((candidate) => candidate.isAlias)?.id ?? entry?.models[0]?.id ?? "default";
+  return `${provider}/${model}`;
+}
+
 class LocalHttpRuntime implements HttpServerPromptingRuntime {
   constructor(
     private readonly runtime: AgentRuntime,
@@ -542,7 +563,9 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     stdoutIsTTY: Boolean(process.stdout.isTTY),
   };
   const provider = options.provider ?? "codex";
-  const model = options.model ?? "codex/default";
+  const sessionCtx = await loadSessionContext(cwd, configRoot, io);
+  const mergedProviders = await loadMergedRegistry(configRoot);
+  const model = options.model ?? defaultServeModel(provider, mergedProviders);
   const args = parseArgs([
     "--provider",
     provider,
@@ -551,8 +574,6 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     ...(options.thinking ? ["--thinking", options.thinking] : []),
   ]);
 
-  const sessionCtx = await loadSessionContext(cwd, configRoot, io);
-  const mergedProviders = await loadMergedRegistry(configRoot);
   const resolved = options.deps?.driver
     ? { driver: options.deps.driver, defaultProvider: provider }
     : await resolveForStartup(args, configRoot, sessionCtx.settings, mergedProviders, io);
@@ -561,7 +582,8 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   }
 
   const rawDriver = resolved.driver;
-  const wrappedDriver = provider === "codex"
+  const localCliProvider = isLocalCliProvider(provider);
+  const wrappedDriver = localCliProvider
     ? rawDriver
     : withRetry(rawDriver, {
         enabled: sessionCtx.settings.retry.enabled,
@@ -574,7 +596,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     getDriver?: (modelName: string) => LLMStreamDriver;
   };
   const dispatchDriver: { getDriver(modelName: string): LLMStreamDriver } | undefined =
-    provider !== "codex" && typeof maybeDispatch.getDriver === "function"
+    !localCliProvider && typeof maybeDispatch.getDriver === "function"
       ? { getDriver: (modelName) => maybeDispatch.getDriver!(modelName) }
       : undefined;
 
@@ -590,8 +612,8 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   async function runtimeFactory(factoryArgs: HttpRuntimeFactoryArgs): Promise<LocalHttpRuntime> {
     const runtimeCwd = resolveRuntimeCwd(cwd, factoryArgs.cwd);
     await mkdir(runtimeCwd, { recursive: true });
-    const runtimeDriver = provider === "codex" && !options.deps?.driver
-      ? new CodexExecDriver({ cwd: runtimeCwd, sandbox: "workspace-write" })
+    const runtimeDriver = localCliProvider && !options.deps?.driver
+      ? createLocalCliDriver(provider, runtimeCwd)
       : wrappedDriver;
     if (!store.get(factoryArgs.session_id)) {
       store.create({

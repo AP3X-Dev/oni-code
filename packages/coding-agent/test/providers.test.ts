@@ -9,6 +9,7 @@ import {
   flattenRegistry,
   mergeProviderRegistries,
   pickApiKey,
+  providerRequiresApiKey,
   readModelsConfig,
   resolveConfigValue,
 } from "../src/providers.js";
@@ -120,7 +121,7 @@ describe("readModelsConfig", () => {
 describe("mergeProviderRegistries", () => {
   it("returns a copy of built-ins when no user config", () => {
     const r = mergeProviderRegistries();
-    expect(Object.keys(r).sort()).toEqual(["anthropic", "codex", "openai", "openrouter"]);
+    expect(Object.keys(r).sort()).toEqual(["anthropic", "claude-code", "codex", "openai", "openrouter"]);
   });
 
   it("user providers override built-in keys and add new ones", () => {
@@ -141,6 +142,7 @@ describe("flattenRegistry", () => {
     const ids = flat.map((m) => `${m.provider}/${m.id}`);
     expect(ids).toContain("anthropic/claude-opus-4-6");
     expect(ids).toContain("codex/default");
+    expect(ids).toContain("claude-code/default");
     expect(ids).toContain("openai/gpt-4o");
   });
 
@@ -150,6 +152,13 @@ describe("flattenRegistry", () => {
     expect(gpt?.capabilities?.reasoning).toBe(false);
     const opus = flat.find((m) => m.id === "claude-opus-4-6");
     expect(opus?.capabilities?.reasoning).toBe(true);
+  });
+});
+
+describe("providerRequiresApiKey", () => {
+  it("does not require host API keys for subscription-backed local CLI providers", () => {
+    expect(providerRequiresApiKey(BUILTIN_PROVIDERS.codex!)).toBe(false);
+    expect(providerRequiresApiKey(BUILTIN_PROVIDERS["claude-code"]!)).toBe(false);
   });
 });
 

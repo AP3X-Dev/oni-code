@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { homedir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { readConfig } from "../src/config.js";
 
@@ -61,6 +62,33 @@ describe("config.readConfig", () => {
     expect(cfg.providerKeys.anthropic).toBe("sk-ant-xxx");
     expect(cfg.providerKeys.openai).toBe("sk-oai-yyy");
     expect(cfg.providerKeys.openrouter).toBe("or-zzz");
+  });
+
+  it("loads provider keys from .env without overriding explicit env", () => {
+    const dir = mkdtempSync(join(tmpdir(), "oni-config-"));
+    try {
+      writeFileSync(
+        join(dir, ".env"),
+        [
+          "OPENAI_API_KEY=sk-dotenv",
+          "OPENROUTER_API_KEY=or-dotenv",
+          "# ignored comment",
+          "ANTHROPIC_API_KEY='sk-ant-dotenv'",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const cfg = readConfig(
+        { OPENAI_API_KEY: "sk-explicit" },
+        { dotEnvCwd: dir },
+      );
+
+      expect(cfg.providerKeys.openai).toBe("sk-explicit");
+      expect(cfg.providerKeys.openrouter).toBe("or-dotenv");
+      expect(cfg.providerKeys.anthropic).toBe("sk-ant-dotenv");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("exposes packageDir when set", () => {

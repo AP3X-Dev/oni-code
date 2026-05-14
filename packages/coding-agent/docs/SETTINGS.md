@@ -22,7 +22,7 @@ Merge happens in `SettingsManager.load()`. Typed access is via `ctx.settings` wh
 | Field | Type | Default | Consumer | Notes |
 |---|---|---|---|---|
 | `default_thinking_level` | `ThinkingLevel` (`"off" \| "low" \| "medium" \| "high"`) | `"off"` | `bootstrap-session.ts::bootstrapSession` → graph compile | Overridable via CLI `--thinking`. RPC `set_thinking_level` mutates at runtime via ctx thunk. |
-| `default_provider` | `string?` | `undefined` | `bootstrap-session.ts::resolveForStartup` | Provider name (`anthropic`, `openai`, `openrouter`, or a user-registered one). |
+| `default_provider` | `string?` | `undefined` | `bootstrap-session.ts::resolveForStartup` | Provider name (`anthropic`, `openai`, `openrouter`, `codex`, `claude-code`, or a user-registered one). |
 | `default_model` | `string?` | `undefined` | `bootstrap-session.ts::resolveInitialModel` | Model id (may be bare `gpt-4o` or `provider/id`). |
 | `thinking_budgets` | `Record<string, number>?` | `undefined` | `nodes/llm-call.ts` | Per-model thinking token budgets; optional. |
 | `hide_thinking_block` | `boolean` | `false` | `modes/interactive/App.tsx`, output formatters | Whether to render thinking blocks in the TUI. |

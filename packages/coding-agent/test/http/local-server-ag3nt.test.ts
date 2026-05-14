@@ -25,7 +25,11 @@ class CapturingDriver implements LLMStreamDriver {
   }
 }
 
-async function boot(options: { driver?: LLMStreamDriver } = {}): Promise<{ base: string; workspace: string }> {
+async function boot(options: {
+  driver?: LLMStreamDriver;
+  provider?: string;
+  model?: string;
+} = {}): Promise<{ base: string; workspace: string }> {
   root = mkdtempSync(join(tmpdir(), "oni-local-ag3nt-"));
   const configRoot = join(root, "config");
   const workspace = "AG3NT UI/projects";
@@ -41,6 +45,8 @@ async function boot(options: { driver?: LLMStreamDriver } = {}): Promise<{ base:
     host: "127.0.0.1",
     port: 0,
     apiKey: API_KEY,
+    provider: options.provider,
+    model: options.model,
     cwd: root,
     configRoot,
     deps: { cwd: root, configRoot, driver: options.driver ?? new MockDriver([]) },
@@ -163,6 +169,30 @@ describe("oni serve AG3NT project API", () => {
         hasIndex: true,
       }),
     ]);
+  });
+
+  it("defaults the serve model to the selected local CLI provider", async () => {
+    const driver = new CapturingDriver([[
+      { type: "text_delta", text: "ok" },
+      { type: "stop", reason: "end_turn" },
+    ]]);
+    const { base } = await boot({ provider: "claude-code", driver });
+
+    const post = await req(base, "/v1/task", {
+      method: "POST",
+      body: JSON.stringify({
+        session_id: "sess-claude-default-model",
+        text: "smoke",
+      }),
+    });
+
+    expect(post.status).toBe(202);
+    await readSseUntil(
+      base,
+      "sess-claude-default-model",
+      evs => evs.some(e => e.type === "turn_end"),
+    );
+    expect(driver.calls[0]?.model).toBe("claude-code/default");
   });
 
   it("stores and reads per-run project results without stale cross-run selection", async () => {

@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { getProcessEnvSnapshot } from "./config.js";
 import type { ModelRecord } from "./model-resolver.js";
 
-export type ProviderApiKind = "anthropic" | "openai" | "openai-completions" | "codex-exec";
+export type ProviderApiKind =
+  | "anthropic"
+  | "openai"
+  | "openai-completions"
+  | "codex-exec"
+  | "claude-code";
 
 export type ProviderRegistryEntry = {
   api: ProviderApiKind;
@@ -63,10 +68,19 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderRegistryEntry> = {
       { id: "default", contextWindow: 200_000, maxTokens: 100_000, reasoning: true, isAlias: true },
     ],
   },
+  "claude-code": {
+    api: "claude-code",
+    authHeader: false,
+    models: [
+      { id: "default", contextWindow: 1_000_000, maxTokens: 32_000, reasoning: true, isAlias: true },
+      { id: "sonnet", contextWindow: 1_000_000, maxTokens: 32_000, reasoning: true, isAlias: true },
+      { id: "opus", contextWindow: 1_000_000, maxTokens: 32_000, reasoning: true, isAlias: true },
+    ],
+  },
 };
 
 export function providerRequiresApiKey(entry: ProviderRegistryEntry): boolean {
-  return entry.api !== "codex-exec";
+  return entry.api !== "codex-exec" && entry.api !== "claude-code";
 }
 
 /**

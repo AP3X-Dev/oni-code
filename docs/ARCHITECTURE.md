@@ -39,10 +39,11 @@ All four reuse the same `bootstrapSession` factory (v0.2 consolidation). The onl
 **This is the most important architectural boundary to understand for v0.3 planning.** The HTTP server in `src/http/` defaults to single-process. The v0.2 hardening pass (opt(24)–opt(26)) extracted swap-in seams so a v0.3 deploy plugs in Redis / Postgres / NATS impls without touching `createHttpServer`.
 
 For local AG3NT UI use, `oni serve` wraps this embeddable server and defaults
-to the `codex/default` provider. That provider is intentionally server-side:
-the browser only holds an Oni-local API key, while subscription auth remains in
-the installed Codex CLI login used by `codex exec`. AG3NT is a bundled
-frontend (esbuild + Tailwind CLI) that talks to `oni serve` over `fetch` +
+to the `codex/default` provider. It can also run through `claude-code/default`.
+Those CLI-backed providers are intentionally server-side: the browser only
+holds an Oni-local API key, while subscription auth remains in the installed
+Codex or Claude Code CLI login. AG3NT is a bundled frontend (esbuild + Tailwind
+CLI) that talks to `oni serve` over `fetch` +
 `EventSource` — `POST /v1/task`, `GET /v1/session/:id/events`, the typed
 local helpers `GET /v1/ag3nt/projects` + `POST /v1/ag3nt/result`, and a per-run
 `.ag3nt/results/<run-id>.json` handoff. The `plan_then_build` route launches
