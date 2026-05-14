@@ -250,16 +250,80 @@ describe("crucible runner", () => {
     const gate = result.summary.gates.find((g: { gateId: string }) => g.gateId === "small-fixture");
     expect(gate?.kind).toBe("fixture");
     expect(gate?.changedPaths).toEqual(["value.txt"]);
+    expect(gate?.setupChangedPaths).toEqual([]);
+    expect(gate?.postSetupChangedPaths).toEqual(["value.txt"]);
     expect(gate?.artifactDir).toBe("artifacts/phase-fixture/small-fixture");
     expect(gate?.steps?.[0]?.command).toContain("fix-from-template.mjs");
     expect(gate?.steps?.[0]?.command).not.toContain("{{repoRoot}}");
     expect(existsSync(join(result.reportDir, "artifacts", "phase-fixture", "small-fixture", "status.txt"))).toBe(true);
+    expect(existsSync(join(result.reportDir, "artifacts", "phase-fixture", "small-fixture", "setup-status.txt"))).toBe(true);
+    expect(existsSync(join(result.reportDir, "artifacts", "phase-fixture", "small-fixture", "post-setup-changed-paths.txt"))).toBe(true);
     const diff = readFileSync(join(result.reportDir, "artifacts", "phase-fixture", "small-fixture", "diff.patch"), "utf8");
     expect(diff).toContain("-old");
     expect(diff).toContain("+new");
     expect(existsSync(join(result.reportDir, "logs", "phase-fixture", "small-fixture", "scenario-1.stdout.log"))).toBe(true);
     expect(existsSync(join(result.reportDir, "logs", "phase-fixture", "small-fixture", "oracle-1.stdout.log"))).toBe(true);
-  });
+  }, 30_000);
+
+  it("tracks setup dirt separately from post-setup scenario changes", async () => {
+    const root = makeTempReportDir();
+    const fixture = join(root, "fixture");
+    mkdirSync(join(fixture, "scripts"), { recursive: true });
+    writeFileSync(join(fixture, "value.txt"), "old\n");
+    writeFileSync(
+      join(fixture, "scripts", "setup.mjs"),
+      "import { writeFileSync } from 'node:fs';\nwriteFileSync('user-notes.txt', 'user draft\\n');\n",
+    );
+    writeFileSync(
+      join(fixture, "scripts", "fix.mjs"),
+      "import { writeFileSync } from 'node:fs';\nwriteFileSync('value.txt', 'new\\n');\n",
+    );
+    writeFileSync(
+      join(fixture, "scripts", "oracle.mjs"),
+      "import { readFileSync } from 'node:fs';\nif (readFileSync('user-notes.txt', 'utf8') !== 'user draft\\n') process.exit(1);\nif (readFileSync('value.txt', 'utf8') !== 'new\\n') process.exit(1);\n",
+    );
+
+    const manifest = {
+      id: "test-setup-snapshot",
+      name: "Setup Snapshot Test Manifest",
+      targetRating: "R2" as const,
+      phases: [
+        {
+          id: "phase-setup",
+          name: "Setup snapshot gates",
+          gates: [
+            {
+              id: "dirty-preserved",
+              description: "separates setup dirt from scenario changes",
+              kind: "fixture" as const,
+              fixture: "fixture",
+              setupCommands: [`"${process.execPath}" scripts/setup.mjs`],
+              scenarioCommands: [`"${process.execPath}" scripts/fix.mjs`],
+              oracleCommands: [`"${process.execPath}" scripts/oracle.mjs`],
+              expectChangedPaths: ["user-notes.txt", "value.txt"],
+              expectSetupChangedPaths: ["user-notes.txt"],
+              expectPostSetupChangedPaths: ["value.txt"],
+              forbidPostSetupChangedPaths: ["user-notes.txt"],
+              timeoutMs: 30_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = await runner.runCrucible({
+      manifest,
+      reportBase: join(root, "reports"),
+      repoRoot: root,
+    });
+
+    expect(result.summary.overall).toBe("pass");
+    const gate = result.summary.gates.find((g: { gateId: string }) => g.gateId === "dirty-preserved");
+    expect(gate?.setupChangedPaths).toEqual(["user-notes.txt"]);
+    expect(gate?.postSetupChangedPaths).toEqual(["value.txt"]);
+    const postSetup = readFileSync(join(result.reportDir, "artifacts", "phase-setup", "dirty-preserved", "post-setup-changed-paths.txt"), "utf8");
+    expect(postSetup).toBe("value.txt\n");
+  }, 30_000);
 
   it("fails and redacts when fixture output or artifacts contain forbidden text", async () => {
     const root = makeTempReportDir();
@@ -329,5 +393,5 @@ describe("crucible runner", () => {
     expect(readFileSync(join(result.reportDir, "artifacts", "phase-redaction", "leaky-fixture", "leak.txt"), "utf8")).not.toContain(secret);
     expect(readFileSync(join(result.reportDir, "manifest.json"), "utf8")).not.toContain(secret);
     expect(readFileSync(join(result.reportDir, "failures.md"), "utf8")).not.toContain(secret);
-  });
+  }, 30_000);
 });

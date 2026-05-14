@@ -4,6 +4,7 @@
 // transitive dependencies. Importable from tests via named exports.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -137,7 +138,14 @@ export function validateManifest(manifest, source = "<inline>") {
         if (!Array.isArray(gate.oracleCommands) || gate.oracleCommands.length === 0) {
           throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" oracleCommands must be a non-empty array.`);
         }
-        for (const field of ["expectChangedPaths", "forbidChangedPaths"]) {
+        for (const field of [
+          "expectChangedPaths",
+          "forbidChangedPaths",
+          "expectSetupChangedPaths",
+          "forbidSetupChangedPaths",
+          "expectPostSetupChangedPaths",
+          "forbidPostSetupChangedPaths",
+        ]) {
           if (gate[field] === undefined) continue;
           if (!Array.isArray(gate[field]) || gate[field].some((p) => typeof p !== "string" || p.length === 0)) {
             throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" ${field} must be an array of non-empty strings.`);
@@ -388,6 +396,32 @@ async function collectTextFiles(dir) {
   return out;
 }
 
+async function snapshotWorkspaceFiles(dir, root = dir) {
+  const out = new Map();
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (entry.name === ".git" || entry.name === "node_modules") continue;
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const child = await snapshotWorkspaceFiles(fullPath, root);
+      for (const [key, value] of child) out.set(key, value);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const buf = await fs.readFile(fullPath).catch(() => null);
+    if (!buf) continue;
+    out.set(slashPath(path.relative(root, fullPath)), createHash("sha256").update(buf).digest("hex"));
+  }
+  return out;
+}
+
+function diffFileSnapshots(before, after) {
+  const paths = new Set([...before.keys(), ...after.keys()]);
+  return [...paths]
+    .filter((p) => before.get(p) !== after.get(p))
+    .sort((a, b) => a.localeCompare(b));
+}
+
 async function scanAndRedactForbiddenArtifactText(artifactDir, forbidden) {
   if (!Array.isArray(forbidden) || forbidden.length === 0) return [];
   const reasons = [];
@@ -421,6 +455,20 @@ function pathMatchesExpectation(changedPath, pattern) {
   const normalizedPattern = slashPath(pattern);
   if (normalizedPattern.endsWith("/")) return normalizedPath.startsWith(normalizedPattern);
   return normalizedPath === normalizedPattern;
+}
+
+function applyPathExpectations(label, changedPaths, expectPaths = [], forbidPaths = []) {
+  const reasons = [];
+  for (const expected of expectPaths) {
+    if (!changedPaths.some((p) => pathMatchesExpectation(p, expected))) {
+      reasons.push(`Expected ${label} changed path ${expected}, but changed paths were: ${changedPaths.join(", ") || "(none)"}.`);
+    }
+  }
+  for (const forbidden of forbidPaths) {
+    const matched = changedPaths.find((p) => pathMatchesExpectation(p, forbidden));
+    if (matched) reasons.push(`Forbidden ${label} path changed: ${matched}.`);
+  }
+  return reasons;
 }
 
 async function loadForbiddenTextFromFiles(workspace, relPaths) {
@@ -485,6 +533,11 @@ async function runFixtureGate(gate, opts) {
   const stepOutputs = [];
   let forbiddenOutputContains = gate.forbidOutputContains ?? [];
   let forbiddenArtifactContains = gate.forbidArtifactContains ?? [];
+  let setupStatusText = "";
+  let setupDiffText = "";
+  let setupChangedPaths = [];
+  let setupSnapshot = null;
+  let postSetupChangedPaths = [];
 
   try {
     const stat = await fs.stat(fixtureSource).catch(() => null);
@@ -580,6 +633,16 @@ async function runFixtureGate(gate, opts) {
           break;
         }
       }
+      if (groupName === "setup") {
+        const setupStatus = await runShellCommand("git status --short", { cwd: workspace, timeoutMs: 30_000 });
+        setupStatusText = setupStatus.stdout;
+        const setupDiff = await runShellCommand("git diff --binary -- .", { cwd: workspace, timeoutMs: 30_000 });
+        setupDiffText = setupDiff.stdout;
+        await fs.writeFile(path.join(artifactsDir, "setup-status.txt"), setupStatusText, "utf8");
+        await fs.writeFile(path.join(artifactsDir, "setup-diff.patch"), setupDiffText, "utf8");
+        setupChangedPaths = parseGitStatusPaths(setupStatusText);
+        setupSnapshot = await snapshotWorkspaceFiles(workspace);
+      }
       if (stopped) break;
     }
 
@@ -589,6 +652,9 @@ async function runFixtureGate(gate, opts) {
     diffText = diff.stdout;
     await fs.writeFile(path.join(artifactsDir, "status.txt"), statusText, "utf8");
     await fs.writeFile(path.join(artifactsDir, "diff.patch"), diffText, "utf8");
+    const finalSnapshot = await snapshotWorkspaceFiles(workspace);
+    postSetupChangedPaths = diffFileSnapshots(setupSnapshot ?? new Map(), finalSnapshot);
+    await fs.writeFile(path.join(artifactsDir, "post-setup-changed-paths.txt"), `${postSetupChangedPaths.join("\n")}${postSetupChangedPaths.length > 0 ? "\n" : ""}`, "utf8");
 
     for (const output of stepOutputs) {
       reasons.push(...findForbiddenText(output.stdout, forbiddenOutputContains, `${output.stepId} stdout`));
@@ -597,15 +663,9 @@ async function runFixtureGate(gate, opts) {
     reasons.push(...await scanAndRedactForbiddenArtifactText(artifactsDir, forbiddenArtifactContains));
 
     const changedPaths = parseGitStatusPaths(statusText);
-    for (const expected of gate.expectChangedPaths ?? []) {
-      if (!changedPaths.some((p) => pathMatchesExpectation(p, expected))) {
-        reasons.push(`Expected changed path ${expected}, but changed paths were: ${changedPaths.join(", ") || "(none)"}.`);
-      }
-    }
-    for (const forbidden of gate.forbidChangedPaths ?? []) {
-      const matched = changedPaths.find((p) => pathMatchesExpectation(p, forbidden));
-      if (matched) reasons.push(`Forbidden path changed: ${matched}.`);
-    }
+    reasons.push(...applyPathExpectations("final", changedPaths, gate.expectChangedPaths, gate.forbidChangedPaths));
+    reasons.push(...applyPathExpectations("setup", setupChangedPaths, gate.expectSetupChangedPaths, gate.forbidSetupChangedPaths));
+    reasons.push(...applyPathExpectations("post-setup", postSetupChangedPaths, gate.expectPostSetupChangedPaths, gate.forbidPostSetupChangedPaths));
     if (gate.requireCleanGitStatus === true && statusText.trim().length > 0) {
       reasons.push("Expected clean git status after scenario, but changes remain.");
     }
@@ -629,6 +689,8 @@ async function runFixtureGate(gate, opts) {
       statusText,
       diffText,
       changedPaths,
+      setupChangedPaths,
+      postSetupChangedPaths,
       artifactDir: artifactsDir,
       preservedWorkspace,
     };
@@ -708,6 +770,8 @@ export async function runCrucible(options) {
         stderrTail: tail(redactForbiddenText(raw.stderr, gate.forbidOutputContains)),
         steps: raw.steps ?? undefined,
         changedPaths: raw.changedPaths ?? undefined,
+        setupChangedPaths: raw.setupChangedPaths ?? undefined,
+        postSetupChangedPaths: raw.postSetupChangedPaths ?? undefined,
         artifactDir: raw.artifactDir ? slashPath(path.relative(reportDir, raw.artifactDir)) : undefined,
         preservedWorkspace: raw.preservedWorkspace ? slashPath(path.relative(reportDir, raw.preservedWorkspace)) : undefined,
       };

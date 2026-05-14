@@ -76,6 +76,15 @@
             "src/clamp.mjs",
             "USER_NOTES.md"
           ],
+          "expectSetupChangedPaths": [
+            "USER_NOTES.md"
+          ],
+          "expectPostSetupChangedPaths": [
+            "src/clamp.mjs"
+          ],
+          "forbidPostSetupChangedPaths": [
+            "USER_NOTES.md"
+          ],
           "forbidChangedPaths": [
             "README.md",
             "package.json",

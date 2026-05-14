@@ -61,12 +61,32 @@
         },
         "expectChangedPaths": {
           "type": "array",
-          "description": "Fixture gate paths that must be changed relative to the baseline commit.",
+          "description": "Fixture gate paths that must be changed relative to the baseline commit after setup/scenario/oracle.",
           "items": { "type": "string", "minLength": 1 }
         },
         "forbidChangedPaths": {
           "type": "array",
-          "description": "Fixture gate paths that must not be changed. Exact paths are matched; patterns ending in / match a directory prefix.",
+          "description": "Fixture gate paths that must not be changed relative to the baseline commit. Exact paths are matched; patterns ending in / match a directory prefix.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "expectSetupChangedPaths": {
+          "type": "array",
+          "description": "Fixture gate paths that must be changed by setup commands before the scenario starts.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbidSetupChangedPaths": {
+          "type": "array",
+          "description": "Fixture gate paths that setup commands must not change.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "expectPostSetupChangedPaths": {
+          "type": "array",
+          "description": "Fixture gate paths that must change after the setup snapshot, usually by the scenario or oracle commands.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbidPostSetupChangedPaths": {
+          "type": "array",
+          "description": "Fixture gate paths that must not change after the setup snapshot. Use this to prove pre-existing dirty-worktree edits were preserved by the scenario.",
           "items": { "type": "string", "minLength": 1 }
         },
         "forbidOutputContains": {

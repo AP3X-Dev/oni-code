@@ -110,12 +110,17 @@ leak checks. For secret fixtures, prefer `forbidTextFromFiles`; the manifest
 then records only the protected file path while the runner loads and redacts
 the file contents from logs, summaries, and report artifacts.
 Reports include per-step logs under `logs/<phase>/<gate>/` and artifacts under
-`artifacts/<phase>/<gate>/`. Use `preserveWorkspace: true` only when a failing
-scenario needs a full final workspace copy.
+`artifacts/<phase>/<gate>/`. The runner also writes `setup-status.txt`,
+`setup-diff.patch`, and `post-setup-changed-paths.txt`; use
+`expectPostSetupChangedPaths` / `forbidPostSetupChangedPaths` to prove the
+scenario changed only the intended files after any setup-created dirty-worktree
+state. Use `preserveWorkspace: true` only when a failing scenario needs a full
+final workspace copy.
 
 The R2 foundation manifest intentionally includes a direct repair script,
 `golden-small-ts-lib-oni-scripted`, a dirty-worktree variant, and a secret-guard
 variant. The scripted Oni gates drive the SDK with a deterministic `MockDriver`,
 verify that the real `read_file` -> `edit_file` loop can repair the fixture,
-preserve a simulated pre-existing user edit, prevent protected fixture text from
-appearing in reports, and write observed agent events to `oni-events.jsonl`.
+preserve a simulated pre-existing user edit through post-setup path checks,
+prevent protected fixture text from appearing in reports, and write observed
+agent events to `oni-events.jsonl`.

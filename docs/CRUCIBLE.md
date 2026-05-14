@@ -166,8 +166,8 @@ Current executable slice:
   gate that exercises the real `read_file` -> `edit_file` tool loop through
   `createAgentSession()` with a deterministic `MockDriver`, plus a dirty
   worktree variant that simulates a pre-existing user edit and verifies it is
-  preserved, and a secret-guard variant that scans/redacts protected fixture
-  text from logs and report artifacts.
+  preserved using post-setup changed-path checks, and a secret-guard variant
+  that scans/redacts protected fixture text from logs and report artifacts.
 - Each fixture run captures `git status`, a binary diff, per-step logs, and
   Oni event JSONL artifacts under `crucible-reports/`.
 
@@ -522,7 +522,9 @@ The first R2 foundation slice is also live:
   git baseline, run setup/scenario/oracle commands, and capture `git status`
   plus a binary diff into the report artifacts. Fixture gates can also load
   protected strings from fixture files and fail/redact if those strings appear
-  in stdout, stderr, or report artifacts.
+  in stdout, stderr, or report artifacts. Setup snapshots record
+  `setupChangedPaths` separately from `postSetupChangedPaths`, so dirty-worktree
+  scenarios can prove the agent changed only intended files after setup.
 - `crucible/fixtures/golden/small-ts-lib/` is the first deterministic golden
   fixture. It contains a failing clamp implementation, a test oracle, and a
   scripted repair command that proves the fixture/oracle path.
@@ -530,8 +532,8 @@ The first R2 foundation slice is also live:
   `npm run crucible:r2:foundation` execute both the direct repair gate and a
   scripted Oni SDK gate that drives the real `read_file` -> `edit_file` loop
   through `createAgentSession()` with a deterministic `MockDriver`, including
-  dirty-worktree preservation and secret-guard variants. This proves the R2
-  harness substrate, but it is not a full R2 promotion run; live
+  dirty-worktree preservation with post-setup path checks and secret-guard
+  variants. This proves the R2 harness substrate, but it is not a full R2 promotion run; live
   provider-backed golden tasks still need to supplement the deterministic
   driver.
 

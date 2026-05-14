@@ -32,7 +32,7 @@ The strategic goal remains broader than a Codex or Claude wrapper: Oni should ke
 - `npm test` passes: 188 test files, 1431 tests, 1 skipped.
 - `npm run ag3nt:harness` passes: 17 Playwright scenarios driving the bundled UI against a fake Oni backend.
 - `npm run crucible:r1` (from the repo root) passes: 8/8 R1 gates in roughly a minute.
-- `npm run crucible:r2:foundation` passes: deterministic G01 fixture repair, scripted Oni SDK `read_file` -> `edit_file`, dirty-worktree preservation, and protected-text leak guard gates.
+- `npm run crucible:r2:foundation` passes: deterministic G01 fixture repair, scripted Oni SDK `read_file` -> `edit_file`, dirty-worktree preservation with post-setup path checks, and protected-text leak guard gates.
 - Live `oni serve` provider smokes pass for both Codex (`codex/default`) and Claude Code (`claude-code/default`); full browser dogfood is still pending.
 - The current branch for this pass is `opt/oni-local-agent-productionization`.
 - The worktree may still carry in-progress AG3NT/local-agent edits between sessions. Do not revert unrelated changes.
@@ -46,7 +46,7 @@ The strategic goal remains broader than a Codex or Claude wrapper: Oni should ke
 | Codex relationship | There was ambiguity whether Oni was "just Codex under the hood." | Oni owns HTTP/session/SSE/file/preview and the `plan_then_build` route launches separate planner / implementer / reviewer / tester Oni sessions, each with a Codex subprocess. Merge policy enforces file ownership and reviewer/tester veto before final preview. | Done — `AG3NT UI/app.jsx` orchestrator + harness coverage. |
 | Claude Code relationship | Earlier local-agent docs were Codex-only. | Claude Code is now another subscription-backed provider route under Oni rather than a separate product path. The harness still owns orchestration, state, and transport. | Done for provider plumbing and live smoke; full AG3NT browser dogfood remains pending. |
 | UI production posture | Static HTML with Tailwind CDN + in-browser Babel + iframe sandbox warning. | Bundled `AG3NT UI/assets/build/` with esbuild + Tailwind CLI; iframe defaults to `allow-scripts allow-forms allow-modals allow-popups` with an opt-in trusted toggle for `allow-same-origin`; event log redactor masks API keys, GitHub/AWS tokens, JWTs, and PEM blocks. | Done — harness regression tests for each invariant. |
-| Crucible posture | "Documented only — no runner." | Phase 0 + Phase 1 of the local R1 manifest are executable, and the R2 foundation manifest now runs deterministic fixture/oracle gates including scripted Oni SDK golden edits, dirty-worktree preservation, and protected-text leak guards. | Done — `npm run crucible:r1`, `npm run crucible:r2:foundation`, and `crucible/README.md`. |
+| Crucible posture | "Documented only — no runner." | Phase 0 + Phase 1 of the local R1 manifest are executable, and the R2 foundation manifest now runs deterministic fixture/oracle gates including scripted Oni SDK golden edits, dirty-worktree preservation with setup snapshots, and protected-text leak guards. | Done — `npm run crucible:r1`, `npm run crucible:r2:foundation`, and `crucible/README.md`. |
 
 ## Completion Matrix
 
@@ -66,4 +66,4 @@ The strategic goal remains broader than a Codex or Claude wrapper: Oni should ke
 | Multi-worker merge policy | Implemented and tested | Per-worker file ownership, reviewer/tester veto, harness coverage for happy path, reviewer rejection, and ownership conflict. |
 | Preview iframe sandbox + redaction | Hardened | Default sandbox drops `allow-same-origin`, opt-in trusted toggle, expanded redactor (JWT/AKIA/`gh*_`/PEM), harness coverage. |
 | Responsive layout + a11y gates | Implemented | `flex-col lg:flex-row` workspace shell, accessible-name harness assertions, multi-viewport screenshot artifacts under `AG3NT UI/tests/screenshots/`. |
-| Crucible harness | R1 executable plus R2 foundation | `crucible/manifest.schema.json`, `crucible/manifests/local-r1.json`, `crucible/manifests/local-r2-foundation.json`, fixture/oracle gates, scripted Oni SDK golden edit, dirty-worktree preservation gate, protected-text leak guard, and Vitest coverage in `packages/coding-agent/test/crucible-runner.test.ts`. |
+| Crucible harness | R1 executable plus R2 foundation | `crucible/manifest.schema.json`, `crucible/manifests/local-r1.json`, `crucible/manifests/local-r2-foundation.json`, fixture/oracle gates, scripted Oni SDK golden edit, setup/post-setup changed-path tracking, protected-text leak guard, and Vitest coverage in `packages/coding-agent/test/crucible-runner.test.ts`. |
