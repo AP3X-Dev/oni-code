@@ -36,13 +36,64 @@
     },
     "gate": {
       "type": "object",
-      "required": ["id", "description", "kind", "command"],
+      "required": ["id", "description", "kind"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "description": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["command"] },
+        "kind": { "enum": ["command", "fixture"] },
         "command": { "type": "string", "minLength": 1, "description": "Shell command line. Executed via the system shell so npm/node/.cmd resolution works on Windows." },
         "cwd": { "type": "string", "description": "Optional working directory relative to the repo root. Defaults to the repo root." },
+        "fixture": { "type": "string", "minLength": 1, "description": "Fixture directory relative to the repo root. Used by fixture gates." },
+        "setupCommands": {
+          "type": "array",
+          "description": "Fixture gate commands run after copying the fixture and before the scenario. Supports {{repoRoot}}, {{workspace}}, {{reportDir}}, and {{artifactDir}} template variables.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "scenarioCommands": {
+          "type": "array",
+          "description": "Fixture gate commands that exercise the system under test. For live runs, this is where the agent invocation belongs. Supports {{repoRoot}}, {{workspace}}, {{reportDir}}, and {{artifactDir}} template variables.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "oracleCommands": {
+          "type": "array",
+          "description": "Fixture gate commands that judge the result. Required for fixture gates. Supports {{repoRoot}}, {{workspace}}, {{reportDir}}, and {{artifactDir}} template variables.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "expectChangedPaths": {
+          "type": "array",
+          "description": "Fixture gate paths that must be changed relative to the baseline commit.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbidChangedPaths": {
+          "type": "array",
+          "description": "Fixture gate paths that must not be changed. Exact paths are matched; patterns ending in / match a directory prefix.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbidOutputContains": {
+          "type": "array",
+          "description": "Forbidden literal strings that must not appear in command stdout/stderr. Failure messages identify the string index and location without echoing the string.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbidArtifactContains": {
+          "type": "array",
+          "description": "Forbidden literal strings that must not appear in fixture report artifacts such as diffs or scenario event logs. Failure messages identify the string index and artifact path without echoing the string.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbidTextFromFiles": {
+          "type": "array",
+          "description": "Fixture-relative files whose trimmed contents must not appear in fixture stdout/stderr or report artifacts. Use this for secret fixtures so the manifest records only the file path, not the secret value.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "requireCleanGitStatus": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, a fixture gate fails unless the workspace is clean after scenario + oracle commands."
+        },
+        "preserveWorkspace": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, copy the final fixture workspace into the report artifacts directory without its .git directory."
+        },
         "env": {
           "type": "object",
           "description": "Extra environment variables to set for this gate. Merged on top of the runner's environment.",
@@ -55,7 +106,17 @@
         "expectStderrContains": { "type": "string", "description": "When set, the gate fails unless stderr contains this substring." },
         "timeoutMs": { "type": "integer", "minimum": 1000, "default": 600000 }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "command" } }, "required": ["kind"] },
+          "then": { "required": ["command"] }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "fixture" } }, "required": ["kind"] },
+          "then": { "required": ["fixture", "oracleCommands"] }
+        }
+      ]
     }
   }
 }

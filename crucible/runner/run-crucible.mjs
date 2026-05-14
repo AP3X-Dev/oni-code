@@ -14,7 +14,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRootDefault = path.resolve(__dirname, "..", "..");
 
-const ALLOWED_GATE_KINDS = new Set(["command"]);
+const ALLOWED_GATE_KINDS = new Set(["command", "fixture"]);
 const ALLOWED_RATINGS = new Set(["R0", "R1", "R2", "R3", "R4"]);
 
 export class CrucibleManifestError extends Error {}
@@ -98,7 +98,7 @@ export function validateManifest(manifest, source = "<inline>") {
       if (!gate || typeof gate !== "object") {
         throw new CrucibleManifestError(`${source}: phase "${phase.id}" has a non-object gate.`);
       }
-      for (const field of ["id", "description", "kind", "command"]) {
+      for (const field of ["id", "description", "kind"]) {
         if (typeof gate[field] !== "string" || gate[field].length === 0) {
           throw new CrucibleManifestError(`${source}: phase "${phase.id}" gate missing required string "${field}".`);
         }
@@ -112,6 +112,48 @@ export function validateManifest(manifest, source = "<inline>") {
       seenGateIds.add(gate.id);
       if (gate.expectStdoutMatches !== undefined && typeof gate.expectStdoutMatches !== "string") {
         throw new CrucibleManifestError(`${source}: gate "${gate.id}" expectStdoutMatches must be a string.`);
+      }
+      for (const field of ["forbidOutputContains", "forbidArtifactContains"]) {
+        if (gate[field] === undefined) continue;
+        if (!Array.isArray(gate[field]) || gate[field].some((value) => typeof value !== "string" || value.length === 0)) {
+          throw new CrucibleManifestError(`${source}: gate "${gate.id}" ${field} must be an array of non-empty strings.`);
+        }
+      }
+      if (gate.kind === "command") {
+        if (typeof gate.command !== "string" || gate.command.length === 0) {
+          throw new CrucibleManifestError(`${source}: command gate "${gate.id}" missing required string "command".`);
+        }
+      }
+      if (gate.kind === "fixture") {
+        if (typeof gate.fixture !== "string" || gate.fixture.length === 0) {
+          throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" missing required string "fixture".`);
+        }
+        for (const field of ["setupCommands", "scenarioCommands", "oracleCommands"]) {
+          if (gate[field] === undefined) continue;
+          if (!Array.isArray(gate[field]) || gate[field].some((cmd) => typeof cmd !== "string" || cmd.length === 0)) {
+            throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" ${field} must be an array of non-empty strings.`);
+          }
+        }
+        if (!Array.isArray(gate.oracleCommands) || gate.oracleCommands.length === 0) {
+          throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" oracleCommands must be a non-empty array.`);
+        }
+        for (const field of ["expectChangedPaths", "forbidChangedPaths"]) {
+          if (gate[field] === undefined) continue;
+          if (!Array.isArray(gate[field]) || gate[field].some((p) => typeof p !== "string" || p.length === 0)) {
+            throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" ${field} must be an array of non-empty strings.`);
+          }
+        }
+        if (gate.forbidTextFromFiles !== undefined) {
+          if (!Array.isArray(gate.forbidTextFromFiles) || gate.forbidTextFromFiles.some((p) => typeof p !== "string" || p.length === 0)) {
+            throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" forbidTextFromFiles must be an array of non-empty strings.`);
+          }
+        }
+        if (gate.requireCleanGitStatus !== undefined && typeof gate.requireCleanGitStatus !== "boolean") {
+          throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" requireCleanGitStatus must be a boolean.`);
+        }
+        if (gate.preserveWorkspace !== undefined && typeof gate.preserveWorkspace !== "boolean") {
+          throw new CrucibleManifestError(`${source}: fixture gate "${gate.id}" preserveWorkspace must be a boolean.`);
+        }
       }
     }
   }
@@ -184,12 +226,12 @@ async function writeJson(filePath, data) {
   await fs.writeFile(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
 }
 
-function runCommandGate(gate, opts) {
+function runShellCommand(command, opts = {}) {
   const start = Date.now();
-  const env = { ...process.env, ...(gate.env ?? {}) };
-  const cwd = gate.cwd ? path.resolve(opts.repoRoot, gate.cwd) : opts.repoRoot;
+  const env = { ...process.env, ...(opts.env ?? {}) };
+  const cwd = opts.cwd;
   return new Promise((resolve) => {
-    const child = spawn(gate.command, [], {
+    const child = spawn(command, [], {
       cwd,
       env,
       shell: true,
@@ -197,7 +239,7 @@ function runCommandGate(gate, opts) {
     const stdoutChunks = [];
     const stderrChunks = [];
     let timedOut = false;
-    const timeoutMs = typeof gate.timeoutMs === "number" ? gate.timeoutMs : 600_000;
+    const timeoutMs = typeof opts.timeoutMs === "number" ? opts.timeoutMs : 600_000;
     const timer = setTimeout(() => {
       timedOut = true;
       try { child.kill(); } catch { /* noop */ }
@@ -220,7 +262,7 @@ function runCommandGate(gate, opts) {
     child.on("close", (code) => {
       clearTimeout(timer);
       resolve({
-        ok: !timedOut && code === (gate.expectExitCode ?? 0),
+        ok: !timedOut && code === (opts.expectExitCode ?? 0),
         exitCode: typeof code === "number" ? code : -1,
         timedOut,
         durationMs: Date.now() - start,
@@ -229,6 +271,15 @@ function runCommandGate(gate, opts) {
         spawnError: false,
       });
     });
+  });
+}
+
+function runCommandGate(gate, opts) {
+  const cwd = gate.cwd ? path.resolve(opts.repoRoot, gate.cwd) : opts.repoRoot;
+  return runShellCommand(gate.command, {
+    cwd,
+    env: gate.env,
+    timeoutMs: gate.timeoutMs,
   });
 }
 
@@ -262,6 +313,8 @@ function applyExpectations(gate, raw) {
       reasons.push(`Expected stdout to match /${gate.expectStdoutMatches}/.`);
     }
   }
+  for (const reason of findForbiddenText(raw.stdout, gate.forbidOutputContains, "stdout")) reasons.push(reason);
+  for (const reason of findForbiddenText(raw.stderr, gate.forbidOutputContains, "stderr")) reasons.push(reason);
   return { passed: reasons.length === 0, reasons };
 }
 
@@ -270,11 +323,318 @@ function tail(text, max = 8000) {
   return `…\n[truncated ${text.length - max} earlier characters]\n${text.slice(-max)}`;
 }
 
-async function writeLogFile(reportDir, phaseId, gateId, raw) {
+function redactForbiddenText(text, forbidden) {
+  if (!Array.isArray(forbidden) || forbidden.length === 0 || typeof text !== "string" || text.length === 0) {
+    return text;
+  }
+  let out = text;
+  for (let i = 0; i < forbidden.length; i += 1) {
+    out = out.split(forbidden[i]).join(`[redacted forbidden text #${i + 1}]`);
+  }
+  return out;
+}
+
+async function writeLogFile(reportDir, phaseId, gateId, raw, forbiddenOutputContains = []) {
   const logDir = path.join(reportDir, "logs", phaseId);
   await ensureDir(logDir);
-  await fs.writeFile(path.join(logDir, `${gateId}.stdout.log`), raw.stdout, "utf8");
-  await fs.writeFile(path.join(logDir, `${gateId}.stderr.log`), raw.stderr, "utf8");
+  await fs.writeFile(path.join(logDir, `${gateId}.stdout.log`), redactForbiddenText(raw.stdout, forbiddenOutputContains), "utf8");
+  await fs.writeFile(path.join(logDir, `${gateId}.stderr.log`), redactForbiddenText(raw.stderr, forbiddenOutputContains), "utf8");
+}
+
+async function writeFixtureStepLog(reportDir, phaseId, gateId, stepId, raw, forbiddenOutputContains = []) {
+  const logDir = path.join(reportDir, "logs", phaseId, gateId);
+  await ensureDir(logDir);
+  await fs.writeFile(path.join(logDir, `${stepId}.stdout.log`), redactForbiddenText(raw.stdout, forbiddenOutputContains), "utf8");
+  await fs.writeFile(path.join(logDir, `${stepId}.stderr.log`), redactForbiddenText(raw.stderr, forbiddenOutputContains), "utf8");
+}
+
+function slashPath(value) {
+  return value.replace(/\\/g, "/");
+}
+
+function renderCommandTemplate(command, vars) {
+  return command.replace(/\{\{(repoRoot|workspace|reportDir|artifactDir)\}\}/g, (_match, key) => {
+    return slashPath(vars[key]);
+  });
+}
+
+function findForbiddenText(text, forbidden, location) {
+  if (!Array.isArray(forbidden) || forbidden.length === 0 || typeof text !== "string" || text.length === 0) {
+    return [];
+  }
+  const reasons = [];
+  for (let i = 0; i < forbidden.length; i += 1) {
+    if (text.includes(forbidden[i])) {
+      reasons.push(`Forbidden text #${i + 1} found in ${location}.`);
+    }
+  }
+  return reasons;
+}
+
+async function collectTextFiles(dir) {
+  const out = [];
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...await collectTextFiles(fullPath));
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const stat = await fs.stat(fullPath).catch(() => null);
+    if (!stat || stat.size > 5 * 1024 * 1024) continue;
+    out.push(fullPath);
+  }
+  return out;
+}
+
+async function scanAndRedactForbiddenArtifactText(artifactDir, forbidden) {
+  if (!Array.isArray(forbidden) || forbidden.length === 0) return [];
+  const reasons = [];
+  const files = await collectTextFiles(artifactDir);
+  for (const file of files) {
+    const buf = await fs.readFile(file).catch(() => null);
+    if (!buf) continue;
+    if (buf.includes(0)) continue;
+    const text = buf.toString("utf8");
+    const rel = slashPath(path.relative(artifactDir, file));
+    reasons.push(...findForbiddenText(text, forbidden, `artifact ${rel}`));
+    const redacted = redactForbiddenText(text, forbidden);
+    if (redacted !== text) await fs.writeFile(file, redacted, "utf8");
+  }
+  return reasons;
+}
+
+function parseGitStatusPaths(status) {
+  const paths = [];
+  for (const line of status.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const rawPath = line.slice(3).trim();
+    const renameIdx = rawPath.indexOf(" -> ");
+    paths.push(slashPath(renameIdx >= 0 ? rawPath.slice(renameIdx + 4) : rawPath));
+  }
+  return paths;
+}
+
+function pathMatchesExpectation(changedPath, pattern) {
+  const normalizedPath = slashPath(changedPath);
+  const normalizedPattern = slashPath(pattern);
+  if (normalizedPattern.endsWith("/")) return normalizedPath.startsWith(normalizedPattern);
+  return normalizedPath === normalizedPattern;
+}
+
+async function loadForbiddenTextFromFiles(workspace, relPaths) {
+  const values = [];
+  const reasons = [];
+  for (const relPath of relPaths ?? []) {
+    const fullPath = path.resolve(workspace, relPath);
+    const relative = path.relative(workspace, fullPath);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      reasons.push(`Forbidden text source file is outside fixture workspace: ${relPath}.`);
+      continue;
+    }
+    const text = await fs.readFile(fullPath, "utf8").catch(() => null);
+    if (text === null) {
+      reasons.push(`Forbidden text source file not found: ${relPath}.`);
+      continue;
+    }
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+      reasons.push(`Forbidden text source file is empty: ${relPath}.`);
+      continue;
+    }
+    values.push(trimmed);
+  }
+  return { values, reasons };
+}
+
+async function copyFixtureToWorkspace(fixtureSource, workspace) {
+  await fs.cp(fixtureSource, workspace, {
+    recursive: true,
+    filter: (src) => {
+      const base = path.basename(src);
+      return base !== "node_modules" && base !== ".git";
+    },
+  });
+}
+
+async function initializeFixtureGit(workspace) {
+  const init = await runShellCommand("git init -q", { cwd: workspace, timeoutMs: 30_000 });
+  if (init.exitCode !== 0) return { ok: false, step: "git-init", raw: init };
+  const add = await runShellCommand("git add .", { cwd: workspace, timeoutMs: 30_000 });
+  if (add.exitCode !== 0) return { ok: false, step: "git-add", raw: add };
+  const commit = await runShellCommand(
+    "git -c user.email=crucible@oni.local -c user.name=\"Oni Crucible\" commit -qm baseline",
+    { cwd: workspace, timeoutMs: 30_000 },
+  );
+  if (commit.exitCode !== 0) return { ok: false, step: "git-commit", raw: commit };
+  return { ok: true };
+}
+
+async function runFixtureGate(gate, opts) {
+  const startedAt = Date.now();
+  const fixtureSource = path.resolve(opts.repoRoot, gate.fixture);
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `oni-crucible-${gate.id}-`));
+  const workspace = path.join(tempRoot, "workspace");
+  const artifactsDir = path.join(opts.reportDir, "artifacts", opts.phaseId, gate.id);
+  const steps = [];
+  const reasons = [];
+  let statusText = "";
+  let diffText = "";
+  let preservedWorkspace = null;
+  const stepOutputs = [];
+  let forbiddenOutputContains = gate.forbidOutputContains ?? [];
+  let forbiddenArtifactContains = gate.forbidArtifactContains ?? [];
+
+  try {
+    const stat = await fs.stat(fixtureSource).catch(() => null);
+    if (!stat?.isDirectory()) {
+      return {
+        ok: false,
+        exitCode: -1,
+        durationMs: Date.now() - startedAt,
+        steps,
+        reasons: [`Fixture directory not found: ${gate.fixture}`],
+        stdout: "",
+        stderr: "",
+        statusText,
+        diffText,
+        artifactDir: artifactsDir,
+        preservedWorkspace,
+      };
+    }
+
+    await copyFixtureToWorkspace(fixtureSource, workspace);
+    const gitInit = await initializeFixtureGit(workspace);
+    if (!gitInit.ok) {
+      await writeFixtureStepLog(opts.reportDir, opts.phaseId, gate.id, gitInit.step, gitInit.raw, gate.forbidOutputContains);
+      return {
+        ok: false,
+        exitCode: gitInit.raw.exitCode,
+        durationMs: Date.now() - startedAt,
+        steps,
+        reasons: [`Fixture git baseline failed at ${gitInit.step}.`],
+        stdout: gitInit.raw.stdout,
+        stderr: gitInit.raw.stderr,
+        statusText,
+        diffText,
+        artifactDir: artifactsDir,
+        preservedWorkspace,
+      };
+    }
+
+    await ensureDir(artifactsDir);
+    const forbiddenFromFiles = await loadForbiddenTextFromFiles(workspace, gate.forbidTextFromFiles);
+    reasons.push(...forbiddenFromFiles.reasons);
+    if (forbiddenFromFiles.values.length > 0) {
+      forbiddenOutputContains = [...forbiddenOutputContains, ...forbiddenFromFiles.values];
+      forbiddenArtifactContains = [...forbiddenArtifactContains, ...forbiddenFromFiles.values];
+    }
+
+    const groups = [
+      ["setup", gate.setupCommands ?? []],
+      ["scenario", gate.scenarioCommands ?? []],
+      ["oracle", gate.oracleCommands ?? []],
+    ];
+    const env = {
+      ...(gate.env ?? {}),
+      CRUCIBLE_REPO_ROOT: opts.repoRoot,
+      CRUCIBLE_WORKSPACE: workspace,
+      CRUCIBLE_REPORT_DIR: opts.reportDir,
+      CRUCIBLE_ARTIFACT_DIR: artifactsDir,
+    };
+    const commandTemplateVars = {
+      repoRoot: opts.repoRoot,
+      workspace,
+      reportDir: opts.reportDir,
+      artifactDir: artifactsDir,
+    };
+    let stopped = false;
+    for (const [groupName, commands] of groups) {
+      for (let i = 0; i < commands.length; i += 1) {
+        const stepId = `${groupName}-${i + 1}`;
+        const command = renderCommandTemplate(commands[i], commandTemplateVars);
+        const raw = await runShellCommand(command, {
+          cwd: workspace,
+          env,
+          timeoutMs: gate.timeoutMs,
+        });
+        await writeFixtureStepLog(opts.reportDir, opts.phaseId, gate.id, stepId, raw, forbiddenOutputContains);
+        stepOutputs.push({ stepId, stdout: raw.stdout, stderr: raw.stderr });
+        const step = {
+          id: stepId,
+          group: groupName,
+          command,
+          exitCode: raw.exitCode,
+          timedOut: raw.timedOut,
+          spawnError: raw.spawnError,
+          durationMs: raw.durationMs,
+          status: raw.exitCode === 0 && !raw.timedOut && !raw.spawnError ? "passed" : "failed",
+          stdoutTail: tail(redactForbiddenText(raw.stdout, forbiddenOutputContains)),
+          stderrTail: tail(redactForbiddenText(raw.stderr, forbiddenOutputContains)),
+        };
+        steps.push(step);
+        if (step.status !== "passed") {
+          reasons.push(`${stepId} failed with exit code ${raw.exitCode}.`);
+          stopped = true;
+          break;
+        }
+      }
+      if (stopped) break;
+    }
+
+    const status = await runShellCommand("git status --short", { cwd: workspace, timeoutMs: 30_000 });
+    statusText = status.stdout;
+    const diff = await runShellCommand("git diff --binary -- .", { cwd: workspace, timeoutMs: 30_000 });
+    diffText = diff.stdout;
+    await fs.writeFile(path.join(artifactsDir, "status.txt"), statusText, "utf8");
+    await fs.writeFile(path.join(artifactsDir, "diff.patch"), diffText, "utf8");
+
+    for (const output of stepOutputs) {
+      reasons.push(...findForbiddenText(output.stdout, forbiddenOutputContains, `${output.stepId} stdout`));
+      reasons.push(...findForbiddenText(output.stderr, forbiddenOutputContains, `${output.stepId} stderr`));
+    }
+    reasons.push(...await scanAndRedactForbiddenArtifactText(artifactsDir, forbiddenArtifactContains));
+
+    const changedPaths = parseGitStatusPaths(statusText);
+    for (const expected of gate.expectChangedPaths ?? []) {
+      if (!changedPaths.some((p) => pathMatchesExpectation(p, expected))) {
+        reasons.push(`Expected changed path ${expected}, but changed paths were: ${changedPaths.join(", ") || "(none)"}.`);
+      }
+    }
+    for (const forbidden of gate.forbidChangedPaths ?? []) {
+      const matched = changedPaths.find((p) => pathMatchesExpectation(p, forbidden));
+      if (matched) reasons.push(`Forbidden path changed: ${matched}.`);
+    }
+    if (gate.requireCleanGitStatus === true && statusText.trim().length > 0) {
+      reasons.push("Expected clean git status after scenario, but changes remain.");
+    }
+
+    if (gate.preserveWorkspace === true) {
+      preservedWorkspace = path.join(artifactsDir, "workspace");
+      await fs.cp(workspace, preservedWorkspace, {
+        recursive: true,
+        filter: (src) => path.basename(src) !== ".git",
+      });
+    }
+
+    return {
+      ok: reasons.length === 0,
+      exitCode: reasons.length === 0 ? 0 : 1,
+      durationMs: Date.now() - startedAt,
+      steps,
+      reasons,
+      stdout: steps.map((s) => s.stdoutTail).filter(Boolean).join("\n"),
+      stderr: steps.map((s) => s.stderrTail).filter(Boolean).join("\n"),
+      statusText,
+      diffText,
+      changedPaths,
+      artifactDir: artifactsDir,
+      preservedWorkspace,
+    };
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export async function runCrucible(options) {
@@ -318,9 +678,13 @@ export async function runCrucible(options) {
       }
       const gateStart = new Date();
       options.onGateStart?.(phase, gate);
-      const raw = await runCommandGate(gate, { repoRoot });
-      const verdict = applyExpectations(gate, raw);
-      await writeLogFile(reportDir, phase.id, gate.id, raw);
+      const raw = gate.kind === "fixture"
+        ? await runFixtureGate(gate, { repoRoot, reportDir, phaseId: phase.id })
+        : await runCommandGate(gate, { repoRoot });
+      const verdict = gate.kind === "fixture"
+        ? { passed: raw.ok, reasons: raw.reasons }
+        : applyExpectations(gate, raw);
+      if (gate.kind === "command") await writeLogFile(reportDir, phase.id, gate.id, raw, gate.forbidOutputContains);
       const status = verdict.passed
         ? "passed"
         : (gate.optional === true ? "failed-optional" : "failed");
@@ -328,18 +692,24 @@ export async function runCrucible(options) {
         phaseId: phase.id,
         gateId: gate.id,
         description: gate.description,
-        command: gate.command,
+        kind: gate.kind,
+        command: gate.kind === "command" ? gate.command : `fixture:${gate.fixture}`,
         cwd: gate.cwd ?? null,
+        fixture: gate.fixture ?? null,
         optional: gate.optional === true,
         status,
         startedAt: gateStart.toISOString(),
         durationMs: raw.durationMs,
         exitCode: raw.exitCode,
-        timedOut: raw.timedOut,
-        spawnError: raw.spawnError,
+        timedOut: raw.timedOut ?? false,
+        spawnError: raw.spawnError ?? false,
         reasons: verdict.reasons,
-        stdoutTail: tail(raw.stdout),
-        stderrTail: tail(raw.stderr),
+        stdoutTail: tail(redactForbiddenText(raw.stdout, gate.forbidOutputContains)),
+        stderrTail: tail(redactForbiddenText(raw.stderr, gate.forbidOutputContains)),
+        steps: raw.steps ?? undefined,
+        changedPaths: raw.changedPaths ?? undefined,
+        artifactDir: raw.artifactDir ? slashPath(path.relative(reportDir, raw.artifactDir)) : undefined,
+        preservedWorkspace: raw.preservedWorkspace ? slashPath(path.relative(reportDir, raw.preservedWorkspace)) : undefined,
       };
       gateResults.push(result);
       if (status === "failed") failures.push(result);

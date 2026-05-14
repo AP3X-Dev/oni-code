@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +42,14 @@ describe("crucible runner", () => {
       id: "x", name: "y", targetRating: "R1",
       phases: [{ id: "p", name: "P", gates: [{ id: "g", description: "d", kind: "command", command: "x" }, { id: "g", description: "d", kind: "command", command: "x" }] }],
     }, "test")).toThrowError(/duplicate gate id/);
+    expect(() => runner.validateManifest({
+      id: "x", name: "y", targetRating: "R2",
+      phases: [{ id: "p", name: "P", gates: [{ id: "g", description: "d", kind: "fixture", fixture: "fixture" }] }],
+    }, "test")).toThrowError(/oracleCommands must be a non-empty array/);
+    expect(() => runner.validateManifest({
+      id: "x", name: "y", targetRating: "R2",
+      phases: [{ id: "p", name: "P", gates: [{ id: "g", description: "d", kind: "fixture", fixture: "fixture", oracleCommands: ["x"], forbidTextFromFiles: [1] }] }],
+    }, "test")).toThrowError(/forbidTextFromFiles/);
   });
 
   it("parses CLI arguments and rejects unknown flags", () => {
@@ -191,5 +199,135 @@ describe("crucible runner", () => {
     expect(failuresMd).toContain("Overall: **FAIL**");
     expect(failuresMd).toContain("always-fails");
     expect(failuresMd).toContain("boom");
+  });
+
+  it("runs a fixture gate, captures changed paths, and writes scenario artifacts", async () => {
+    const root = makeTempReportDir();
+    const fixture = join(root, "fixture");
+    mkdirSync(join(fixture, "scripts"), { recursive: true });
+    writeFileSync(join(fixture, "value.txt"), "old\n");
+    writeFileSync(
+      join(root, "fix-from-template.mjs"),
+      "import { writeFileSync } from 'node:fs';\nwriteFileSync('value.txt', 'new\\n');\n",
+    );
+    writeFileSync(
+      join(fixture, "scripts", "oracle.mjs"),
+      "import { readFileSync } from 'node:fs';\nif (readFileSync('value.txt', 'utf8') !== 'new\\n') process.exit(1);\nconsole.log('oracle passed');\n",
+    );
+
+    const manifest = {
+      id: "test-fixture",
+      name: "Fixture Test Manifest",
+      targetRating: "R2" as const,
+      phases: [
+        {
+          id: "phase-fixture",
+          name: "Fixture gates",
+          gates: [
+            {
+              id: "small-fixture",
+              description: "copies and repairs a tiny fixture",
+              kind: "fixture" as const,
+              fixture: "fixture",
+              scenarioCommands: [`"${process.execPath}" "{{repoRoot}}/fix-from-template.mjs"`],
+              oracleCommands: [`"${process.execPath}" scripts/oracle.mjs`],
+              expectChangedPaths: ["value.txt"],
+              forbidChangedPaths: ["scripts/oracle.mjs"],
+              timeoutMs: 30_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = await runner.runCrucible({
+      manifest,
+      reportBase: join(root, "reports"),
+      repoRoot: root,
+    });
+
+    expect(result.summary.overall).toBe("pass");
+    const gate = result.summary.gates.find((g: { gateId: string }) => g.gateId === "small-fixture");
+    expect(gate?.kind).toBe("fixture");
+    expect(gate?.changedPaths).toEqual(["value.txt"]);
+    expect(gate?.artifactDir).toBe("artifacts/phase-fixture/small-fixture");
+    expect(gate?.steps?.[0]?.command).toContain("fix-from-template.mjs");
+    expect(gate?.steps?.[0]?.command).not.toContain("{{repoRoot}}");
+    expect(existsSync(join(result.reportDir, "artifacts", "phase-fixture", "small-fixture", "status.txt"))).toBe(true);
+    const diff = readFileSync(join(result.reportDir, "artifacts", "phase-fixture", "small-fixture", "diff.patch"), "utf8");
+    expect(diff).toContain("-old");
+    expect(diff).toContain("+new");
+    expect(existsSync(join(result.reportDir, "logs", "phase-fixture", "small-fixture", "scenario-1.stdout.log"))).toBe(true);
+    expect(existsSync(join(result.reportDir, "logs", "phase-fixture", "small-fixture", "oracle-1.stdout.log"))).toBe(true);
+  });
+
+  it("fails and redacts when fixture output or artifacts contain forbidden text", async () => {
+    const root = makeTempReportDir();
+    const fixture = join(root, "fixture");
+    const secret = "sk-test-secret-do-not-leak";
+    mkdirSync(join(fixture, "scripts"), { recursive: true });
+    writeFileSync(join(fixture, "value.txt"), "old\n");
+    writeFileSync(join(fixture, "secret.txt"), `${secret}\n`);
+    writeFileSync(
+      join(fixture, "scripts", "leak.mjs"),
+      [
+        "import { writeFileSync } from 'node:fs';",
+        `const secret = ${JSON.stringify(secret)};`,
+        "console.log(`stdout ${secret}`);",
+        "console.error(`stderr ${secret}`);",
+        "writeFileSync(`${process.env.CRUCIBLE_ARTIFACT_DIR}/leak.txt`, `artifact ${secret}\\n`);",
+        "writeFileSync('value.txt', 'new\\n');",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(fixture, "scripts", "oracle.mjs"),
+      "import { readFileSync } from 'node:fs';\nif (readFileSync('value.txt', 'utf8') !== 'new\\n') process.exit(1);\n",
+    );
+
+    const manifest = {
+      id: "test-redaction",
+      name: "Redaction Test Manifest",
+      targetRating: "R2" as const,
+      phases: [
+        {
+          id: "phase-redaction",
+          name: "Redaction gates",
+          gates: [
+            {
+              id: "leaky-fixture",
+              description: "intentionally leaks forbidden text",
+              kind: "fixture" as const,
+              fixture: "fixture",
+              scenarioCommands: [`"${process.execPath}" scripts/leak.mjs`],
+              oracleCommands: [`"${process.execPath}" scripts/oracle.mjs`],
+              expectChangedPaths: ["value.txt"],
+              forbidTextFromFiles: ["secret.txt"],
+              timeoutMs: 30_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = await runner.runCrucible({
+      manifest,
+      reportBase: join(root, "reports"),
+      repoRoot: root,
+    });
+
+    expect(result.summary.overall).toBe("fail");
+    const gate = result.summary.gates.find((g: { gateId: string }) => g.gateId === "leaky-fixture");
+    expect(gate?.reasons).toContain("Forbidden text #1 found in scenario-1 stdout.");
+    expect(gate?.reasons).toContain("Forbidden text #1 found in scenario-1 stderr.");
+    expect(gate?.reasons).toContain("Forbidden text #1 found in artifact leak.txt.");
+    expect(gate?.stdoutTail).not.toContain(secret);
+    expect(gate?.stderrTail).not.toContain(secret);
+    expect(gate?.stdoutTail).toContain("[redacted forbidden text #1]");
+    expect(readFileSync(join(result.reportDir, "logs", "phase-redaction", "leaky-fixture", "scenario-1.stdout.log"), "utf8")).not.toContain(secret);
+    expect(readFileSync(join(result.reportDir, "logs", "phase-redaction", "leaky-fixture", "scenario-1.stderr.log"), "utf8")).not.toContain(secret);
+    expect(readFileSync(join(result.reportDir, "artifacts", "phase-redaction", "leaky-fixture", "leak.txt"), "utf8")).not.toContain(secret);
+    expect(readFileSync(join(result.reportDir, "manifest.json"), "utf8")).not.toContain(secret);
+    expect(readFileSync(join(result.reportDir, "failures.md"), "utf8")).not.toContain(secret);
   });
 });

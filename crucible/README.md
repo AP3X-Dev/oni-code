@@ -10,10 +10,15 @@ directory, and exits non-zero on any required failure.
 ```text
 crucible/
   manifest.schema.json   JSON Schema 2020-12 for manifests.
+  fixtures/              Disposable scenario repositories for R2+ gates.
   manifests/
     local-r1.json        Phase 0 + Phase 1 gates for local R1 readiness.
+    local-r2-foundation.json
+                         First fixture/oracle + scripted Oni SDK gates; not a
+                         full R2 promotion run.
   runner/
     run-crucible.mjs     Zero-dependency Node 20+ runner. Importable + CLI.
+  scenarios/             Reusable scenario drivers for fixture gates.
 ```
 
 Runs write to `crucible-reports/<manifest-id>-<timestamp>/`:
@@ -25,6 +30,7 @@ crucible-reports/local-r1-2026-05-05T18-50-00-000Z/
   gate-results.json      Structured per-gate results + counts.
   failures.md            Human-readable failure summary.
   logs/<phase>/          stdout/stderr captures per gate.
+  artifacts/<phase>/     Fixture git status, diffs, and scenario artifacts.
 ```
 
 The reports directory is gitignored.
@@ -35,6 +41,7 @@ From the repo root:
 
 ```powershell
 npm run crucible:r1
+npm run crucible:r2:foundation
 # or, more flexibly:
 node crucible/runner/run-crucible.mjs crucible/manifests/local-r1.json
 ```
@@ -58,7 +65,7 @@ Exit codes:
 ## Authoring manifests
 
 Manifests are JSON validated by `manifest.schema.json`. Each phase contains an
-ordered list of gates; each gate runs a shell command and is judged by exit
+ordered list of gates. Command gates run a shell command and are judged by exit
 code plus optional stdout/stderr expectations:
 
 ```json
@@ -75,3 +82,40 @@ code plus optional stdout/stderr expectations:
 Set `optional: true` on gates that should report findings without blocking the
 run. Use `expectExitCode` for negative tests where the gate should fail to run
 in order to pass.
+
+Fixture gates copy a fixture directory to a temporary workspace, create a git
+baseline commit, run setup/scenario/oracle commands from the workspace root,
+and write `git status` plus a binary diff into the report:
+
+```json
+{
+  "id": "golden-small-ts-lib",
+  "description": "Fix a small library bug.",
+  "kind": "fixture",
+  "fixture": "crucible/fixtures/golden/small-ts-lib",
+  "scenarioCommands": ["node scripts/repair-clamp.mjs"],
+  "oracleCommands": ["npm test"],
+  "expectChangedPaths": ["src/clamp.mjs"],
+  "forbidChangedPaths": ["package.json"]
+}
+```
+
+Fixture command environments include `CRUCIBLE_REPO_ROOT`,
+`CRUCIBLE_WORKSPACE`, `CRUCIBLE_REPORT_DIR`, and `CRUCIBLE_ARTIFACT_DIR`.
+Fixture commands also support `{{repoRoot}}`, `{{workspace}}`,
+`{{reportDir}}`, and `{{artifactDir}}` template variables when an absolute path
+is needed inside the command string.
+Use `forbidOutputContains` / `forbidArtifactContains` for synthetic literal
+leak checks. For secret fixtures, prefer `forbidTextFromFiles`; the manifest
+then records only the protected file path while the runner loads and redacts
+the file contents from logs, summaries, and report artifacts.
+Reports include per-step logs under `logs/<phase>/<gate>/` and artifacts under
+`artifacts/<phase>/<gate>/`. Use `preserveWorkspace: true` only when a failing
+scenario needs a full final workspace copy.
+
+The R2 foundation manifest intentionally includes a direct repair script,
+`golden-small-ts-lib-oni-scripted`, a dirty-worktree variant, and a secret-guard
+variant. The scripted Oni gates drive the SDK with a deterministic `MockDriver`,
+verify that the real `read_file` -> `edit_file` loop can repair the fixture,
+preserve a simulated pre-existing user edit, prevent protected fixture text from
+appearing in reports, and write observed agent events to `oni-events.jsonl`.

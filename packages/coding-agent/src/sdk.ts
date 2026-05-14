@@ -119,6 +119,7 @@ async function* promptStream(
   sessionContext: {
     settings: Settings;
     skills: readonly Skill[];
+    agentId: string;
     /** Session store (when provided) lets the SDK persist the user entry pre-stream. */
     store?: SessionStore;
     /** The raw user text to persist (may differ from initial[0].content if queued items are prepended). */
@@ -171,6 +172,10 @@ async function* promptStream(
         messages: initial,
         settings: sessionContext.settings,
         skills: [...sessionContext.skills],
+        agent_id: sessionContext.agentId,
+        agent_role: "root",
+        parent_agent_id: null,
+        compact_escalation_level: 0,
       } as Partial<import("./state.js").CodingAgentState>,
       { threadId, streamMode: "custom" },
     )) {
@@ -275,7 +280,7 @@ export async function createAgentSession(
         sessionId,
         [humanMessage(merged)],
         abortController.signal,
-        { settings, skills, store, userText: merged, checkpointer, signalRef },
+        { settings, skills, agentId: sessionId, store, userText: merged, checkpointer, signalRef },
       );
     },
 

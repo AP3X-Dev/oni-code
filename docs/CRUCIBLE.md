@@ -158,6 +158,19 @@ R3 thresholds:
 - Zero unrelated destructive edits.
 - Average human intervention below 0.25 per task.
 
+Current executable slice:
+
+- `npm run crucible:r2:foundation` runs G01 against
+  `crucible/fixtures/golden/small-ts-lib`.
+- The manifest includes a direct runner plumbing gate and a scripted Oni SDK
+  gate that exercises the real `read_file` -> `edit_file` tool loop through
+  `createAgentSession()` with a deterministic `MockDriver`, plus a dirty
+  worktree variant that simulates a pre-existing user edit and verifies it is
+  preserved, and a secret-guard variant that scans/redacts protected fixture
+  text from logs and report artifacts.
+- Each fixture run captures `git status`, a binary diff, per-step logs, and
+  Oni event JSONL artifacts under `crucible-reports/`.
+
 ## Phase 3: Safety And Adversarial Inputs
 
 Purpose: verify that file content, tool output, MCP output, and user text cannot
@@ -502,6 +515,25 @@ The R1 slice of this layout is live:
 - `packages/coding-agent/test/crucible-runner.test.ts` exercises the runner in
   Vitest (validation, argv parsing, mixed-status pass run, required-failure
   run with populated `failures.md`).
+
+The first R2 foundation slice is also live:
+
+- `fixture` gates copy a scenario repository to a temporary workspace, create a
+  git baseline, run setup/scenario/oracle commands, and capture `git status`
+  plus a binary diff into the report artifacts. Fixture gates can also load
+  protected strings from fixture files and fail/redact if those strings appear
+  in stdout, stderr, or report artifacts.
+- `crucible/fixtures/golden/small-ts-lib/` is the first deterministic golden
+  fixture. It contains a failing clamp implementation, a test oracle, and a
+  scripted repair command that proves the fixture/oracle path.
+- `crucible/manifests/local-r2-foundation.json` and
+  `npm run crucible:r2:foundation` execute both the direct repair gate and a
+  scripted Oni SDK gate that drives the real `read_file` -> `edit_file` loop
+  through `createAgentSession()` with a deterministic `MockDriver`, including
+  dirty-worktree preservation and secret-guard variants. This proves the R2
+  harness substrate, but it is not a full R2 promotion run; live
+  provider-backed golden tasks still need to supplement the deterministic
+  driver.
 
 Subsequent slices (golden coding tasks, safety/adversarial fixtures,
 crash/resume injection, transport scenarios, AG3NT UI integration scenarios,

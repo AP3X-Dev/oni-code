@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DriverEvent, DriverRequest, LLMStreamDriver } from "../../src/llm-driver.js";
-import { createAgentSession } from "../../src/sdk.js";
+import { createAgentSession, MockDriver } from "../../src/sdk.js";
 
 /**
  * Integration test for Item #1: settings and skills must flow from the caller
@@ -112,6 +112,66 @@ describe("createAgentSession — session context wiring (Item #1)", () => {
     expect(driver.captured).not.toBeNull();
     expect(driver.captured!.system).toContain("caller-provided");
     expect(driver.captured!.system).toContain("Skill passed directly into createAgentSession");
+  });
+
+  it("injects SDK agent identity so read_file freshness unlocks edit_file", async () => {
+    await mkdir(join(t.cwd, "src"), { recursive: true });
+    await writeFile(
+      join(t.cwd, "src", "clamp.mjs"),
+      [
+        "export function clamp(value, min, max) {",
+        "  return Math.min(Math.max(value, max), min);",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const driver = new MockDriver([
+      [
+        { type: "tool_call", id: "read-clamp", name: "read_file", args: { path: "src/clamp.mjs" } },
+        { type: "stop", reason: "tool_use" },
+      ],
+      [
+        {
+          type: "tool_call",
+          id: "edit-clamp",
+          name: "edit_file",
+          args: {
+            path: "src/clamp.mjs",
+            edits: [
+              {
+                old_text: "return Math.min(Math.max(value, max), min);",
+                new_text: "return Math.min(Math.max(value, min), max);",
+              },
+            ],
+          },
+        },
+        { type: "stop", reason: "tool_use" },
+      ],
+      [
+        { type: "text_delta", text: "done" },
+        { type: "stop", reason: "end_turn" },
+      ],
+    ]);
+
+    const session = await createAgentSession({
+      cwd: t.cwd,
+      config_root: t.configRoot,
+      driver,
+      skills: [],
+    });
+    const events: Array<Record<string, unknown>> = [];
+    try {
+      for await (const event of session.prompt("fix clamp")) events.push(event as Record<string, unknown>);
+    } finally {
+      await session.dispose();
+    }
+
+    const editEnd = events.find((event) => event.type === "tool_end" && event.name === "edit_file");
+    expect(editEnd?.is_error).toBe(false);
+    await expect(readFile(join(t.cwd, "src", "clamp.mjs"), "utf8"))
+      .resolves.toContain("return Math.min(Math.max(value, min), max);");
   });
 });
 

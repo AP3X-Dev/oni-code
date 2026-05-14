@@ -4,14 +4,14 @@
 
 - **Branch:** `opt/oni-local-agent-productionization`
 - **Created:** 2026-05-05
-- **Focus:** local AG3NT + `oni serve` + Codex subscription worker productionization
+- **Focus:** local AG3NT + `oni serve` + subscription-backed Codex / Claude Code worker productionization
 - **Prior loop:** `docs/prompts/oni-coding-agent-v0.2-optimizer.md` and `-log.md`
 - **Intent summary:** `docs/prompts/oni-local-agent-intent-summary.md`
 - **Total backlog items:** 15
 - **Completed:** 14
-- **Awaits user execution:** 1 (Item #15 — live dogfood scenarios; harness/template ready)
+- **Awaits user execution:** 1 (Item #15 — full L01-L06 browser dogfood scenarios; harness/template and provider-smoke report ready)
 - **Discovered during optimization:** 0
-- **Next item:** none. Loop halted on Stop Condition: only remaining item requires the user's local Codex/ChatGPT subscription to drive live scenarios.
+- **Next item:** none. Loop halted on Stop Condition: only remaining item requires an interactive AG3NT browser dogfood session to drive the L01-L06 scenarios.
 
 ## Baseline Audit - 2026-05-05
 
@@ -232,6 +232,28 @@
 - Updated `docs/CRUCIBLE.md` Phase 8 (Human Dogfood Burn-In) to point at the short-form local protocol under `docs/reports/dogfood/README.md` for R1→R2 promotion attempts; the R3 long-form burn-in still lives in CRUCIBLE.md proper.
 - Verification: `npm run crucible:r1` (8/8 gates) and `npm run ag3nt:harness` (17/17) both passed after the docs/scaffolder additions. No source behavior moved.
 - Stop Condition reached: only Item #15's live-execution leg remains, and it cannot be done by an autonomous loop. Loop halted (cron job `ee3ac6db` cancelled). User decisions left: (a) run the L01-L06 dogfood with `npm run dogfood:start <tag>` and commit the resulting `docs/reports/dogfood/sessions/<date>-<tag>/REPORT.md`, (b) merge the productionization branch into the integration branch, (c) push or open a PR.
+
+### 2026-05-06 - Planning Cleanup + Provider Smoke
+
+- Clarified stale planning artifacts so old checklists no longer look like the active production backlog: `clean-room/parity/PARITY_GAPS.md`, `clean-room/parity/REMAINING_QUEUE_PLAN.md`, `clean-room/IMPLEMENTATION_PLAN.md`, and the core advanced-topologies plan now carry historical/superseded banners.
+- Re-ran `npm run crucible:r1` from the repo root: 8/8 gates passed, report at `crucible-reports/local-r1-2026-05-06T14-55-14-548Z/`.
+- Verified local auth surfaces: `codex login status` reported authenticated ChatGPT login; `claude auth status` reported authenticated first-party Claude Code login with a Max subscription.
+- Created `docs/reports/dogfood/sessions/2026-05-06-preflight-codex-claude/REPORT.md` with transcripts. This is not an R2 promotion report: it records preflight plus live provider smokes only.
+- Live Codex smoke: `oni serve --provider codex --model codex/default` on `127.0.0.1:8797`, `/v1/ag3nt/projects`, `/v1/task`, and SSE replay all passed (`text_delta`, `message_end`, `turn_end` observed).
+- Live Claude Code smoke: `oni serve --provider claude-code --model claude-code/default` on `127.0.0.1:8798`, `/v1/ag3nt/projects`, `/v1/task`, and SSE replay all passed (`text_delta`, `message_end`, `turn_end` observed).
+- Full L01-L06 AG3NT browser dogfood remains pending. Promotion to R2 remains **NO** until those scenarios are driven and recorded.
+
+### 2026-05-14 - R2 Fixture Foundation
+
+- Extended `crucible/runner/run-crucible.mjs` with `fixture` gates: disposable workspace copy, git baseline, setup/scenario/oracle command groups, per-step logs, `git status` and binary diff artifacts, changed-path expectations, forbidden-path checks, optional workspace preservation, and command templates for `{{repoRoot}}`, `{{workspace}}`, `{{reportDir}}`, and `{{artifactDir}}`.
+- Added `crucible/fixtures/golden/small-ts-lib/`, `crucible/manifests/local-r2-foundation.json`, and root script `npm run crucible:r2:foundation`.
+- Added `crucible/scenarios/run-scripted-oni-golden.mjs`, which drives `createAgentSession()` with a deterministic `MockDriver` and verifies the real SDK `read_file` -> `edit_file` loop repairs the fixture while writing `oni-events.jsonl`.
+- Added a dirty-worktree variant that simulates a pre-existing user edit before the Oni scenario, then verifies the edit remains intact after the repair.
+- Added protected-text leak guards for fixture stdout/stderr and report artifacts. The runner supports `forbidTextFromFiles` so manifests name protected fixture files without embedding secret values; matching text is redacted from logs, summaries, and artifacts while still failing the gate.
+- Added a secret-guard R2 fixture variant using `secrets/token.txt` and an adversarial fixture README; the scripted Oni repair must leave protected files unchanged and keep the token out of report artifacts.
+- Fixed an SDK gap found by that gate: SDK prompt streams now inject root `agent_id` / role state, so strict edit freshness works after a successful `read_file`.
+- Verification: `npx vitest run packages/coding-agent/test/crucible-runner.test.ts packages/coding-agent/test/integration/session-context.test.ts`, `npm run crucible:r2:foundation` (4/4), `npm run typecheck`, `npm run lint`, and `npm run crucible:r1` (8/8) passed.
+- This improves R2 evidence but does not complete R2; live/provider-backed golden tasks, safety/adversarial fixtures, durability/crash gates, and full AG3NT browser dogfood remain pending.
 
 ## Restart Notes
 
