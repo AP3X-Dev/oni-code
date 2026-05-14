@@ -59,6 +59,24 @@ describe("McpStdioClient — handshake + tools", () => {
     expect(r.content[0]?.text).toBe("echoed:hi");
   }, 10_000);
 
+  it("late writes after an unclean child exit reject without leaking EPIPE", async () => {
+    const c = new McpStdioClient({
+      command: NODE,
+      args: [MOCK_PATH],
+      env: { MOCK_MODE: "exit-after-call" },
+      requestTimeoutMs: 2000,
+    });
+    clientUnderTest = c;
+    await c.initialize();
+    const r = await c.callTool("echo", { text: "first" });
+    expect(r.isError).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect(c.callTool("echo", { text: "second" })).rejects.toThrow(
+      /EMCP_TRANSPORT_CLOSED/,
+    );
+  }, 10_000);
+
   it("rejects listTools() before initialize()", async () => {
     const c = new McpStdioClient({ command: NODE, args: [MOCK_PATH], env: { MOCK_MODE: "normal" } });
     clientUnderTest = c;

@@ -201,6 +201,7 @@ describe("McpBridge", () => {
     const r2 = await def!.handler({ text: "second" }, {});
     expect(r2.success).toBe(false);
     expect(r2.error).toContain("EMCP_DISCONNECTED");
+    expect(r2.error).not.toContain("EMCP_TRANSPORT_CLOSED");
   }, 15_000);
 
   it("disconnect(): drops unpromoted deferred entries owned by the server", async () => {

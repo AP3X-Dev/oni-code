@@ -123,6 +123,25 @@ interface Entry {
   reconnectAttempt: number;
 }
 
+function errorMessage(e: unknown): string {
+  return (e as Error).message ?? String(e);
+}
+
+function isTransportClosedMessage(msg: string): boolean {
+  return msg.startsWith("EMCP_TRANSPORT_CLOSED") || /\bEPIPE\b/.test(msg);
+}
+
+function disconnectedMessage(serverId: string): string {
+  return `EMCP_DISCONNECTED: ${serverId}`;
+}
+
+function normalizeClientFailure(serverId: string, entry: Entry, e: unknown): string {
+  const msg = errorMessage(e);
+  if (!isTransportClosedMessage(msg)) return msg;
+  entry.connected = false;
+  return disconnectedMessage(serverId);
+}
+
 export class McpBridge {
   private readonly entries = new Map<string, Entry>();
   /** Slice D — pending elicitations awaiting a `resolveElicitation` call. */
@@ -421,7 +440,13 @@ export class McpBridge {
   async listResources(id: string): Promise<McpResourceDefinition[]> {
     const entry = this.entries.get(id);
     if (!entry || !entry.connected) return [];
-    return entry.client.listResources();
+    try {
+      return await entry.client.listResources();
+    } catch (e) {
+      const msg = normalizeClientFailure(id, entry, e);
+      if (msg === disconnectedMessage(id)) return [];
+      throw new Error(msg);
+    }
   }
 
   async readResource(id: string, uri: string): Promise<McpReadResourceResult> {
@@ -429,7 +454,11 @@ export class McpBridge {
     if (!entry || !entry.connected) {
       throw new Error(`EMCP_DISCONNECTED: ${id}`);
     }
-    return entry.client.readResource(uri);
+    try {
+      return await entry.client.readResource(uri);
+    } catch (e) {
+      throw new Error(normalizeClientFailure(id, entry, e));
+    }
   }
 
   /**
@@ -438,7 +467,13 @@ export class McpBridge {
   async listPrompts(id: string): Promise<McpPromptDefinition[]> {
     const entry = this.entries.get(id);
     if (!entry || !entry.connected) return [];
-    return entry.client.listPrompts();
+    try {
+      return await entry.client.listPrompts();
+    } catch (e) {
+      const msg = normalizeClientFailure(id, entry, e);
+      if (msg === disconnectedMessage(id)) return [];
+      throw new Error(msg);
+    }
   }
 
   async getPrompt(
@@ -450,7 +485,11 @@ export class McpBridge {
     if (!entry || !entry.connected) {
       throw new Error(`EMCP_DISCONNECTED: ${id}`);
     }
-    return entry.client.getPrompt(name, args);
+    try {
+      return await entry.client.getPrompt(name, args);
+    } catch (e) {
+      throw new Error(normalizeClientFailure(id, entry, e));
+    }
   }
 
   async close(): Promise<void> {
@@ -489,7 +528,7 @@ export class McpBridge {
           ...(res.isError ? { error: text } : {}),
         };
       } catch (e) {
-        const msg = (e as Error).message ?? String(e);
+        const msg = normalizeClientFailure(serverId, entry, e);
         return {
           tool_name: fqn,
           success: false,
@@ -604,7 +643,7 @@ export class McpBridgeView {
           ...(res.isError ? { error: text } : {}),
         };
       } catch (e) {
-        const msg = (e as Error).message ?? String(e);
+        const msg = normalizeClientFailure(serverId, entry, e);
         return { tool_name: fqn, success: false, output: msg, error: msg, class: "recoverable" };
       }
     };

@@ -195,6 +195,8 @@ export class McpStdioClient implements McpClient {
     });
     this.child = child;
     child.stdout?.on("data", (chunk: Buffer) => this.onChunk(chunk));
+    child.stdout?.on("error", (e) => this.onTransportError(e));
+    child.stdin?.on("error", (e) => this.onTransportError(e));
     child.on("error", (e) => this.onTransportError(e));
     child.on("exit", () => this.onTransportError(new Error("EMCP_TRANSPORT_CLOSED: child exited")));
     // Surface stderr lines on the node stderr under a prefix for debugging.
@@ -205,12 +207,11 @@ export class McpStdioClient implements McpClient {
 
   private onTransportError(e: Error): void {
     if (this.closed) return;
+    const transportError = normalizeTransportError(e);
     this.closed = true;
     for (const [, p] of this.pending) {
       clearTimeout(p.timer);
-      p.reject(
-        e.message.startsWith("EMCP_") ? e : new Error(`EMCP_TRANSPORT_CLOSED: ${e.message}`),
-      );
+      p.reject(transportError);
     }
     this.pending.clear();
     this.child = null;
@@ -218,7 +219,7 @@ export class McpStdioClient implements McpClient {
     // user-provided callback exceptions so they don't propagate here.
     if (this.opts.onClose) {
       try {
-        this.opts.onClose(e.message);
+        this.opts.onClose(transportError.message);
       } catch {
         /* */
       }
@@ -325,7 +326,12 @@ export class McpStdioClient implements McpClient {
         reject(new Error(`EMCP_TIMEOUT: ${method} after ${timeoutMs}ms`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.writeFrame({ jsonrpc: "2.0", id, method, params });
+      if (!this.writeFrame({ jsonrpc: "2.0", id, method, params })) {
+        if (this.pending.delete(id)) {
+          clearTimeout(timer);
+          reject(new Error("EMCP_TRANSPORT_CLOSED: write failed"));
+        }
+      }
     });
   }
 
@@ -333,11 +339,34 @@ export class McpStdioClient implements McpClient {
     this.writeFrame({ jsonrpc: "2.0", method, params });
   }
 
-  private writeFrame(msg: Record<string, unknown>): void {
+  private writeFrame(msg: Record<string, unknown>): boolean {
     const child = this.child;
-    if (!child || !child.stdin || child.stdin.destroyed) return;
+    if (
+      this.closed ||
+      !child ||
+      !child.stdin ||
+      child.stdin.destroyed ||
+      !child.stdin.writable ||
+      child.stdin.writableEnded
+    ) {
+      this.onTransportError(new Error("EMCP_TRANSPORT_CLOSED: stdin unavailable"));
+      return false;
+    }
     const body = JSON.stringify(msg);
     const bytes = Buffer.byteLength(body, "utf8");
-    child.stdin.write(`Content-Length: ${bytes}\r\n\r\n${body}`);
+    try {
+      child.stdin.write(`Content-Length: ${bytes}\r\n\r\n${body}`, (err) => {
+        if (err) this.onTransportError(err);
+      });
+      return true;
+    } catch (e) {
+      this.onTransportError(e as Error);
+      return false;
+    }
   }
+}
+
+function normalizeTransportError(e: Error): Error {
+  if (e.message.startsWith("EMCP_")) return e;
+  return new Error(`EMCP_TRANSPORT_CLOSED: ${e.message}`);
 }
