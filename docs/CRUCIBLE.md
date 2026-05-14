@@ -533,14 +533,17 @@ The first R2 foundation slice is also live:
   scripted Oni SDK gate that drives the real `read_file` -> `edit_file` loop
   through `createAgentSession()` with a deterministic `MockDriver`, including
   dirty-worktree preservation with post-setup path checks and secret-guard
-  variants. This proves the R2 harness substrate, but it is not a full R2 promotion run; live
+  variants. It also runs an MCP stdio unclean-close gate that verifies late
+  writes after a closed child process surface as stable `EMCP_DISCONNECTED`
+  results without leaking raw `EPIPE` / transport-close errors. This proves the
+  R2 harness substrate, but it is not a full R2 promotion run; live
   provider-backed golden tasks still need to supplement the deterministic
   driver.
 
 Subsequent slices (golden coding tasks, safety/adversarial fixtures,
-crash/resume injection, transport scenarios, AG3NT UI integration scenarios,
-long-session soak, and the dogfood protocol) build on the same manifest /
-runner pair.
+crash/resume injection, broader transport scenarios, AG3NT UI integration
+scenarios, long-session soak, and the dogfood protocol) build on the same
+manifest / runner pair.
 
 Scenario manifest sketch:
 

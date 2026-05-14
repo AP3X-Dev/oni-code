@@ -118,9 +118,12 @@ state. Use `preserveWorkspace: true` only when a failing scenario needs a full
 final workspace copy.
 
 The R2 foundation manifest intentionally includes a direct repair script,
-`golden-small-ts-lib-oni-scripted`, a dirty-worktree variant, and a secret-guard
-variant. The scripted Oni gates drive the SDK with a deterministic `MockDriver`,
-verify that the real `read_file` -> `edit_file` loop can repair the fixture,
-preserve a simulated pre-existing user edit through post-setup path checks,
-prevent protected fixture text from appearing in reports, and write observed
-agent events to `oni-events.jsonl`.
+`golden-small-ts-lib-oni-scripted`, a dirty-worktree variant, a secret-guard
+variant, and an MCP stdio unclean-close transport gate. The scripted Oni gates
+drive the SDK with a deterministic `MockDriver`, verify that the real
+`read_file` -> `edit_file` loop can repair the fixture, preserve a simulated
+pre-existing user edit through post-setup path checks, prevent protected fixture
+text from appearing in reports, and write observed agent events to
+`oni-events.jsonl`. The transport gate proves late writes after a closed MCP
+child process surface as stable disconnected errors rather than raw `EPIPE` /
+transport-close leaks.

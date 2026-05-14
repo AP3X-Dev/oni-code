@@ -122,6 +122,25 @@
           "timeoutMs": 120000
         }
       ]
+    },
+    {
+      "id": "phase-4",
+      "name": "Transport Edge Foundation",
+      "description": "Deterministic transport-edge checks promoted into the R2 foundation evidence path.",
+      "gates": [
+        {
+          "id": "mcp-stdio-unclean-close",
+          "description": "Exercise MCP stdio unclean child exits and prove bridge handlers surface stable disconnected errors without leaking EPIPE.",
+          "kind": "command",
+          "command": "npx vitest run packages/coding-agent/test/mcp/stdio-client.test.ts packages/coding-agent/test/mcp/bridge.test.ts",
+          "expectExitCode": 0,
+          "expectStdoutContains": [
+            "late writes after an unclean child exit reject without leaking EPIPE",
+            "reconnect disabled (default): unclean close leaves the entry disconnected"
+          ],
+          "timeoutMs": 120000
+        }
+      ]
     }
   ]
 }

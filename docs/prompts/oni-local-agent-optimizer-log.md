@@ -256,6 +256,13 @@
 - Verification: `npx vitest run packages/coding-agent/test/crucible-runner.test.ts packages/coding-agent/test/integration/session-context.test.ts`, `npm run crucible:r2:foundation` (4/4), `npm run typecheck`, `npm run lint`, and `npm run crucible:r1` (8/8) passed.
 - This improves R2 evidence but does not complete R2; live/provider-backed golden tasks, safety/adversarial fixtures, durability/crash gates, and full AG3NT browser dogfood remain pending.
 
+### 2026-05-14 - MCP Transport Hardening + R2 Gate
+
+- Fixed a full-suite R1 flake in the MCP stdio path: late writes after an unclean child-process exit now route through controlled transport-close handling instead of leaking `EPIPE`, and bridge/tool callers receive stable `EMCP_DISCONNECTED` results.
+- Added regression coverage in `packages/coding-agent/test/mcp/stdio-client.test.ts` and tightened `packages/coding-agent/test/mcp/bridge.test.ts` so raw transport-close errors do not surface through disconnected tool handlers.
+- Promoted the MCP unclean-close scenario into `crucible/manifests/local-r2-foundation.json` as a transport-edge R2 foundation gate.
+- Verification: `npx vitest run packages/coding-agent/test/mcp/stdio-client.test.ts packages/coding-agent/test/mcp/bridge.test.ts packages/coding-agent/test/mcp/bridge-view.test.ts packages/coding-agent/test/mcp/http-client.test.ts`, `npm run typecheck`, `npm run lint`, and `npm run crucible:r1` (8/8) passed. `npm run crucible:r2:foundation` now covers 5/5 gates after the manifest update.
+
 ## Restart Notes
 
 1. Start by reading this log, then `docs/prompts/oni-local-agent-optimizer.md`.
