@@ -56,6 +56,25 @@ function pathFromKey(key: string): string {
   return key.slice(colon + 1);
 }
 
+function escapeXml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case "\"":
+        return "&quot;";
+      case "'":
+        return "&apos;";
+      default:
+        return ch;
+    }
+  });
+}
+
 /**
  * Rank freshness entries by `at` descending, then select the top-K that
  * fit within the provided budgets.
@@ -152,9 +171,11 @@ export async function buildRestoredMessages(
     const cap = Math.min(buf.length, opts.perFileMaxBytes, remaining);
     const head = buf.subarray(0, cap).toString("utf8");
     const toolCallId = `restore-${idx}`;
+    const escapedPath = escapeXml(path);
+    const escapedHead = escapeXml(head);
     const content =
-      `<restored_file path="${path}" tool_call_id="${toolCallId}">\n` +
-      `<snippet bytes="${head.length}">${head}</snippet>\n` +
+      `<restored_file path="${escapedPath}" tool_call_id="${toolCallId}">\n` +
+      `<snippet bytes="${head.length}">${escapedHead}</snippet>\n` +
       `</restored_file>`;
     messages.push({
       id: `restore-msg-${Date.now()}-${idx}`,

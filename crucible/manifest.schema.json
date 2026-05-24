@@ -121,9 +121,21 @@
         },
         "optional": { "type": "boolean", "default": false, "description": "When true, a non-zero exit does not fail the overall crucible run." },
         "expectExitCode": { "type": "integer", "default": 0, "description": "Required exit code. Set to a different integer when the gate is asserting an error path." },
-        "expectStdoutContains": { "type": "string", "description": "When set, the gate fails unless stdout contains this substring." },
+        "expectStdoutContains": {
+          "description": "When set, the gate fails unless stdout contains every listed substring.",
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          ]
+        },
         "expectStdoutMatches": { "type": "string", "description": "When set, the gate fails unless stdout matches this JavaScript regular expression." },
-        "expectStderrContains": { "type": "string", "description": "When set, the gate fails unless stderr contains this substring." },
+        "expectStderrContains": {
+          "description": "When set, the gate fails unless stderr contains every listed substring.",
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          ]
+        },
         "timeoutMs": { "type": "integer", "minimum": 1000, "default": 600000 }
       },
       "additionalProperties": false,

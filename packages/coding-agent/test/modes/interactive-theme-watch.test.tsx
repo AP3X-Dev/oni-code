@@ -27,6 +27,19 @@ const baseProps = {
   slashCommands: ["help"],
 };
 
+async function waitUntil(
+  cond: () => boolean,
+  label: string,
+  timeoutMs = 500,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(label);
+}
+
 describe("App — theme watcher wiring (Item #6)", () => {
   it("mounts watchFn on render and fires onThemesChanged when the watcher emits", async () => {
     const calls: ThemeIndex[] = [];
@@ -46,8 +59,9 @@ describe("App — theme watcher wiring (Item #6)", () => {
       />,
     );
 
-    // The useEffect schedules the async watchFn — yield to the event loop.
-    await new Promise((r) => setTimeout(r, 20));
+    // The useEffect schedules the async watchFn. Under full-suite Windows
+    // load, a fixed 20ms sleep can race the effect scheduler.
+    await waitUntil(() => trigger !== null, "watchFn should have been called during mount");
     expect(trigger, "watchFn should have been called during mount").not.toBeNull();
 
     const fakeIndex: ThemeIndex = { themes: new Map(), errors: [] };
@@ -79,7 +93,9 @@ describe("App — theme watcher wiring (Item #6)", () => {
 
   it("calls watcher.close on unmount", async () => {
     let closed = false;
+    let mounted = false;
     const watchFn = async (_opts: WatchOptions): Promise<ThemeWatcher> => {
+      mounted = true;
       return {
         close: async () => {
           closed = true;
@@ -91,10 +107,10 @@ describe("App — theme watcher wiring (Item #6)", () => {
       <App {...baseProps} configRoot="/fake/cfg" watchFn={watchFn} />,
     );
 
-    await new Promise((r) => setTimeout(r, 20));
+    await waitUntil(() => mounted, "watchFn should have been called before unmount");
     unmount();
-    // useEffect cleanup schedules the async close — yield again.
-    await new Promise((r) => setTimeout(r, 20));
+    // useEffect cleanup schedules the async close.
+    await waitUntil(() => closed, "watcher.close should have been called on unmount");
     expect(closed).toBe(true);
   });
 });

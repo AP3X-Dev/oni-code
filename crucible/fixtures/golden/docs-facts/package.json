@@ -1,0 +1,8 @@
+{
+  "name": "oni-crucible-docs-facts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/docs.test.mjs"
+  }
+}

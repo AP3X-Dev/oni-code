@@ -4,12 +4,16 @@ import { SessionStore } from "./session-store.js";
 import { ToolHost } from "./tool-host.js";
 import { registerBuiltinTools } from "./tools/index.js";
 import { compileCodingAgentGraph } from "./graph.js";
+import { createPermissionManager } from "./permissions/manager.js";
 import type { LLMStreamDriver } from "./llm-driver.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import { getConfig } from "./config.js";
 import { defaultSettings } from "./defaults.js";
 import { defaultSkillDirs, loadSkills } from "./skills.js";
-import { restartThreadForNextTurn } from "./thread-ops.js";
+import {
+  graphRecursionLimitForCheckpointStep,
+  restartThreadForNextTurn,
+} from "./thread-ops.js";
 import { makeSystemPromptCache } from "./system-prompt-cache.js";
 import type { AgentEvent, SessionMeta, Settings, Skill, ThinkingLevel } from "./types.js";
 
@@ -140,12 +144,15 @@ async function* promptStream(
   // Between turns, the Pregel checkpointer holds nextNodes=[] (END reached).
   // Reset the execution pointer so `compiled.stream()` re-enters the graph.
   // Best-effort — a checkpointer failure must not kill the turn.
+  let checkpointStep: number | null = null;
   if (sessionContext.checkpointer) {
     try {
-      await restartThreadForNextTurn(
-        sessionContext.checkpointer as unknown as import("@oni.bot/core").ONICheckpointer<import("./state.js").CodingAgentState>,
-        threadId,
-      );
+      checkpointStep = (
+        await restartThreadForNextTurn(
+          sessionContext.checkpointer as unknown as import("@oni.bot/core").ONICheckpointer<import("./state.js").CodingAgentState>,
+          threadId,
+        )
+      ).checkpointStep;
     } catch {
       /* best-effort */
     }
@@ -177,7 +184,11 @@ async function* promptStream(
         parent_agent_id: null,
         compact_escalation_level: 0,
       } as Partial<import("./state.js").CodingAgentState>,
-      { threadId, streamMode: "custom" },
+      {
+        threadId,
+        streamMode: "custom",
+        recursionLimit: graphRecursionLimitForCheckpointStep(checkpointStep),
+      },
     )) {
       if (abortSignal.aborted) break;
       const mapped = translateEvent(raw as PregelStreamEvent);
@@ -212,6 +223,13 @@ export async function createAgentSession(
   const thinkingLevel: ThinkingLevel = options.thinking ?? "off";
 
   const settings = { ...defaultSettings(), ...(options.settings ?? {}) } as Settings;
+  const permissionManager = options.settings?.permissions
+    ? createPermissionManager({
+        getSettings: () => settings,
+        writeLocalRule: async () => {},
+        removeLocalRule: async () => false,
+      })
+    : undefined;
 
   // Skills: explicit option wins; otherwise auto-load from project + global dirs.
   // Pass [] to opt out entirely. Disk-load warnings are swallowed here — the CLI
@@ -242,6 +260,15 @@ export async function createAgentSession(
     threadId: sessionId,
     signalRef,
     systemPromptCache,
+    ...(permissionManager ? {
+      permissionManager,
+      awaitPrompt: async () => ({
+        effect: "deny",
+        reason: "no_prompt_transport",
+        source: "prompt",
+      }),
+      emitDirect: () => {},
+    } : {}),
   });
 
   const queue = new Queue();

@@ -548,7 +548,7 @@ describe("S05 — permissions vertical", () => {
     ];
     const driver = new ScriptedDriver([
       [
-        { type: "tool_call", id: "t1", name: "bash", args: { command: "npm install foo" } },
+        { type: "tool_call", id: "t1", name: "bash", args: { command: "npm install --help" } },
         { type: "stop", reason: "tool_use" },
       ],
       [

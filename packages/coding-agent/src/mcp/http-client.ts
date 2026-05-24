@@ -155,6 +155,12 @@ export class McpHttpClient implements McpClient {
 
   // ------------------------------------------------------------------ internals
 
+  private markTransportClosed(reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.opts.onClose?.(reason);
+  }
+
   private ensureReady(): void {
     if (this.closed) throw new Error("EMCP_TRANSPORT_CLOSED: client already closed");
     if (!this._initialized) throw new Error("EMCP_INVALID_ARG: not initialized");
@@ -283,7 +289,9 @@ export class McpHttpClient implements McpClient {
       if (err.name === "AbortError" || /aborted/i.test(err.message)) {
         throw new Error(`EMCP_TIMEOUT: ${method} after ${timeoutMs}ms`);
       }
-      throw new Error(`EMCP_TRANSPORT_ERROR: ${err.message}`);
+      const msg = `EMCP_TRANSPORT_ERROR: ${err.message}`;
+      this.markTransportClosed(msg);
+      throw new Error(msg);
     }
     clearTimeout(timer);
     if (!res.ok) {

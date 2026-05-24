@@ -114,6 +114,15 @@ export function validateManifest(manifest, source = "<inline>") {
       if (gate.expectStdoutMatches !== undefined && typeof gate.expectStdoutMatches !== "string") {
         throw new CrucibleManifestError(`${source}: gate "${gate.id}" expectStdoutMatches must be a string.`);
       }
+      for (const field of ["expectStdoutContains", "expectStderrContains"]) {
+        if (gate[field] === undefined) continue;
+        const value = gate[field];
+        const validString = typeof value === "string" && value.length > 0;
+        const validList = Array.isArray(value) && value.every((item) => typeof item === "string" && item.length > 0);
+        if (!validString && !validList) {
+          throw new CrucibleManifestError(`${source}: gate "${gate.id}" ${field} must be a non-empty string or an array of non-empty strings.`);
+        }
+      }
       for (const field of ["forbidOutputContains", "forbidArtifactContains"]) {
         if (gate[field] === undefined) continue;
         if (!Array.isArray(gate[field]) || gate[field].some((value) => typeof value !== "string" || value.length === 0)) {
@@ -304,11 +313,15 @@ function applyExpectations(gate, raw) {
   if (raw.exitCode !== expected) {
     reasons.push(`Expected exit code ${expected}, got ${raw.exitCode}.`);
   }
-  if (typeof gate.expectStdoutContains === "string" && !raw.stdout.includes(gate.expectStdoutContains)) {
-    reasons.push(`Expected stdout to contain ${JSON.stringify(gate.expectStdoutContains)}.`);
+  for (const expectedStdout of stringList(gate.expectStdoutContains)) {
+    if (!raw.stdout.includes(expectedStdout)) {
+      reasons.push(`Expected stdout to contain ${JSON.stringify(expectedStdout)}.`);
+    }
   }
-  if (typeof gate.expectStderrContains === "string" && !raw.stderr.includes(gate.expectStderrContains)) {
-    reasons.push(`Expected stderr to contain ${JSON.stringify(gate.expectStderrContains)}.`);
+  for (const expectedStderr of stringList(gate.expectStderrContains)) {
+    if (!raw.stderr.includes(expectedStderr)) {
+      reasons.push(`Expected stderr to contain ${JSON.stringify(expectedStderr)}.`);
+    }
   }
   if (typeof gate.expectStdoutMatches === "string") {
     let regex;
@@ -324,6 +337,12 @@ function applyExpectations(gate, raw) {
   for (const reason of findForbiddenText(raw.stdout, gate.forbidOutputContains, "stdout")) reasons.push(reason);
   for (const reason of findForbiddenText(raw.stderr, gate.forbidOutputContains, "stderr")) reasons.push(reason);
   return { passed: reasons.length === 0, reasons };
+}
+
+function stringList(value) {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value;
+  return [];
 }
 
 function tail(text, max = 8000) {
@@ -702,6 +721,7 @@ async function runFixtureGate(gate, opts) {
 export async function runCrucible(options) {
   const repoRoot = path.resolve(options.repoRoot ?? repoRootDefault);
   const manifest = options.manifest ?? await loadManifest(path.resolve(repoRoot, options.manifestPath));
+  if (options.manifest) validateManifest(manifest, "<inline>");
   const startedAt = new Date();
   const reportDir = options.reportDir
     ? path.resolve(options.reportDir)

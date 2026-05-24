@@ -50,6 +50,14 @@ describe("crucible runner", () => {
       id: "x", name: "y", targetRating: "R2",
       phases: [{ id: "p", name: "P", gates: [{ id: "g", description: "d", kind: "fixture", fixture: "fixture", oracleCommands: ["x"], forbidTextFromFiles: [1] }] }],
     }, "test")).toThrowError(/forbidTextFromFiles/);
+    expect(() => runner.validateManifest({
+      id: "x", name: "y", targetRating: "R1",
+      phases: [{ id: "p", name: "P", gates: [{ id: "g", description: "d", kind: "command", command: "x", expectStdoutContains: ["one", "two"], expectStderrContains: "err" }] }],
+    }, "test")).not.toThrow();
+    expect(() => runner.validateManifest({
+      id: "x", name: "y", targetRating: "R1",
+      phases: [{ id: "p", name: "P", gates: [{ id: "g", description: "d", kind: "command", command: "x", expectStdoutContains: [1] }] }],
+    }, "test")).toThrowError(/expectStdoutContains/);
   });
 
   it("parses CLI arguments and rejects unknown flags", () => {
@@ -68,6 +76,37 @@ describe("crucible runner", () => {
 
     expect(() => runner.parseArgs(["--bogus"])).toThrowError(/Unknown flag/);
     expect(() => runner.parseArgs([])).toThrowError(/Usage:/);
+  });
+
+  it("validates inline manifests passed directly to runCrucible", async () => {
+    const reportRoot = makeTempReportDir();
+    const manifest = {
+      id: "test-invalid-inline",
+      name: "Invalid Inline Manifest",
+      targetRating: "R1" as const,
+      phases: [
+        {
+          id: "phase-invalid",
+          name: "Invalid gate",
+          gates: [
+            {
+              id: "bad-expectation",
+              description: "contains expectation has the wrong type",
+              kind: "command" as const,
+              command: `"${process.execPath}" -e "console.log('ok')"`,
+              expectStdoutContains: [1],
+              timeoutMs: 30_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    await expect(runner.runCrucible({
+      manifest,
+      reportBase: reportRoot,
+      repoRoot: REPO_ROOT,
+    })).rejects.toThrowError(/expectStdoutContains/);
   });
 
   it("runs an inline manifest, captures gate results, and writes the report directory", async () => {
@@ -199,6 +238,45 @@ describe("crucible runner", () => {
     expect(failuresMd).toContain("Overall: **FAIL**");
     expect(failuresMd).toContain("always-fails");
     expect(failuresMd).toContain("boom");
+  });
+
+  it("enforces every command stdout/stderr contains expectation", async () => {
+    const reportRoot = makeTempReportDir();
+    const manifest = {
+      id: "test-output-contains-list",
+      name: "Output Contains List Manifest",
+      targetRating: "R1" as const,
+      phases: [
+        {
+          id: "phase-output",
+          name: "Output expectations",
+          gates: [
+            {
+              id: "missing-stdout-token",
+              description: "stdout is missing one required substring",
+              kind: "command" as const,
+              command: `"${process.execPath}" -e "console.log('stdout-alpha'); console.error('stderr-alpha')"`,
+              expectStdoutContains: ["stdout-alpha", "stdout-beta"],
+              expectStderrContains: ["stderr-alpha", "stderr-beta"],
+              timeoutMs: 30_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = await runner.runCrucible({
+      manifest,
+      reportBase: reportRoot,
+      repoRoot: REPO_ROOT,
+    });
+
+    expect(result.summary.overall).toBe("fail");
+    const gate = result.summary.gates.find((g: { gateId: string }) => g.gateId === "missing-stdout-token");
+    expect(gate?.reasons).toContain('Expected stdout to contain "stdout-beta".');
+    expect(gate?.reasons).toContain('Expected stderr to contain "stderr-beta".');
+    expect(gate?.reasons).not.toContain('Expected stdout to contain "stdout-alpha".');
+    expect(gate?.reasons).not.toContain('Expected stderr to contain "stderr-alpha".');
   });
 
   it("runs a fixture gate, captures changed paths, and writes scenario artifacts", async () => {

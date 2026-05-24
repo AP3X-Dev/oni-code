@@ -146,6 +146,21 @@ describe("createBackgroundBashRegistry", () => {
     expect(content.length).toBeGreaterThanOrEqual(400);
   });
 
+  it("creates the temp file before register returns", async () => {
+    const child = spawnNode("setTimeout(()=>process.exit(0), 50)");
+    const task = reg.register({
+      task_id: "t-temp-ready",
+      agent_id: "A",
+      cmd: "idle",
+      cwd: process.cwd(),
+      child,
+    });
+    const stat = await fs.stat(task.temp_file_path);
+    expect(stat.isFile()).toBe(true);
+    await reg.kill("t-temp-ready");
+    await waitForExit(child);
+  }, 10_000);
+
   it("retention expiry: finished task removed and temp file unlinked", async () => {
     // Use a short retention (0s) on a dedicated registry so we don't fight
     // fake timers against real child-process exit events.

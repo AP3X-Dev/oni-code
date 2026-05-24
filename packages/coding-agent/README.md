@@ -10,11 +10,13 @@ productionization sweep (AG3NT bundled frontend, Codex-backed local server,
 Oni-owned phase-worker orchestration, executable crucible R1 harness).
 Scale-out work is still documented as v0.3 deployment wiring.
 
-- 1431 tests passing, 1 skipped across 188 test files (vitest, forked worker pool)
+- 1447 tests passing, 2 skipped across 190 test files (189 passing, 1 skipped; vitest, forked worker pool)
 - ~33k source lines across ~169 source files
 - Strict TypeScript, ESM
 - Typecheck + lint clean
-- Crucible R1 (`npm run crucible:r1` from the repo root) passes 8/8 gates
+- Crucible R1 (`npm run crucible:r1` from the repo root) passes 8/8 gates, including production-only audit
+- Crucible R2 foundation (`npm run crucible:r2:foundation`) passes 32/32 gates covering multiple scripted SDK golden repairs, dirty-worktree preservation, protected-text leak guards, prompt-injection built-in/custom read, write/edit/bash exfiltration/destructive/custom-pattern/search/enumeration/directory-listing safety gates, MCP stdio plus HTTP/SSE and bridge-view handling, HTTP/SSE/WebSocket transport hardening, CLI/print/RPC transport hardening, durability/crash-resume recovery, compaction checks, a 64-turn SDK soak, permissions/hooks/skills hardening, subagent/swarm/coordinator/scratchpad orchestration coverage, local CLI provider/local-server hardening, and runtime retention/reliability cleanup gates
+- Crucible R3 synthetic soak preflight (`npm run crucible:r3:soak`) passes 3/3 gates; this covers the AG3NT Playwright harness plus deterministic long-session/runtime/provider checks, but is not the 8-hour soak or human dogfood promotion run
 
 For the full Settings field reference see [docs/SETTINGS.md](./docs/SETTINGS.md).
 

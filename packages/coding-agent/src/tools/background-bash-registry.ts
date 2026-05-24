@@ -17,7 +17,14 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { promises as fs, createWriteStream, type WriteStream } from "node:fs";
+import {
+  promises as fs,
+  closeSync,
+  createWriteStream,
+  mkdirSync,
+  openSync,
+  type WriteStream,
+} from "node:fs";
 import { join } from "node:path";
 import { sanitizeShellOutput } from "./bash.js";
 
@@ -345,7 +352,9 @@ export function createBackgroundBashRegistry(
     const temp_file_path = tempPathFor(args.task_id);
     let writer: WriteStream | null = null;
     try {
-      writer = createWriteStream(temp_file_path, { flags: "w" });
+      mkdirSync(opts.tempDir, { recursive: true });
+      closeSync(openSync(temp_file_path, "w"));
+      writer = createWriteStream(temp_file_path, { flags: "a" });
       writer.on("error", () => {
         /* disk errors non-fatal; temp file becomes empty */
       });

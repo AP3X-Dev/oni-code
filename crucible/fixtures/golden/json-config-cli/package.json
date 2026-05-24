@@ -1,0 +1,8 @@
+{
+  "name": "oni-crucible-json-config-cli",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/config.test.mjs"
+  }
+}

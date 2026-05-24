@@ -402,18 +402,19 @@ export class SessionStore {
     let leafId = target_entry_id;
 
     if (options.summarize) {
-      // Identify abandoned entries: on this thread, created after the target,
-      // whose ancestor chain does NOT include the target.
+      // Identify abandoned entries by insertion order, not created_at.
+      // Multiple entries can share the same millisecond timestamp; using the
+      // ordered entry list preserves the actual branch history.
       const all = this.entries(thread_id);
-      const targetEntry = all.find((e) => e.id === target_entry_id);
-      if (!targetEntry) throw new Error(`entry "${target_entry_id}" not found`);
+      const targetIdx = all.findIndex((e) => e.id === target_entry_id);
+      if (targetIdx === -1) throw new Error(`entry "${target_entry_id}" not found`);
 
       const ancestorOfNewLeaf = new Set<string>();
       for (const e of this.pathFromRoot(target_entry_id)) ancestorOfNewLeaf.add(e.id);
 
-      const abandoned = all.filter(
-        (e) => e.created_at > targetEntry.created_at && !ancestorOfNewLeaf.has(e.id),
-      );
+      const abandoned = all
+        .slice(targetIdx + 1)
+        .filter((e) => !ancestorOfNewLeaf.has(e.id));
       const summary = options.summaryProvider
         ? await options.summaryProvider(abandoned)
         : `abandoned ${abandoned.length} entries`;

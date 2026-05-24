@@ -357,4 +357,25 @@ describe("McpHttpClient — Streamable HTTP, immediate JSON (C.2)", () => {
     await expect(client.listTools()).rejects.toThrow(/EMCP_TIMEOUT/);
     await client.close();
   }, 8_000);
+
+  it("fires onClose once and closes the transport after a network drop", async () => {
+    const closed: string[] = [];
+    const client = new McpHttpClient({
+      url: fixture.url,
+      onClose: (reason) => closed.push(reason),
+      requestTimeoutMs: 1000,
+    });
+    await client.initialize();
+
+    const deadUrl = fixture.url;
+    await fixture.stop();
+    fixture = await startFixture(baseRoutes());
+    expect(deadUrl).not.toBe(fixture.url);
+
+    await expect(client.listTools()).rejects.toThrow(/EMCP_TRANSPORT_ERROR/);
+    expect(closed).toHaveLength(1);
+    expect(closed[0]).toContain("EMCP_TRANSPORT_ERROR");
+    await expect(client.listTools()).rejects.toThrow(/EMCP_TRANSPORT_CLOSED/);
+    expect(closed).toHaveLength(1);
+  });
 });

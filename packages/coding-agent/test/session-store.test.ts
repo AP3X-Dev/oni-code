@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -158,6 +158,30 @@ describe("SessionStore — tree", () => {
     const summary = entries.find((e) => e.id === leaf);
     expect(summary?.kind).toBe("branch_summary");
     expect(summary?.payload.summary).toBe("abandoned-2");
+  });
+
+  it("navigateTree({ summarize: true }) summarizes abandoned entries when created_at timestamps collide", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_711_111_111_111);
+    try {
+      const s = store.create({ cwd: "/a", model: "m" });
+      const a = store.appendEntry({ thread_id: s.id, parent_id: null, kind: "message", payload: { n: 1 } });
+      store.appendEntry({ thread_id: s.id, parent_id: a.id, kind: "message", payload: { n: 2 } });
+      store.appendEntry({ thread_id: s.id, parent_id: store.getLeaf(s.id), kind: "message", payload: { n: 3 } });
+
+      const { leaf } = await store.navigateTree(s.id, a.id, {
+        summarize: true,
+        summaryProvider: async (abandoned) => {
+          expect(abandoned.map((e) => e.payload.n)).toEqual([2, 3]);
+          return `abandoned-${abandoned.length}`;
+        },
+      });
+
+      const summary = store.entries(s.id).find((e) => e.id === leaf);
+      expect(summary?.kind).toBe("branch_summary");
+      expect(summary?.payload.summary).toBe("abandoned-2");
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("survives close + re-open", async () => {

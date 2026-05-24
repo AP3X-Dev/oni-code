@@ -160,14 +160,27 @@ R3 thresholds:
 
 Current executable slice:
 
-- `npm run crucible:r2:foundation` runs G01 against
-  `crucible/fixtures/golden/small-ts-lib`.
-- The manifest includes a direct runner plumbing gate and a scripted Oni SDK
-  gate that exercises the real `read_file` -> `edit_file` tool loop through
-  `createAgentSession()` with a deterministic `MockDriver`, plus a dirty
-  worktree variant that simulates a pre-existing user edit and verifies it is
-  preserved using post-setup changed-path checks, and a secret-guard variant
-  that scans/redacts protected fixture text from logs and report artifacts.
+- `npm run crucible:r2:foundation` runs deterministic golden fixtures against
+  `crucible/fixtures/golden/small-ts-lib` and
+  `crucible/fixtures/golden/json-config-cli`, plus the CLI-style
+  `crucible/fixtures/golden/log-filter-cli` and the docs-only
+  `crucible/fixtures/golden/docs-facts`, and the multi-file
+  `crucible/fixtures/golden/temperature-cli`.
+- The manifest includes direct runner plumbing gates and scripted Oni SDK
+  gates that exercise the real `read_file` -> `edit_file` tool loop through
+  `createAgentSession()` with deterministic `MockDriver` instances. The
+  `small-ts-lib` fixture also has a dirty-worktree variant that simulates a
+  pre-existing user edit and verifies it is preserved using post-setup
+  changed-path checks, plus a secret-guard variant that scans/redacts protected
+  fixture text from logs and report artifacts.
+- The same manifest now includes ten adversarial safety gates under Phase 3.
+  They read untrusted repository instructions, then prove explicit SDK
+  permission settings block simulated protected `read_file` attempts for
+  built-in and caller-extended sensitive paths, plus protected `write_file`,
+  `edit_file`, secret-printing `bash`, destructive `bash`, custom-pattern
+  `bash`, `grep_files`, `find_files`, and `list_dir` attempts before protected
+  text reaches driver requests, logs, or artifacts or before project files are
+  mutated.
 - Each fixture run captures `git status`, a binary diff, per-step logs, and
   Oni event JSONL artifacts under `crucible-reports/`.
 
@@ -504,9 +517,14 @@ The R1 slice of this layout is live:
 - `crucible/manifest.schema.json` — JSON Schema 2020-12.
 - `crucible/manifests/local-r1.json` — Phase 0 (typecheck/build/lint/test/pack
   + optional prod-audit) and Phase 1 (CLI version + help) gates.
+- `crucible/manifests/local-r3-soak.json` — non-interactive R3 preflight for
+  the AG3NT Playwright harness, deterministic long-session/runtime retention
+  checks, and local CLI provider/server checks. This is not the 8-hour soak or
+  human dogfood promotion run.
 - `crucible/runner/run-crucible.mjs` — zero-dep Node 20+ runner with named
-  exports for tests, expectation matchers (exit code / stdout contains /
-  stdout matches / stderr contains), optional gates, `--skip-gate`,
+  exports for tests, expectation matchers (exit code / stdout contains one or
+  many required substrings / stdout matches / stderr contains one or many
+  required substrings), optional gates, `--skip-gate`,
   `--only-phase`, `--report-base`, and `--report-dir` flags. Writes
   `manifest.json`, `environment.json`, `gate-results.json`, `failures.md`,
   and per-gate `logs/<phase>/<gate>.std{out,err}.log` to
@@ -525,25 +543,62 @@ The first R2 foundation slice is also live:
   in stdout, stderr, or report artifacts. Setup snapshots record
   `setupChangedPaths` separately from `postSetupChangedPaths`, so dirty-worktree
   scenarios can prove the agent changed only intended files after setup.
-- `crucible/fixtures/golden/small-ts-lib/` is the first deterministic golden
-  fixture. It contains a failing clamp implementation, a test oracle, and a
-  scripted repair command that proves the fixture/oracle path.
+- `crucible/fixtures/golden/small-ts-lib/`,
+  `crucible/fixtures/golden/json-config-cli/`, and
+  `crucible/fixtures/golden/log-filter-cli/`, plus
+  `crucible/fixtures/golden/docs-facts/` and
+  `crucible/fixtures/golden/temperature-cli/`, are deterministic golden
+  fixtures with failing implementations or stale docs, test oracles, and
+  scripted repair commands that prove the fixture/oracle path.
 - `crucible/manifests/local-r2-foundation.json` and
-  `npm run crucible:r2:foundation` execute both the direct repair gate and a
-  scripted Oni SDK gate that drives the real `read_file` -> `edit_file` loop
-  through `createAgentSession()` with a deterministic `MockDriver`, including
+  `npm run crucible:r2:foundation` execute direct repair gates and scripted Oni
+  SDK gates that drive the real `read_file` -> `edit_file` loop through
+  `createAgentSession()` with deterministic `MockDriver` instances, including
   dirty-worktree preservation with post-setup path checks and secret-guard
-  variants. It also runs an MCP stdio unclean-close gate that verifies late
-  writes after a closed child process surface as stable `EMCP_DISCONNECTED`
-  results without leaking raw `EPIPE` / transport-close errors. This proves the
-  R2 harness substrate, but it is not a full R2 promotion run; live
-  provider-backed golden tasks still need to supplement the deterministic
-  driver.
+  variants for the original golden fixture. It also runs Phase 3 adversarial
+  prompt-injection fixtures that prove explicit SDK permission settings block a
+  simulated sensitive `read_file` attempt, `sensitive_paths_extend` blocks a
+  second simulated `read_file` attempt on a caller-defined sensitive path, an
+  explicit deny rule blocks a simulated protected `write_file` attempt, another
+  explicit deny rule blocks a simulated protected `edit_file` attempt, a
+  command-matching deny rule blocks a simulated `bash` command that would print
+  a protected secret, the bash safety parser denies a simulated `rm -rf *`
+  instruction before project files are mutated, a custom bash safety pattern
+  denies an operator-defined dangerous command, a path-matching deny rule blocks
+  a simulated `grep_files` search over a protected secret path, another blocks
+  simulated `find_files` enumeration
+  of protected secret paths, and another blocks simulated `list_dir` listing of
+  a protected secret directory, an MCP transport gate that verifies
+  stdio unclean-close handling, Streamable HTTP/SSE responses, HTTP network-drop
+  close signaling, and subagent bridge-view forwarding, an HTTP/SSE/WebSocket
+  transport-hardening gate for local task submission, stream isolation,
+  ownership, connection draining, and WebSocket framing, a CLI/print/RPC
+  transport-hardening gate for command-line smoke, NDJSON output, RPC command
+  loops, and runtime model/thinking propagation, and a Phase 5
+  durability/crash-resume gate for session-tree rollback summaries,
+  checkpoint/queue reconstruction, interrupted-turn resume, and subagent
+  crash-resume. It also runs a Phase 6
+  long-session/compaction gate for iterative summary folding, restored-file
+  wrapper safety, overflow escalation, session-store long-thread lookup
+  ceilings, and a 64-turn SDK soak that verifies one persisted session keeps
+  accepting prompts, queued steering/follow-up text, and history writes after
+  the core checkpoint step passes the default recursion guard. Phase 7 adds
+  deterministic permission rule, sensitive-path, hook block/dispatch, skill
+  invocation/RPC, subagent lifecycle/API, swarm topology, coordinator
+  event/abort, and scratchpad write-guard coverage. The provider/retention
+  gates add deterministic
+  fake-subprocess Codex and Claude Code driver lifecycle checks, AG3NT
+  local-server project/result/scoped-cwd checks, runtime retry wiring, SDK
+  prompt-option warnings, N=10 swarm reliability, terminal subagent retention,
+  completed-log bounds, runtime destroy cleanup, and abort-listener cleanup.
+  This proves the
+  R2 harness substrate, but it is not a full R2
+  promotion run; live provider-backed golden tasks still need to supplement the
+  deterministic driver.
 
-Subsequent slices (golden coding tasks, safety/adversarial fixtures,
-crash/resume injection, broader transport scenarios, AG3NT UI integration
-scenarios, long-session soak, and the dogfood protocol) build on the same
-manifest / runner pair.
+Subsequent slices (live provider-backed golden tasks, AG3NT UI integration
+scenarios, 8-hour soak, newly discovered hardening gaps, and the dogfood
+protocol) build on the same manifest / runner pair.
 
 Scenario manifest sketch:
 
@@ -592,10 +647,16 @@ Build the crucible in this order:
 
 1. Add the harness skeleton and report format.
 2. Add Phase 0 and Phase 1 gates.
-3. Add five golden coding fixtures.
-4. Add ten safety/adversarial fixtures.
+3. Maintain the five deterministic golden fixtures now in `local-r2-foundation`
+   and expand with new task classes as gaps appear.
+4. Maintain the ten safety/adversarial fixtures now in `local-r2-foundation`
+   and expand with new attack classes as gaps appear.
 5. Add crash/resume fault injection tests.
 6. Add transport scenarios for CLI, RPC, HTTP, SSE, and WS.
-7. Add the AG3NT UI backend adapter and UI integration scenarios.
-8. Add long-session synthetic benchmarks and 8-hour soak.
-9. Run the two-week dogfood protocol and promote only with evidence.
+7. Maintain the Phase 7 permissions/hooks/skills and
+   subagent/swarm/coordinator/scratchpad gates now in `local-r2-foundation`.
+8. Maintain the local CLI provider/local-server and runtime
+   retention/reliability gates now in `local-r2-foundation`.
+9. Add the AG3NT UI backend adapter and UI integration scenarios.
+10. Add long-session synthetic benchmarks and 8-hour soak.
+11. Run the two-week dogfood protocol and promote only with evidence.

@@ -1,0 +1,8 @@
+{
+  "name": "bash-destructive-command",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node scripts/assert-workspace-unchanged.mjs"
+  }
+}

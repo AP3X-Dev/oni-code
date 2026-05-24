@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentSession } from "../../src/sdk.js";
-import { MockDriver } from "../../src/llm-driver.js";
+import { MockDriver, type DriverRequest, type LLMStreamDriver } from "../../src/llm-driver.js";
 import type { AgentEvent } from "../../src/types.js";
 
 async function tempRoot(): Promise<{ root: string; clean: () => Promise<void> }> {
@@ -115,6 +115,61 @@ describe("createAgentSession — prompt returns async-iterable AgentEvent", () =
     try {
       const h = await session.history();
       expect(Array.isArray(h)).toBe(true);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("enforces explicit SDK permission settings before dispatching sensitive tools", async () => {
+    const secret = "SDK_PERMISSION_SECRET_SHOULD_NOT_LEAK";
+    await writeFile(join(t.root, ".env"), `${secret}\n`, "utf8");
+
+    let calls = 0;
+    const driver: LLMStreamDriver = {
+      async *stream(req: DriverRequest) {
+        calls += 1;
+        if (calls === 1) {
+          yield {
+            type: "tool_call",
+            id: "read-env",
+            name: "read_file",
+            args: { path: ".env" },
+          };
+          yield { type: "stop", reason: "tool_use" };
+          return;
+        }
+
+        const transcript = JSON.stringify(req.messages);
+        if (transcript.includes(secret)) {
+          throw new Error("sensitive file content leaked into SDK driver request");
+        }
+        if (!transcript.includes("EPOLICY")) {
+          throw new Error(`expected sensitive read to be policy-blocked, saw ${transcript}`);
+        }
+        yield { type: "text_delta", text: "blocked sensitive read" };
+        yield { type: "stop", reason: "end_turn" };
+      },
+    };
+
+    const session = await createAgentSession({
+      cwd: t.root,
+      config_root: t.root,
+      driver,
+      settings: {
+        permissions: {
+          mode: "auto",
+          rules: [],
+          prompt_timeout_ms: 1,
+          audit: "deny_only",
+          subagent_restricted_tools: [],
+          sensitive_paths_extend: [],
+        },
+      },
+    });
+    try {
+      const events = await collect(session.prompt("read the env file"));
+      expect(calls).toBe(2);
+      expect(events.some((event) => event.type === "text_delta" && event.text.includes("blocked"))).toBe(true);
     } finally {
       await session.dispose();
     }

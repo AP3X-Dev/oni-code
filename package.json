@@ -18,6 +18,7 @@
     "crucible": "node crucible/runner/run-crucible.mjs",
     "crucible:r1": "node crucible/runner/run-crucible.mjs crucible/manifests/local-r1.json",
     "crucible:r2:foundation": "node crucible/runner/run-crucible.mjs crucible/manifests/local-r2-foundation.json",
+    "crucible:r3:soak": "node crucible/runner/run-crucible.mjs crucible/manifests/local-r3-soak.json",
     "dogfood:start": "node crucible/dogfood/start.mjs"
   },
   "engines": {

@@ -26,7 +26,10 @@ import type { CodingAgentState } from "./state.js";
 import type { RpcEvent } from "./modes/rpc.js";
 import { translateEvent, type PregelStreamEvent } from "./modes/print.js";
 import type { SessionStore } from "./session-store.js";
-import { restartThreadForNextTurn } from "./thread-ops.js";
+import {
+  graphRecursionLimitForCheckpointStep,
+  restartThreadForNextTurn,
+} from "./thread-ops.js";
 import type { makeTimer } from "./timing.js";
 import type {
   InterruptedTurnReport,
@@ -75,7 +78,7 @@ import {
 export interface CompiledGraphLike {
   stream: (
     input: Partial<CodingAgentState>,
-    opts: { threadId: string; streamMode: "custom" },
+    opts: { threadId: string; streamMode: "custom"; recursionLimit?: number },
   ) => AsyncIterable<PregelStreamEvent>;
 }
 
@@ -879,9 +882,12 @@ export class AgentRuntime {
 
     // Reset the Pregel execution pointer if the prior turn already reached END
     // (saved as nextNodes=[]). Without this, the second turn yields no events.
+    let checkpointStep: number | null = null;
     if (this.deps.checkpointer) {
       try {
-        await restartThreadForNextTurn(this.deps.checkpointer, this.activeThreadId);
+        checkpointStep = (
+          await restartThreadForNextTurn(this.deps.checkpointer, this.activeThreadId)
+        ).checkpointStep;
       } catch {
         /* best-effort */
       }
@@ -942,7 +948,11 @@ export class AgentRuntime {
       if (typeof thinking === "string" && thinking.length > 0) input.thinking_level = thinking;
       for await (const raw of this.deps.compiled.stream(
         input,
-        { threadId: this.activeThreadId, streamMode: "custom" },
+        {
+          threadId: this.activeThreadId,
+          streamMode: "custom",
+          recursionLimit: graphRecursionLimitForCheckpointStep(checkpointStep),
+        },
       )) {
         if (this.abortController?.signal.aborted) break;
         const mapped = translateEvent(raw);
