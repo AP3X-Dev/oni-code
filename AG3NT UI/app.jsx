@@ -99,7 +99,7 @@ const PHASE_WORKER_LABELS = {
 
 const PHASE_WORKER_FILE_OWNERS = {
   planner: ["SPEC.md", "TASKS.md", "PROJECT_PLAN.json", "README.md"],
-  implementer: ["index.html", "styles.css", "app.js", "README.md", "package.json"],
+  implementer: ["index.html", "styles.css", "app.js", "README.md", "TASKS.md", "package.json"],
   reviewer: ["REVIEW.md"],
   tester: ["TEST_REPORT.md"],
 };

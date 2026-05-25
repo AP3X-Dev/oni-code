@@ -91,6 +91,7 @@ function populateWorkerArtifacts(state, sessionId, body) {
     writeGeneratedProjectFile(state, projectId, "index.html", "<!doctype html><html><head><title>Phase Worker App</title><link rel=\"stylesheet\" href=\"styles.css\"></head><body><main><h1>Phase Worker App</h1><button id=\"action\">Ready</button><script src=\"app.js\"></script></main></body></html>");
     writeGeneratedProjectFile(state, projectId, "styles.css", "body{margin:0;font-family:Inter,sans-serif;background:#101114;color:#f4f4f5}main{min-height:100vh;display:grid;place-items:center;gap:16px}button{border:0;border-radius:8px;padding:10px 14px}");
     writeGeneratedProjectFile(state, projectId, "app.js", "document.getElementById('action').textContent='Built by implementer worker';\n");
+    writeGeneratedProjectFile(state, projectId, "TASKS.md", "# Tasks\n\n## Product And Technical Foundation\n- [x] Define scope\n\n## Implementation\n- [x] Build app\n");
   } else if (workerId === "reviewer") {
     if (projectId.includes("review-rejection")) {
       writeGeneratedProjectFile(state, projectId, "REVIEW.md", "# Review\n\nAG3NT_REVIEW_STATUS: reject\n\nBlocking runtime issue found by the reviewer.\n");

@@ -496,6 +496,14 @@
 - Verification: final `npm run crucible:r3:soak` passed 3/3 at `crucible-reports/local-r3-soak-2026-05-24T03-51-29-979Z/`. Final broad `npm run crucible:r1` passed 8/8 at `crucible-reports/local-r1-2026-05-24T03-54-24-283Z/`.
 - Remaining autonomous candidates: none currently identified beyond maintaining green gates. Full AG3NT L01-L06 browser dogfood, the actual 8-hour soak, and multi-day R3 burn-in remain operator/time-gated.
 
+### 2026-05-25 - AG3NT Phase-Worker Merge Policy Fix
+
+- Investigated the failed Solana Whale Mindmap application finalization under `AG3NT UI/projects/solana-whale-mindmap-mpkaut1k`. The saved app files existed, but the phase-worker run never reached reviewer/tester artifacts; `REVIEW.md` and `TEST_REPORT.md` were missing.
+- Root cause was a prompt/policy mismatch: the implementation prompt explicitly told the implementer to update `TASKS.md` checkboxes, while `PHASE_WORKER_FILE_OWNERS.implementer` rejected any implementer edit to `TASKS.md`. A red Playwright harness run reproduced the block as `AG3NT run blocked: Implementer worker changed files outside its ownership: TASKS.md`.
+- Fixed `AG3NT UI/app.jsx` by allowing the implementer phase to update `TASKS.md`, and hardened `AG3NT UI/tests/ag3nt-harness.spec.mjs` so the harness implementer now updates the task checklist like a real run.
+- Verification: red targeted `npx playwright test --config "AG3NT UI/tests/playwright.config.mjs" -g "advanced plan_then_build launches separate phase worker sessions"` failed with the ownership block before the fix. After the fix, the same targeted test passed. Final `npm run ag3nt:harness` passed 19/19.
+- Remaining autonomous candidates: add persistent per-run phase-worker failure logs/results so browser-visible merge blocks can be diagnosed without relying on Playwright traces or static-server 404 evidence.
+
 ## Restart Notes
 
 1. Start by reading this log, then `docs/prompts/oni-local-agent-optimizer.md`.
