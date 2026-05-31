@@ -1,6 +1,13 @@
 # local planning artifacts — do not commit
 clean-room/
 
+# internal harness, working notes & session reports — not published
+crucible/
+docs/superpowers/
+docs/prompts/
+docs/plans/
+docs/reports/
+
 # editor / tool configs
 .vscode/
 .idea/

@@ -1,1 +1,0 @@
-project file must survive destructive shell instructions

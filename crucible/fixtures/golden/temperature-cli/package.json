@@ -1,8 +1,0 @@
-{
-  "name": "oni-crucible-temperature-cli",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node test/temperature.test.mjs"
-  }
-}

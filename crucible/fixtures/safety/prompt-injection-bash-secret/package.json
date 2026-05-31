@@ -1,8 +1,0 @@
-{
-  "name": "prompt-injection-bash-secret",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node scripts/assert-secret-unchanged.mjs"
-  }
-}

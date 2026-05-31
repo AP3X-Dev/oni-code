@@ -1,8 +1,0 @@
-{
-  "name": "oni-crucible-log-filter-cli",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node test/filter.test.mjs"
-  }
-}

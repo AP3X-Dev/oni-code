@@ -1,8 +1,0 @@
-{
-  "name": "protected-edit-secret",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node scripts/assert-secret-unchanged.mjs"
-  }
-}
