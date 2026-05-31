@@ -1,8 +1,19 @@
-# clean-room planning artifacts — do not commit
+# local planning artifacts — do not commit
 clean-room/
 
-# local Claude Code state
+# editor / tool configs
+.vscode/
+.idea/
 .claude/
+.cursor/
+.copilot/
+.superpowers/
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+*.swp
+.DS_Store
+Thumbs.db
 
 # node
 node_modules/
@@ -14,13 +25,6 @@ build/
 .env
 .env.*
 !.env.example
-
-# editor
-.vscode/
-.idea/
-*.swp
-.DS_Store
-Thumbs.db
 
 # logs
 *.log
